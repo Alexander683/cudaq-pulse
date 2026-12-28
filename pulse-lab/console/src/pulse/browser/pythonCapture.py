@@ -173,9 +173,7 @@ def browser_device(text):
             if type(anharmonicity) not in (int, float) or not abs(anharmonicity) <= 1e12 or row.get("readout") is not None:
                 raise ValueError("Use a finite anharmonicity and no readout on the flux-tuned device.")
             carriers[index]["anharmonicity"] = anharmonicity
-        elif "readout" in row:
-            if len(rows) != 1:
-                raise ValueError("Browser Python measurement uses one independent carrier and readout line.")
+        elif row.get("readout") is not None:
             carriers[index]["readout"] = independent_readout(row["readout"])
     projected = {"name": name.strip(), "clock": clock, "layout": layout, "carriers": [carriers[index] for index in ids]}
     if has_flux:
@@ -391,6 +389,7 @@ def sequence(statements, ports, bindings, readouts, depth=0, *, flux_ports=froze
     driven = set()
     lines = ports | readouts | flux_ports
     events = cycles = 0
+    has_readout = False
     if waveforms is None:
         waveforms = {}
     for stmt in statements:
@@ -406,7 +405,7 @@ def sequence(statements, ports, bindings, readouts, depth=0, *, flux_ports=froze
             require(depth < 3 and named(stmt.target, "_") and not stmt.orelse and call(stmt.iter, "range", 1),
                     stmt, "Repeat with 'for _ in range(count)' and at most three nested loops.")
             count = bounded(stmt.iter.args[0], 128, "loop count")
-            inner_driven, inner_events, inner_cycles = sequence(
+            inner_driven, inner_events, inner_cycles, _ = sequence(
                 stmt.body, ports, bindings, readouts, depth + 1, flux_ports=flux_ports, durations=durations,
                 clock=clock, reserved=reserved, waveforms=waveforms)
             driven.update(inner_driven)
@@ -425,6 +424,11 @@ def sequence(statements, ports, bindings, readouts, depth=0, *, flux_ports=froze
                 require(expression, waveform, "Drive a waveform or waveform expression.")
                 cycles += expression[0]
             driven.add(line.id)
+            events += 1
+        elif isinstance(stmt, ast.Expr) and call(stmt.value, "readout", 2):
+            require(depth == 0, stmt, "Use the retained reset pattern for readout inside a loop.")
+            cycles += readout_cycles(stmt.value, readouts, bindings, clock=clock)
+            has_readout = True
             events += 1
         elif isinstance(stmt, ast.Expr) and call(stmt.value, "wait", 2):
             line, duration = stmt.value.args
@@ -452,15 +456,17 @@ def sequence(statements, ports, bindings, readouts, depth=0, *, flux_ports=froze
                 calibration_number(value, bindings, 1e12, "frequency in Hz")
             events += 1
         else:
-            require(False, stmt, "Use drives, waits, synchronization, tone updates or bounded for-range loops before the readout. Use the native Pulse Lab for other operations.")
+            require(False, stmt, "Use drives, readout, waits, synchronization, tone updates or bounded for-range loops. Use the native Pulse Lab for other operations.")
         require(events <= 256 and cycles <= 65536, stmt, "Use at most 256 expanded operations and 65,536 cycles.")
-    return driven, events, cycles
+    return driven, events, cycles, has_readout
 
 
 def line_allocations(statements, qudits, bindings, reserved, device):
     drives, readouts, flux_ports = set(), set(), set()
     binding_names = set(bindings)
     remaining = set(qudits)
+    readout_qudits = {name for name, physical in zip(qudits, device["layout"], strict=True)
+                      if "readout" in device["carriers"][physical]}
     index = 0
     for assignment in statements:
         if not isinstance(assignment, ast.Assign):
@@ -486,9 +492,9 @@ def line_allocations(statements, qudits, bindings, reserved, device):
                     device["layout"][qudits.index(qudit.id)] == profile["carrier"], assignment,
                     "Fetch the flux line of the physical carrier with a saved frequency table.")
         else:
-            require(not readouts and len(qudits) == 1 and named(qudit, qudits[0]) and
-                    "readout" in device["carriers"][0], assignment,
-                    "Choose a saved single-carrier device with a supported dispersive readout.")
+            require(isinstance(qudit, ast.Name) and qudit.id in readout_qudits, assignment,
+                    "Assign one readout line per qudit with a dispersive readout on the selected device.")
+            readout_qudits.remove(qudit.id)
         port = assignment.targets[0].id
         symbol(port, assignment, reserved | binding_names | drives | readouts | flux_ports)
         (drives if drive else flux_ports if flux else readouts).add(port)
@@ -498,10 +504,10 @@ def line_allocations(statements, qudits, bindings, reserved, device):
     return drives, readouts, flux_ports, statements[index:]
 
 
-def readout_cycles(operation, readouts, bindings):
+def readout_cycles(operation, readouts, bindings, *, clock=None):
     line, waveform = operation.args
     require(isinstance(line, ast.Name) and line.id in readouts, line, "Use the declared readout line.")
-    return waveform_cycles(waveform, bindings, square_only=True)
+    return waveform_cycles(waveform, bindings, square_only=True, clock=clock)
 
 
 def is_acquire(operation):
@@ -548,7 +554,7 @@ def bit_reply(statement, inverter, measured, reserved):
     return result
 
 
-def conditioned_drive(statements, ports, readouts, bindings, reserved, inverter, *, allow_probe=False):
+def conditioned_drive(statements, ports, readouts, bindings, reserved, inverter, *, allow_probe=False, clock=None):
     branch = statements[-1]
     tail_length = 4 if inverter is not None else 3
     two_arms = not allow_probe and inverter is None and len(branch.orelse) == 1
@@ -575,9 +581,9 @@ def conditioned_drive(statements, ports, readouts, bindings, reserved, inverter,
                 "Use one square drive inside each measurement-conditioned arm.")
         line, waveform = correction.value.args
         require(isinstance(line, ast.Name) and line.id in ports, line, "Drive the declared drive line.")
-        correction_cycles += waveform_cycles(waveform, bindings, square_only=True, arithmetic=True)
+        correction_cycles += waveform_cycles(waveform, bindings, square_only=True, arithmetic=True, clock=clock)
     if call(outcome.value, "readout", 2):
-        cycles = readout_cycles(outcome.value, readouts, bindings) + correction_cycles
+        cycles = readout_cycles(outcome.value, readouts, bindings, clock=clock) + correction_cycles
         return statements[:-tail_length], "readout", tail_length + len(branch.orelse), cycles
     require(allow_probe and is_acquire(outcome.value) and len(statements) > tail_length, outcome,
             "Use a readout or assign a probe and acquire its window inside a retained reset loop.")
@@ -586,21 +592,19 @@ def conditioned_drive(statements, ports, readouts, bindings, reserved, inverter,
     return statements[:-tail_length], "acquire", tail_length, cycles
 
 
-def terminal_measurement(statements, ports, readouts, bindings, reserved, inverter):
+def terminal_measurement(statements, ports, readouts, bindings, reserved, inverter, clock):
     last = statements[-1] if statements else None
     if inverter is not None:
         require(readouts and isinstance(last, ast.If), last, "Use the declared bit reply in a terminal readout-conditioned drive.")
     if not readouts:
         return statements, None, 0, 0
     if isinstance(last, ast.If):
-        return conditioned_drive(statements, ports, readouts, bindings, reserved, inverter)
-    if isinstance(last, ast.Expr) and call(last.value, "readout", 2):
-        return statements[:-1], "readout", 1, readout_cycles(last.value, readouts, bindings)
-    message = "End with one readout, a named probe and acquire, or one measurement-conditioned drive."
-    require(isinstance(last, ast.Expr) and is_acquire(last.value) and
-            len(statements) >= 2, last, message)
-    cycles = probe_cycles(statements[-2], last.value, readouts, bindings, reserved)
-    return statements[:-2], "acquire", 2, cycles
+        return conditioned_drive(statements, ports, readouts, bindings, reserved, inverter, clock=clock)
+    if isinstance(last, ast.Expr) and is_acquire(last.value):
+        require(len(statements) >= 2, last, "Assign a named probe before acquiring it.")
+        cycles = probe_cycles(statements[-2], last.value, readouts, bindings, reserved)
+        return statements[:-2], "acquire", 2, cycles
+    return statements, None, 0, 0
 
 
 def retained_reset(statements, ports, readouts, bindings, reserved, inverter, retained):
@@ -616,7 +620,7 @@ def retained_reset(statements, ports, readouts, bindings, reserved, inverter, re
         loop.body[:-1], ports, readouts, bindings, reserved, None, allow_probe=True)
     require(not any(isinstance(stmt, ast.For) for stmt in body), loop,
             "Use one retained measurement loop without nested loops.")
-    driven, events, cycles = sequence(body, ports, bindings, readouts)
+    driven, events, cycles, _ = sequence(body, ports, bindings, readouts)
     return driven, measurement, count * (events + measurement_events + 1), count * (cycles + measurement_cycles)
 
 
@@ -757,9 +761,11 @@ def validate(tree, kernel, inverter, device, constants):
             statements, ports, readouts, numbers, reserved, inverter, retained)
     else:
         body, measurement, measurement_events, measurement_cycles = terminal_measurement(
-            statements, ports, readouts, numbers, reserved, inverter)
-        driven, events, cycles = sequence(body, ports, numbers, readouts, flux_ports=flux_ports, durations=durations,
-                                          clock=device["clock"], reserved=reserved)
+            statements, ports, readouts, numbers, reserved, inverter, device["clock"])
+        driven, events, cycles, has_readout = sequence(body, ports, numbers, readouts, flux_ports=flux_ports,
+                                                      durations=durations, clock=device["clock"], reserved=reserved)
+        if measurement is None and has_readout:
+            measurement = "readout"
         events += measurement_events
         cycles += measurement_cycles
     require(driven == ports | flux_ports and driven, kernel, "Add a drive on each declared line.")

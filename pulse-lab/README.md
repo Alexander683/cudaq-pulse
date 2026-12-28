@@ -120,6 +120,8 @@ A successful run returns `{"version": 1, "ok": true, "results": [...]}`. Return 
 
 **Decoder health** shows recorded decoder calls and named `decoder_`, `decode_`, or `qec_` metrics for the selected point. A command or hardware adapter can register a per-point `decoder_diagnostics` JSON artifact with `version: 1`, optional `decoder` and `status` strings, a `metrics` object of finite numbers, and a `calls` array. Each call uses `function`, with optional `start_ns`, `end_ns`, `latency_ns`, `deadline_ns`, `in_time`, `inputs`, and `answer`. Supply timing in nanoseconds on the same clock. If the artifact omits calls, the view also recognizes explicitly named decoder calls in native branch records. The point inspector labels branch probabilities and uses measured timestamps or reported latency when available.
 
+When the selected point includes retained shots and acquisition identities, open **Map recorded readouts** in QEC and assign an acquisition to each check and round. Choose **Save readout mapping**, then run the saved experiment to capture it. **Recorded detector changes** computes the XOR between rounds from that point's measured bits and identifies skipped or nonbinary shots. This works with native shot matrices and partner `shot_records` artifacts that include measurement metadata.
+
 ## Configure detector simulation
 
 To use your own CSS stabilizers in **QEC → Memory simulation**, create `qec/memory.json` in the workspace. Use zero-based data-qubit indices. The logical operators must commute with every check and anticommute with each other. This circuit-level Pauli model uses the selected error rates. Use recorded decoder telemetry to inspect results from an SDK or hardware run.

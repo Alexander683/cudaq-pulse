@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { ReactNode } from "react";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import PulseCalibration from "../../pulse/PulseCalibration";
 import { rpc } from "../../pulse/rpc";
 import SweepResults from "./SweepResults";
@@ -39,6 +39,10 @@ function open(path: string, children: ReactNode) {
 }
 
 beforeEach(() => { vi.mocked(rpc).mockReset(); });
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
 
 it("blocks execution for a missing explicit recipe and lets the user pick a valid recipe", async () => {
   const failedRun: SweepRun = {
@@ -172,6 +176,41 @@ it("passes the displayed sweep slice to both analysis and proposal without requi
   expect(rpc).toHaveBeenCalledWith("analyze_run", expect.objectContaining(scope));
   fireEvent.click(screen.getByRole("button", { name: "Propose calibration" }));
   await waitFor(() => expect(rpc).toHaveBeenCalledWith("propose_calibration", expect.objectContaining({ ...scope, parameter: "amplitude" })));
+});
+
+it("selects one-dimensional sweep points in plot order and opens the exact execution", async () => {
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 640, 240));
+  const run: SweepRun = {
+    ...slicedRun, id: "line", recipe: { ...recipe.recipe, axes: [{ name: "amplitude" }] },
+    results: [
+      { index: 0, point: { amplitude: 0.3 }, metrics: { population: 0.6 } },
+      { index: 1, point: { amplitude: 0.1 }, metrics: { population: 0.1 } },
+      { index: 2, point: { amplitude: 0.2 }, metrics: { population: 0.9 } },
+    ],
+    point_count: 3, completed_points: 3,
+  };
+  vi.mocked(rpc).mockImplementation(async (method, params) => {
+    if (method === "get_point") return run.results?.find(point => point.index === params?.index) as never;
+    throw new Error(method);
+  });
+  open("/calibration", <SweepResults run={run} runs={[]} experimentMode={false} />);
+
+  const plot = screen.getByRole("group", { name: "Sweep plot" });
+  await act(async () => { fireEvent.keyDown(plot, { key: "Home" }); });
+  expect(screen.getByRole("combobox", { name: "Point" })).toHaveValue("1");
+  expect(screen.getByRole("button", { name: "Previous sweep point" })).toBeDisabled();
+  await act(async () => { fireEvent.keyDown(plot, { key: "ArrowRight" }); });
+  expect(screen.getByRole("combobox", { name: "Point" })).toHaveValue("2");
+  expect(within(screen.getByRole("status")).getByText("Point 3")).toBeInTheDocument();
+  expect(within(screen.getByRole("status")).getByText("0.9")).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "Inspect execution" })).toHaveAttribute("href", "/run?run=line&point=2");
+  await waitFor(() => expect(rpc).toHaveBeenLastCalledWith("get_point", { id: "line", index: 2 }));
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Next sweep point" })); });
+  expect(screen.getByRole("combobox", { name: "Point" })).toHaveValue("0");
+  expect(screen.getByRole("button", { name: "Next sweep point" })).toBeDisabled();
+  await act(async () => { fireEvent.change(screen.getByRole("combobox", { name: "Point" }), { target: { value: "1" } }); });
+  expect(within(screen.getByRole("status")).getByText("Point 2")).toBeInTheDocument();
 });
 
 it("preserves the selected execution and its calibration slice when changing the heatmap axes", async () => {

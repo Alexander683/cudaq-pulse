@@ -75,7 +75,7 @@ export default function BrowserPythonRun({ path, paths, source, loading, onCreat
       {report.output && <pre className="max-h-40 overflow-auto text-xs">{report.output}</pre>}
       {report.error && <pre role="alert" className="max-h-40 overflow-auto whitespace-pre-wrap text-xs text-[var(--danger)]">{report.error}</pre>}
       {report.runs.map(run => <button key={run.id} type="button" className={button}
-        onClick={() => navigate(`/run?${new URLSearchParams({ run: run.id, point: "0" })}#recorded-run`)}>
+        onClick={() => navigate(`/run?${new URLSearchParams({ run: run.id, point: String(run.point) })}#recorded-run`)}>
         {run.action === "compile" ? "Inspect Python compile" : "Inspect Python simulation"}
       </button>)}
     </section>}

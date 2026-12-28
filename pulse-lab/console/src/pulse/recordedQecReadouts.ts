@@ -71,8 +71,13 @@ export function resolveQecRounds(mapping: unknown, measurements: RecordedQecMeas
   return { code, rounds };
 }
 
-export function analyzeQecReadouts(mapping: unknown, text: string) {
-  const payload = record(JSON.parse(text));
+export function recordedQecShotData(text: string, pointMeasurements?: unknown) {
+  const payload: unknown = JSON.parse(text);
+  return Array.isArray(payload) ? { measurements: pointMeasurements, records: payload } : record(payload);
+}
+
+export function analyzeQecReadouts(mapping: unknown, text: string, pointMeasurements?: unknown) {
+  const payload = recordedQecShotData(text, pointMeasurements);
   if (!Array.isArray(payload.records) || !payload.records.length) {
     throw new Error("This point needs a shot artifact with measurement identities and recorded outcomes.");
   }

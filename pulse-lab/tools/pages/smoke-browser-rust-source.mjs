@@ -36,6 +36,8 @@ export async function validateRustSourceCompiler(root, release, revision) {
 export async function smokeRustSource({ clickButton, evaluate, page, rpc, until }) {
   const example = "routines/browser-rust-recorder.rs";
   const directory = "routines/browser-rust-calibration";
+  const gainLibrary = "routines/browser-rust-gain";
+  const coefficientLibrary = `${gainLibrary}/crates/coefficients`;
   const path = `${directory}/src/recorder.rs`;
   const targetPath = "devices/browser-rust-recorder-target.json";
   const needle = "width.expr(), 0.25";
@@ -59,13 +61,12 @@ crate-type = ["cdylib"]
 [dependencies]
 cudaq-pulse = { path = "../cudaq-pulse/rust/cudaq-pulse" }
 serde_json = "1.0.120"
+gain-profile = { path = "../browser-rust-gain", package = "lab-gain", version = "0.4" }
 ` },
-    { path: `${directory}/assets/gain profile.json`, kind: "workspace data", text: '{"amplitude": 0.175}\n' },
     { path: `${directory}/assets/profile.txt`, kind: "workspace data", text: "room temperature\n" },
     { path: `${directory}/src/calibration.rs`, kind: "workspace source", text: 'include!("calibration/drive parameters.rs");\n' },
     { path: `${directory}/src/calibration/drive parameters.rs`, kind: "workspace source", text: `
 pub fn amplitude() -> Result<f64, String> {
-    let settings = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/gain profile.json"));
     let profile = include_bytes!("../../assets/profile.txt");
     if profile != b"room temperature\\n"
         || env!("CARGO_PKG_NAME") != "calibrated-recorder"
@@ -74,10 +75,50 @@ pub fn amplitude() -> Result<f64, String> {
     {
         return Err("Wrong Cargo package or calibration asset".into());
     }
-    let data: serde_json::Value = serde_json::from_str(settings).map_err(|error| error.to_string())?;
-    data["amplitude"].as_f64().ok_or_else(|| "Expected numeric amplitude".into())
+    gain_profile::amplitude()
 }
 ` },
+    { path: `${coefficientLibrary}/src/lib.rs`, kind: "workspace source", text: `
+pub fn normalize(data: &serde_json::Value) -> Result<f64, String> {
+    let scale = include_str!("../assets/scale.txt").trim().parse::<f64>().map_err(|error| error.to_string())?;
+    data["amplitude"].as_f64().map(|amplitude| amplitude * scale).ok_or_else(|| "Expected numeric amplitude".into())
+}
+` },
+    { path: `${coefficientLibrary}/Cargo.toml`, kind: "Cargo manifest", text: `[package]
+name = "lab-coefficients"
+version = "1.2.0"
+edition = "2021"
+
+[lib]
+name = "normalization"
+
+[dependencies]
+serde_json = "1.0"
+` },
+    { path: `${coefficientLibrary}/assets/scale.txt`, kind: "workspace data", text: "0.5\n" },
+    { path: `${gainLibrary}/src/lib.rs`, kind: "workspace source", text: `
+pub fn amplitude() -> Result<f64, String> {
+    let file = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/gain profile.json"));
+    if env!("CARGO_PKG_NAME") != "lab-gain" || env!("CARGO_PKG_VERSION") != "0.4.1" {
+        return Err("Wrong gain package metadata".into());
+    }
+    let data = serde_json::from_str(file).map_err(|error| error.to_string())?;
+    normalization::normalize(&data)
+}
+` },
+    { path: `${gainLibrary}/Cargo.toml`, kind: "Cargo manifest", text: `[package]
+name = "lab-gain"
+version = "0.4.1"
+edition = "2024"
+
+[lib]
+name = "gain_math"
+
+[dependencies]
+lab-coefficients = { path = "crates/coefficients" }
+serde_json = "1.0"
+` },
+    { path: `${gainLibrary}/assets/gain profile.json`, kind: "workspace data", text: '{"amplitude": 0.35}\n' },
   ];
   const primary = fixture.text.replace("use std::cell::RefCell;", "mod calibration;\n\nuse std::cell::RefCell;")
     .replace("[0.125, 6]", "[calibration::amplitude()?, 6]");
@@ -123,6 +164,26 @@ pub fn amplitude() -> Result<f64, String> {
   await clickButton("Rust source");
   await until(() => evaluate('document.querySelector("dialog[open]")?.textContent.includes("Using the current editor draft.")'),
     "the Rust dialog set to the editor draft");
+  async function writeSaved(file, text) {
+    const current = await rpc("read_file", { path: file.path });
+    await rpc("write_file", { path: current.path, revision: current.revision, text });
+  }
+  async function rejectBuild(pattern) {
+    await clickButton("Build and import");
+    const message = await until(() => evaluate('document.querySelector("dialog[open] [role=alert]")?.textContent'),
+      `the Rust dependency check for ${pattern}`);
+    assert.match(message, pattern);
+  }
+  const recorderManifest = inputs[0];
+  const gainManifest = inputs.find(file => file.path === `${gainLibrary}/Cargo.toml`);
+  await writeSaved(recorderManifest, recorderManifest.text.replace("../browser-rust-gain", "../missing-rust-gain"));
+  await rejectBuild(/Save the Cargo path dependency manifest at routines\/missing-rust-gain\/Cargo\.toml/);
+  await writeSaved(recorderManifest, recorderManifest.text.replace("../browser-rust-gain", "../../../outside"));
+  await rejectBuild(/Cargo dependency path .* leaves the workspace/);
+  await writeSaved(recorderManifest, recorderManifest.text);
+  await writeSaved(gainManifest, gainManifest.text + 'calibrated-recorder = { path = "../browser-rust-calibration" }\n');
+  await rejectBuild(/Cargo path dependency cycle at routines\/browser-rust-calibration\/Cargo\.toml/);
+  await writeSaved(gainManifest, gainManifest.text);
   const started = Date.now();
   await clickButton("Build and import");
   const importedPath = await until(async () => {
@@ -143,8 +204,8 @@ pub fn amplitude() -> Result<f64, String> {
     `// Rust ${file.kind} SHA-256 ${sha256(file.text)} ${JSON.stringify(file.path)}`));
   assert.equal((await rpc("read_file", { path })).text, saved.text);
 
-  const gain = await rpc("read_file", { path: inputs[1].path });
-  await rpc("write_file", { path: gain.path, revision: gain.revision, text: '{"amplitude": 0.9}\n' });
+  const gain = inputs.find(file => file.path === `${gainLibrary}/assets/gain profile.json`);
+  await writeSaved(gain, '{"amplitude": 0.9}\n');
   const { id } = await rpc("submit", { path: importedPath, action: "run" });
   const run = await until(async () => {
     const run = await rpc("get_run", { id });
@@ -167,5 +228,29 @@ pub fn amplitude() -> Result<f64, String> {
   assert.deepEqual(timed, [["drive", 0, 0, 20], ["wait", 1, 0, 8], ["drive", 1, 8, 6]]);
   const expected = Math.sin(0.175 * 10 / 2) ** 2 * Math.sin(0.30 * 3 / 2) ** 2;
   assert(Math.abs(point.metrics.population - expected) < 1e-10);
-  console.log(`Chrome built and simulated an unsaved Cargo library draft with saved modules and data assets in ${((Date.now() - started) / 1000).toFixed(1)} s and verified every captured input.`);
+  console.log(`Chrome built and simulated an unsaved Cargo recorder with an aliased sibling crate and transitive path crate in ${((Date.now() - started) / 1000).toFixed(1)} s, verified every captured input, and rejected missing, escaping, and cyclic dependencies.`);
+
+  await evaluate(`location.hash = ${JSON.stringify("/?" + new URLSearchParams({ source: example }))}`);
+  await until(() => evaluate(`Boolean(document.querySelector('.pulse-compiler-source button[title=${JSON.stringify(example)}][aria-pressed="true"]'))`),
+    "the standalone Rust recorder back in the editor");
+  await clickButton("Rust source");
+  await clickButton("Build and import");
+  const standalonePath = await until(async () => {
+    const error = await evaluate('document.querySelector("dialog[open] [role=alert]")?.textContent');
+    if (error) throw new Error(error);
+    return evaluate(`location.hash.startsWith('#/run?') && new URLSearchParams(location.hash.split('?')[1]).get('recipe')`);
+  }, "the standalone Rust recorder compiled in the existing guest", 180_000);
+  assert.notEqual(standalonePath, importedPath);
+  const standalone = await rpc("read_recipe", { path: standalonePath });
+  assert.deepEqual(standalone.recipe.parameters, { amplitude: 0.125, width_cycles: 6 });
+  const { id: standaloneId } = await rpc("submit", { path: standalonePath, action: "run" });
+  await until(async () => {
+    const run = await rpc("get_run", { id: standaloneId });
+    assert.notEqual(run.status, "failed", run.error);
+    return run.status === "succeeded";
+  }, "the standalone Rust recorder simulation", 45_000);
+  const standalonePoint = await rpc("get_point", { id: standaloneId, index: 0 });
+  const standalonePopulation = Math.sin(0.125 * 10 / 2) ** 2 * Math.sin(0.25 * 3 / 2) ** 2;
+  assert(Math.abs(standalonePoint.metrics.population - standalonePopulation) < 1e-10);
+  console.log("Chrome reused the same browser Rust guest to build and simulate a standalone recorder.");
 }

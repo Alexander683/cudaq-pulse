@@ -3,8 +3,7 @@
 
 import guestInit from "./guest-init.sh?raw";
 import guestBuild from "./guest-build.sh?raw";
-import { maxRustInputBytes, maxRustSourceBytes, type RustSourceBuild,
-  validateRustBuildPaths, validateRustBuildSettings } from "./rustSourceInputs";
+import { maxRustInputBytes, maxRustSourceBytes, type RustSourceBuild, validateRustBuildGraph } from "./rustSourceInputs";
 
 const version = "cudaq-pulse.lab.rust-source-runtime/1";
 const assets = ["v86.mjs", "v86.wasm", "seabios.bin", "vgabios.bin", "bzimage.bin", "toolchain.tar.gz"] as const;
@@ -173,10 +172,18 @@ async function stageAndCompile(guest: Guest, data: RustSourceBuild, paths: strin
     for (const [index, file] of data.files.entries()) {
       await guest.create_file(`${sources}-${index}.rs`, file.bytes);
     }
-    const { edition, crate, packageName, packageVersion } = data.settings;
-    await guest.create_file(manifest, encoder.encode([edition, crate, packageName, packageVersion, ...paths].join("\n") + "\n"));
+    const instructions = [data.targetPath, String(paths.length), ...paths, String(data.crates.length)];
+    for (const { entry, manifest: cargo, settings, dependencies } of data.crates) {
+      const { edition, crate, packageName, packageVersion } = settings;
+      instructions.push(entry, cargo ?? "", edition, crate, packageName, packageVersion, String(dependencies.length));
+      for (const { alias, library } of dependencies) {
+        const archive = typeof library === "number" ? `lib${data.crates[library].settings.crate}-lab${library}.rlib` : library;
+        instructions.push(alias, archive);
+      }
+    }
+    await guest.create_file(manifest, encoder.encode(instructions.join("\n") + "\n"));
     await guest.create_file(target, data.target);
-    onProgress("Compiling and linking the Rust recorder…");
+    onProgress(data.crates.length > 1 ? "Compiling workspace libraries and linking the Rust recorder…" : "Compiling and linking the Rust recorder…");
     await shell(`sh /mnt/pulse-build.sh ${nonce}`);
     const file = await guest.read_file(output);
     if (!file.byteLength || file.byteLength > maxRustInputBytes) throw new Error("The compiled Rust recorder must fit in 1 MiB.");
@@ -198,12 +205,12 @@ self.onmessage = async ({ data }: MessageEvent<RustSourceBuild>) => {
     const runtime = new URL(data.runtime);
     if (runtime.origin !== location.origin) throw new Error("The Rust runtime must be served by this Lab.");
     const paths = data.files.map(file => file.path);
-    validateRustBuildPaths(paths);
-    validateRustBuildSettings(data.settings);
+    validateRustBuildGraph(data, paths);
     const totalBytes = data.files.reduce((total, file) => total + file.bytes.length, 0);
-    if (!/\.rs$/i.test(paths[0]) || !data.files[0].bytes.length || !data.target.length || data.target.length > maxRustInputBytes ||
-        totalBytes > maxRustSourceBytes || data.files.some(file => file.bytes.length > maxRustInputBytes)) {
-      throw new Error("Choose a Rust library and a target with files up to 1 MiB each and up to 4 MiB total before the target.");
+    const entries = new Set(data.crates.map(crate => crate.entry));
+    if (!data.target.length || data.target.length > maxRustInputBytes || totalBytes > maxRustSourceBytes ||
+        data.files.some(file => file.bytes.length > maxRustInputBytes || entries.has(file.path) && !file.bytes.length)) {
+      throw new Error("Choose nonempty Rust libraries and a target, with files up to 1 MiB each and up to 4 MiB before the target.");
     }
     if (!initialized) await initialize(runtime, sendProgress);
     if (!guest) throw new Error("Could not start the Rust compiler.");

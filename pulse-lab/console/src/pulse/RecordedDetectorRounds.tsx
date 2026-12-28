@@ -61,8 +61,8 @@ function ReadoutComparison({ result }: { result: ReturnType<typeof analyzeQecRea
   </div>;
 }
 
-export default function RecordedDetectorRounds({ run, point, mapping, hasShots }: {
-  run: string; point: number; mapping: unknown; hasShots: boolean;
+export default function RecordedDetectorRounds({ run, point, mapping, hasShots, pointMeasurements }: {
+  run: string; point: number; mapping: unknown; hasShots: boolean; pointMeasurements?: unknown;
 }) {
   const [state, setState] = useState<{ result?: ReturnType<typeof analyzeQecReadouts>; error?: string }>();
   useEffect(() => {
@@ -71,12 +71,12 @@ export default function RecordedDetectorRounds({ run, point, mapping, hasShots }
     rpc<RecordedArtifact>("read_artifact", { id: run, name: "shot_records", index: point }).then(artifact => {
       if (!current) return;
       if (artifact.encoding !== "utf-8") throw new Error("Use the shot artifact download for this point.");
-      setState({ result: analyzeQecReadouts(mapping, artifact.text) });
+      setState({ result: analyzeQecReadouts(mapping, artifact.text, pointMeasurements) });
     }).catch(error => {
       if (current) setState({ error: error instanceof Error ? error.message : String(error) });
     });
     return () => { current = false; };
-  }, [hasShots, mapping, point, run]);
+  }, [hasShots, mapping, point, pointMeasurements, run]);
 
   return <section aria-label="Recorded QEC readouts" className="space-y-2 border-t border-[var(--border)] pt-3 text-xs">
     <h3 className="font-semibold">Recorded detector changes</h3>

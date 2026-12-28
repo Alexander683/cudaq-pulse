@@ -68,16 +68,17 @@ async function sourceDigest(bytes: Uint8Array<ArrayBuffer>) {
   return Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, "0")).join("");
 }
 
-async function readRustFiles(plan: ReturnType<typeof planRustBuild>, known: Map<string, string>, signal: AbortSignal) {
+async function readRustFiles(plan: Awaited<ReturnType<typeof planRustBuild>>, known: Map<string, string>, signal: AbortSignal) {
   const encoder = new TextEncoder();
   const files: RustSourceInput[] = [];
+  const entries = new Set(plan.crates.map(crate => crate.entry));
   let total = 0;
-  for (const [index, { path, guestPath }] of plan.files.entries()) {
+  for (const { path, guestPath } of plan.files) {
     signal.throwIfAborted();
     const text = known.get(path) ?? (await rpc<ProjectFile>("read_file", { path })).text;
     const bytes = encoder.encode(text);
-    if (bytes.length > maxRustInputBytes || (index === 0 && !bytes.length)) {
-      throw new Error(`Choose a nonempty recorder and files up to 1 MiB each. Check ${path}.`);
+    if (bytes.length > maxRustInputBytes || (entries.has(guestPath) && !bytes.length)) {
+      throw new Error(`Choose nonempty Rust libraries and files up to 1 MiB each. Check ${path}.`);
     }
     total += bytes.length;
     if (total > maxRustSourceBytes) throw new Error("The Rust project exceeds the 4 MiB browser build limit.");
@@ -109,14 +110,12 @@ export default function BrowserRustSourceBuild({ path, paths, drafts, visible, e
   const sourcePaths = [...new Set([...paths, path])].filter(name => /\.rs$/i.test(name));
   const sourceDirectory = source.slice(0, source.lastIndexOf("/") + 1);
   const manifestPath = source ? cargoManifestPath(source, paths) : undefined;
-  const projectDirectory = manifestPath?.slice(0, manifestPath.lastIndexOf("/") + 1) ?? sourceDirectory;
   const targetPaths = paths.filter(name => /\.json$/i.test(name) && !/\.lab\.json$/i.test(name) && name !== "pulse-lab.json");
   const useEditorSource = source === path;
   const waitingForEditor = useEditorSource && loading;
   const usingEditorDraft = useEditorSource && drafts.includes(source);
-  const usingSavedRevision = (!useEditorSource && drafts.includes(source)) || drafts.includes(target) ||
-    (source && drafts.some(name => name !== source && name.startsWith(projectDirectory) &&
-      (manifestPath || /\.rs$/i.test(name))));
+  const usingSavedRevision = manifestPath || (!useEditorSource && drafts.includes(source)) || drafts.includes(target) ||
+    (source && drafts.some(name => name !== source && name.startsWith(sourceDirectory) && /\.rs$/i.test(name)));
 
   useEffect(() => () => {
     active.current?.abort();
@@ -177,15 +176,15 @@ export default function BrowserRustSourceBuild({ path, paths, drafts, visible, e
       ]);
       controller.signal.throwIfAborted();
       const projectPaths = latest.map(file => file.path);
-      const cargoPath = cargoManifestPath(source, projectPaths);
-      const cargo = cargoPath ? await rpc<ProjectFile>("read_file", { path: cargoPath }) : undefined;
       const known = new Map([[target, device.text]]);
-      if (cargo) {
-        if (new TextEncoder().encode(cargo.text).length > maxRustInputBytes) throw new Error("Choose a Cargo.toml file up to 1 MiB.");
-        known.set(cargo.path, cargo.text);
-      }
       if (useEditorSource) known.set(source, editorSource);
-      const plan = planRustBuild(source, projectPaths, cargo);
+      const plan = await planRustBuild(source, projectPaths, async path => {
+        controller.signal.throwIfAborted();
+        const manifest = await rpc<ProjectFile>("read_file", { path });
+        if (new TextEncoder().encode(manifest.text).length > maxRustInputBytes) throw new Error("Choose a Cargo.toml file up to 1 MiB.");
+        known.set(path, manifest.text);
+        return manifest.text;
+      });
       const files = await readRustFiles(plan, known, controller.signal);
       const targetBytes = new TextEncoder().encode(device.text);
       if (!targetBytes.length || targetBytes.length > maxRustInputBytes) {
@@ -201,14 +200,16 @@ export default function BrowserRustSourceBuild({ path, paths, drafts, visible, e
       controller.signal.throwIfAborted();
       const compiler = worker.current ?? (worker.current =
         new Worker(new URL("../../pulse/browser/rustSourceBuild.worker.ts", import.meta.url), { type: "module" }));
-      const input = { id: ++operation.current, runtime: runtimeRoot().href, files, target: targetBytes, settings: plan.settings };
+      const input = { id: ++operation.current, runtime: runtimeRoot().href, files, target: targetBytes,
+        crates: plan.crates, targetPath: plan.targetPath };
       const wasm = await buildSource(compiler, input, controller.signal, setStatus, () => {
         compiler.terminate();
         worker.current = undefined;
       });
       setPhase("capturing");
       setStatus("Capturing the pulse program…");
-      const name = plan.settings.packageName || source.split("/").pop()?.replace(/\.rs$/i, "").slice(0, 120) || "Rust recorder";
+      const settings = plan.crates[plan.crates.length - 1].settings;
+      const name = settings.packageName || source.split("/").pop()?.replace(/\.rs$/i, "").slice(0, 120) || "Rust recorder";
       const recording = await captureRustRecorder(new File([wasm], name + ".wasm"), Number(cycles), controller.signal);
       controller.signal.throwIfAborted();
       setPhase("saving");
@@ -216,7 +217,7 @@ export default function BrowserRustSourceBuild({ path, paths, drafts, visible, e
       const primary = plan.files.findIndex(file => file.path === source);
       const sourceNotes = plan.files.map(({ path }, index) => {
         if (index === primary) return "";
-        const kind = path === cargoPath ? "Cargo manifest" : /\.rs$/i.test(path) ? "workspace source" : "workspace data";
+        const kind = /(^|\/)Cargo\.toml$/.test(path) ? "Cargo manifest" : /\.rs$/i.test(path) ? "workspace source" : "workspace data";
         return `// Rust ${kind} SHA-256 ${digests[index]} ${JSON.stringify(path)}\n`;
       }).join("");
       const document = {

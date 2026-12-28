@@ -301,7 +301,7 @@ const SweepsTab = ({ mode = "sweeps", embedded = false, onCalibrationChange, ren
         </section>
 
         {!renderInspection && <section id={experimentMode ? "schedule" : "heatmap"} className={part}>
-          <SectionHeader label={experimentMode ? "Readout" : "Live Heatmap"} title={experimentMode ? "Inspect the selected execution" : "Track sweep response"} />
+          {experimentMode && <SectionHeader label="Readout" title="Inspect the selected execution" />}
           <SweepResults key={`${run?.id ?? "empty"}:${chosenPoint ?? ""}`} run={run} runs={runs} experimentMode={experimentMode}
             initialPoint={run?.id === chosenRun ? chosenPoint : undefined}
             onCalibrationChange={onCalibrationChange} />

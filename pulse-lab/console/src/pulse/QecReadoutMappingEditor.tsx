@@ -5,7 +5,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { formatValue, record, type RecordedArtifact, type RecordedRun } from "../components/controller/recordedTypes";
 import type { RecipeFile } from "../components/sweeps/sweepData";
-import { recordedQecMeasurements, resolveQecRounds, type RecordedQecMeasurement } from "./recordedQecReadouts";
+import { recordedQecMeasurements, recordedQecShotData, resolveQecRounds, type RecordedQecMeasurement } from "./recordedQecReadouts";
 import { rpc } from "./rpc";
 import { readWorkspaceMemoryCode, workspaceMemoryPath, type WorkspaceMemoryCode } from "./workspaceMemoryCode";
 
@@ -38,6 +38,9 @@ async function workingRecipe(run: RecordedRun, path: string) {
   if (!recorded || recorded.kind !== routine.kind || recorded.entry !== routine.entry ||
     recorded.source !== routine.source || run.recipe?.target !== file.recipe.target) {
     throw new Error("Record the current experiment routine and target before mapping its readouts.");
+  }
+  if (run.execution?.backend && run.execution.backend !== (file.recipe.backend || "simulator")) {
+    throw new Error("Record the current experiment backend before mapping its readouts.");
   }
   await verifySource(run, routine.source);
   return file;
@@ -190,7 +193,9 @@ function MappingForm({ input, run, path }: { input: WorkingInputs; run: Recorded
   </div>;
 }
 
-function MappingLoader({ run, point, path }: { run: RecordedRun; point: number; path: string }) {
+type MappingSource = { run: RecordedRun; point: number; path: string; pointMeasurements?: unknown };
+
+function MappingLoader({ run, point, path, pointMeasurements }: MappingSource) {
   const [state, setState] = useState<{ input?: WorkingInputs; error?: string }>();
   useEffect(() => {
     let current = true;
@@ -202,7 +207,7 @@ function MappingLoader({ run, point, path }: { run: RecordedRun; point: number; 
         ]);
         if (!current) return;
         if (artifact.encoding !== "utf-8") throw new Error("This point has no inline shot metadata.");
-        const measurements = recordedQecMeasurements(record(JSON.parse(artifact.text)).measurements);
+        const measurements = recordedQecMeasurements(recordedQecShotData(artifact.text, pointMeasurements).measurements);
         const memory = await memoryCode(file);
         if (current) setState({ input: { file, measurements, ...memory } });
       } catch (error) {
@@ -211,18 +216,18 @@ function MappingLoader({ run, point, path }: { run: RecordedRun; point: number; 
     }
     void load();
     return () => { current = false; };
-  }, [path, point, run]);
+  }, [path, point, pointMeasurements, run]);
 
   if (state?.error) return <p role="alert" className="break-words text-[var(--danger)]">{state.error}</p>;
   if (!state?.input) return <p role="status" className={muted}>Loading the working experiment and captured readouts…</p>;
   return <MappingForm input={state.input} run={run} path={path} />;
 }
 
-export default function QecReadoutMappingEditor({ run, point, path }: { run: RecordedRun; point: number; path: string }) {
+export default function QecReadoutMappingEditor(source: MappingSource) {
   const [opened, setOpened] = useState(false);
   return <details className="rounded border border-[var(--border)] px-3 py-2 text-xs"
     onToggle={event => { if (event.currentTarget.open) setOpened(true); }}>
     <summary className="cursor-pointer font-semibold">Map recorded readouts</summary>
-    {opened && <div className="mt-2"><MappingLoader run={run} point={point} path={path} /></div>}
+    {opened && <div className="mt-2"><MappingLoader {...source} /></div>}
   </details>;
 }

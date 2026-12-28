@@ -16,6 +16,8 @@ import readoutExampleSource from "../../pulse/browser/examples/terminal-readout.
 import probeExampleSource from "../../pulse/browser/examples/terminal-probe.py?raw";
 import readoutDeviceSource from "../../pulse/browser/examples/terminal-readout-system.json?raw";
 import twoArmExampleSource from "../../pulse/browser/examples/two-arm-feedback.py?raw";
+import jointReadoutExampleSource from "../../pulse/browser/examples/joint-readout-feedback.py?raw";
+import jointReadoutDeviceSource from "../../pulse/browser/examples/joint-readout-system.json?raw";
 import resetExampleSource from "../../pulse/browser/examples/active-reset.py?raw";
 import replyExampleSource from "../../pulse/browser/examples/inverted-readout-reply.py?raw";
 import retainedResetSource from "../../pulse/browser/examples/retained-readout-reset.py?raw";
@@ -33,6 +35,8 @@ const pairDevicePath = "devices/browser-python-independent-pair.json";
 const readoutExamplePath = "routines/browser-python-readout.py";
 const probeExamplePath = "routines/browser-python-probe.py";
 const twoArmExamplePath = "routines/browser-python-two-arm-feedback.py";
+const jointReadoutExamplePath = "routines/browser-python-joint-readout-feedback.py";
+const jointReadoutDevicePath = "devices/browser-python-joint-readout.json";
 const resetExamplePath = "routines/browser-python-active-reset.py";
 const replyExamplePath = "routines/browser-python-inverted-reply.py";
 const retainedResetPath = "routines/browser-python-retained-reset.py";
@@ -46,6 +50,7 @@ const exampleDevices: Record<string, string> = {
   [probeExamplePath]: readoutDevicePath,
   [resetExamplePath]: readoutDevicePath,
   [twoArmExamplePath]: readoutDevicePath,
+  [jointReadoutExamplePath]: jointReadoutDevicePath,
   [replyExamplePath]: readoutDevicePath,
   [retainedResetPath]: readoutDevicePath,
   [retainedProbePath]: readoutDevicePath,
@@ -127,6 +132,8 @@ export default function BrowserPythonCompile({ path, paths, source, loading, onO
         await stageFile(probeExamplePath, probeExampleSource);
         await stageFile(resetExamplePath, resetExampleSource);
         await stageFile(twoArmExamplePath, twoArmExampleSource);
+        await stageFile(jointReadoutDevicePath, jointReadoutDeviceSource);
+        await stageFile(jointReadoutExamplePath, jointReadoutExampleSource);
         await stageFile(replyExamplePath, replyExampleSource);
         await stageFile(retainedResetPath, retainedResetSource);
         await stageFile(retainedProbePath, retainedProbeSource);

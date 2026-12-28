@@ -100,3 +100,24 @@ async def read_artifact(run_id, name, *, point=0):
     return json.loads(
         await request("artifact", json.dumps({"id": run_id, "name": name, "index": point}))
     )
+
+
+async def _execute_recipe(action, path, revision, point=None):
+    return json.loads(await request("execute_recipe", json.dumps({
+        "action": action, "path": path, "revision": revision, "index": point,
+    })))
+
+
+async def compile_experiment(path, *, point=0, revision=None):
+    """Compile a point of a saved visual or Pulse MLIR experiment."""
+    return await _execute_recipe("compile", path, revision, point)
+
+
+async def simulate_experiment(path, *, revision=None):
+    """Simulate a saved experiment with its device, settings and sweep axes."""
+    return await _execute_recipe("run", path, revision)
+
+
+async def read_point(run_id, *, point=0):
+    """Read a result from a run created by this script."""
+    return json.loads(await request("point", json.dumps({"id": run_id, "index": point})))

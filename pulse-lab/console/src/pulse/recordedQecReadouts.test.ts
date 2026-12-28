@@ -48,3 +48,10 @@ it("rejects missing, reused, and out-of-order acquisition mappings", () => {
   expect(() => analyzeQecReadouts(mapping, JSON.stringify({ measurements, records: [[0, 1]] })))
     .toThrow("does not match the measurement columns");
 });
+
+it("uses captured point identities for the native raw shot matrix", () => {
+  const matrix = JSON.stringify(records);
+  expect(analyzeQecReadouts(mapping, matrix, measurements)).toEqual(analyzeQecReadouts(mapping, shots));
+  expect(() => analyzeQecReadouts(mapping, matrix)).toThrow("no measurement identities");
+  expect(() => analyzeQecReadouts(mapping, JSON.stringify({ records }), measurements)).toThrow("no measurement identities");
+});

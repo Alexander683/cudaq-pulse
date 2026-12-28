@@ -77,6 +77,7 @@ export interface SweepRun {
   execution?: Execution;
   point_count: number;
   completed_points: number;
+  point_index?: number;
   files?: Record<string, unknown>;
   results?: SweepPoint[];
   error?: string;

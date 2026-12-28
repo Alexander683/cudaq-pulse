@@ -216,7 +216,8 @@ export default function DecoderHealth({ starter, workspaceRevision, onInterprete
   const source = run && point ? sourceQuery(run, point) : undefined;
   const controller = run && point ? `/run?${new URLSearchParams({ run: run.id, point: String(point.index), view: "measurements" })}#measurements` : undefined;
   const mode = run?.execution?.mode === "hardware" ? "Hardware" : run?.execution?.mode === "simulator" ? "Simulation" : undefined;
-  const readoutMapping = browserRuntime && mode === "Simulation" ? run?.recipe?.routine?.options?.qec_readouts : undefined;
+  const readoutMapping = run?.recipe?.routine?.options?.qec_readouts;
+  const hasShots = artifacts.includes("shot_records");
   function chooseRun(id: string) {
     const next = new URLSearchParams(search);
     next.set("run", id);
@@ -313,11 +314,11 @@ export default function DecoderHealth({ starter, workspaceRevision, onInterprete
                 ? "This point has no call-level records." : "This point contains no named decoder feedback or decoder metrics."}
             </p>}
             {readoutMapping !== undefined && runId && point && run?.status === "succeeded" &&
-              <RecordedDetectorRounds key={`${pointKey}:${revision}`} run={runId} point={point.index}
-                mapping={readoutMapping} hasShots={artifacts.includes("shot_records")} />}
-            {browserRuntime && mode === "Simulation" && run?.status === "succeeded" && run.recipe_path && point &&
-              artifacts.includes("shot_records") && <QecReadoutMappingEditor key={`${pointKey}:${revision}`} run={run}
-                path={run.recipe_path} point={point.index} />}
+              <RecordedDetectorRounds key={`readouts:${pointKey}:${revision}`} run={runId} point={point.index}
+                mapping={readoutMapping} hasShots={hasShots} pointMeasurements={point.measurements} />}
+            {hasShots && run?.status === "succeeded" && run.recipe_path && point &&
+              <QecReadoutMappingEditor key={`mapping:${pointKey}:${revision}`} run={run}
+                path={run.recipe_path} point={point.index} pointMeasurements={point.measurements} />}
           </div>
         </Panel>
       </div>

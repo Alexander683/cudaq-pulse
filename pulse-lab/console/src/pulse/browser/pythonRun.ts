@@ -9,6 +9,7 @@ type Action = "compile" | "run";
 interface RecordedPythonRun {
   id: string;
   action: Action;
+  point: number;
 }
 
 interface HostMessage {
@@ -81,16 +82,21 @@ export function runPythonScript(source: string, path: string, signal: AbortSigna
       if (document.recipe.routine.kind !== "mlir") throw new Error("The Python API takes Pulse MLIR source.");
       const { path: recipePath } = await rpc<{ path: string }>("import_browser_experiment", { payload: JSON.stringify(document) });
       checkOpen();
+      return executeRecipe(action, recipePath);
+    }
+
+    async function executeRecipe(action: Action, recipePath: unknown, revision?: unknown, pointIndex?: unknown) {
       const file = await rpc<RecipeFile>("read_recipe", { path: recipePath });
       checkOpen();
       const { id } = await rpc<SweepRun>("submit", {
-        path: recipePath, revision: file.revision, action, python_script: { path, text: source },
+        path: file.path, revision: revision ?? file.revision, action, point_index: pointIndex,
+        python_script: { path, text: source },
       });
       pending.add(id);
       try {
         checkOpen();
         const recorded = await waitForRun(id, checkOpen);
-        runs.push({ id, action });
+        runs.push({ id, action, point: recorded.point_index ?? 0 });
         return recorded;
       } catch (error) {
         if (closed || new URLSearchParams(location.search).get("workspace") !== workspaceId) {
@@ -114,6 +120,13 @@ export function runPythonScript(source: string, path: string, signal: AbortSigna
           result = file.text;
         } else if (method === "execute" && (args.action === "compile" || args.action === "run")) {
           result = await execute(args.action, args.experiment);
+        } else if (method === "execute_recipe" && (args.action === "compile" || args.action === "run")) {
+          if (typeof args.path !== "string" || !args.path.endsWith(".lab.json")) {
+            throw new Error("Choose a saved .lab.json experiment in this workspace.");
+          }
+          result = await executeRecipe(args.action, args.path, args.revision, args.index);
+        } else if (method === "point" && runs.some(run => run.id === args.id)) {
+          result = await rpc("get_point", { id: args.id, index: args.index });
         } else if (method === "artifact" && runs.some(run => run.id === args.id)) {
           const artifact = await rpc<{ text: string }>("read_artifact", { id: args.id, name: args.name, index: args.index });
           result = artifact.text;

@@ -58,6 +58,77 @@ export async function smokePythonScript({ url, navigate, clickButton, evaluate, 
   await until(() => evaluate(`new URLSearchParams(location.hash.split("?")[1]?.split("#")[0]).get("run") ===
     ${JSON.stringify(simulation.id)} && Boolean(document.getElementById("recorded-run"))`), "the recorded Python simulation");
 
+  const visual = (await rpc("read_recipe", { path: "experiments/browser-visual-chevron.lab.json" })).recipe;
+  const visualPath = "experiments/browser-python-saved-sweep.lab.json";
+  const saved = await rpc("create_recipe", { path: visualPath, recipe: {
+    ...visual, name: "Python-driven visual calibration", parameters: { detuning: 0 }, shots: 0,
+    axes: [{ name: "amplitude", spacing: "values", values: [0.04, 0.115, 0.2] }],
+  } });
+  const visualScript = "routines/browser-python-saved-sweep.py";
+  const visualText = `from pulse_lab import compile_experiment, read_point, simulate_experiment
+
+path = ${JSON.stringify(visualPath)}
+try:
+    await simulate_experiment(path, revision="stale revision")
+except Exception as diagnostic:
+    assert "experiment changed" in str(diagnostic).lower()
+else:
+    raise AssertionError("A stale recipe revision must not run")
+
+try:
+    await read_point(${JSON.stringify(simulation.id)})
+except Exception as diagnostic:
+    assert "unavailable" in str(diagnostic)
+else:
+    raise AssertionError("This script did not create that run")
+
+compiled = await compile_experiment(path, point=1, revision=${JSON.stringify(saved.revision)})
+simulated = await simulate_experiment(path)
+point = await read_point(simulated["id"], point=1)
+assert point["point"] == {"detuning": 0, "amplitude": 0.115}
+assert point["metrics"]["population"] == simulated["results"][1]["metrics"]["population"]
+print("Saved visual calibration complete")
+`;
+  await rpc("create_file", { path: visualScript, text: visualText });
+  await navigate(sourceRoute(visualScript));
+  await until(() => evaluate(`new URLSearchParams(location.hash.split("?")[1]).get("source") === ${JSON.stringify(visualScript)} &&
+    [...document.querySelectorAll("button")].some(button => button.textContent === "Run Python script" && !button.disabled)`),
+  "the Python script linked to a saved visual experiment");
+  await clickButton("Run Python script");
+  await until(async () => {
+    const error = await evaluate(`document.querySelector(${JSON.stringify(results + " [role=alert]")})?.innerText`);
+    if (error) throw new Error(error);
+    return evaluate(`document.querySelector(${JSON.stringify(results + " pre")})?.innerText.includes("Saved visual calibration complete")`);
+  }, "the Python-driven visual sweep", 45_000);
+  const visualRuns = (await rpc("list_runs")).filter(job => job.recipe_path === visualPath);
+  assert.equal(visualRuns.length, 2);
+  const compiledGraph = visualRuns.find(job => job.action === "compile");
+  const simulatedGraph = visualRuns.find(job => job.action === "run");
+  assert.equal(compiledGraph.point_index, 1);
+  assert.equal(simulatedGraph.point_count, 3);
+  assert.equal((await artifact(compiledGraph, "scheduled_mlir", 1)).text,
+    (await artifact(simulatedGraph, "scheduled_mlir", 1)).text);
+  const graph = await rpc("read_file", { path: visual.routine.source });
+  for (const job of visualRuns) {
+    assert.equal(job.recipe_revision, saved.revision);
+    assert.equal((await rpc("read_snapshot_file", { id: job.id, path: graph.path })).revision, graph.revision);
+    assert.equal((await rpc("read_snapshot_file", { id: job.id, path: visualScript })).text, visualText);
+  }
+  assert.equal((await rpc("read_recipe", { path: visualPath })).revision, saved.revision);
+  const { id: directId } = await rpc("submit", { path: visualPath, revision: saved.revision, action: "run" });
+  const direct = await until(async () => {
+    const run = await rpc("get_run", { id: directId });
+    if (run.status === "failed") throw new Error(run.error);
+    return run.status === "succeeded" && run;
+  }, "the same saved visual sweep submitted directly");
+  const scripted = await rpc("get_run", { id: simulatedGraph.id });
+  assert.deepEqual(scripted.results, direct.results);
+  await clickButton("Inspect Python compile");
+  await until(() => evaluate(`(() => {
+    const query = new URLSearchParams(location.hash.split("?")[1]?.split("#")[0]);
+    return query.get("run") === ${JSON.stringify(compiledGraph.id)} && query.get("point") === "1";
+  })()`), "the compiled point selected by Python in Run");
+
   const errorPath = "routines/browser-python-script-diagnostic.py";
   await rpc("create_file", { path: errorPath, text: 'print("Python output before failure")\nraise ValueError("Python diagnostic probe")\n' });
   await navigate(sourceRoute(errorPath));
@@ -82,5 +153,5 @@ export async function smokePythonScript({ url, navigate, clickButton, evaluate, 
   await clickButton("Cancel Python script");
   await until(() => evaluate(`[...document.querySelectorAll("button")].some(button =>
     button.textContent === "Run Python script" && !button.disabled)`), "the Python worker to terminate");
-  console.log("Chrome ran a Python draft against workspace MLIR, verified both captured sources and real compiler artifacts, and checked tracebacks and cancellation.");
+  console.log("Chrome ran Python with workspace MLIR and a saved visual calibration, verified captured inputs and compiler artifacts, and checked tracebacks and cancellation.");
 }

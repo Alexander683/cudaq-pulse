@@ -3,7 +3,7 @@
 
 import { useEffect, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
-import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { CartesianGrid, Line, LineChart, ReferenceDot, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { rpc, scopedUrl } from "../../pulse/rpc";
 import { browserRuntime } from "../../pulse/runtimeMode";
 import Panel from "../common/Panel";
@@ -99,39 +99,91 @@ function PointDetails({ run, point }: { run: SweepRun; point: SweepPoint }) {
   );
 }
 
-function LineResults({ run, points, values, metric }: {
+function LineResults({ run, points, values, metric, selectedIndex, onSelect }: {
   run: SweepRun;
   points: SweepPoint[];
   values: Map<number, number>;
   metric: string;
+  selectedIndex: number | null;
+  onSelect: (index: number) => void;
 }) {
+  const [hoverTooltip, setHoverTooltip] = useState(false);
   const axis = sweepAxes(run)[0];
   if (!axis || !values.size) return null;
-  const samples = points.map(point => ({
-    x: displayPoint(point)[axis.name],
-    value: values.get(point.index) ?? null,
+  const samples = points.flatMap(point => {
+    const coordinate = displayPoint(point)[axis.name];
+    return coordinate === undefined ? [] : [{ index: point.index, coordinate, value: values.get(point.index) ?? null }];
+  });
+  const numeric = samples.every(sample => typeof sample.coordinate === "number");
+  if (numeric) samples.sort((left, right) => Number(left.coordinate) - Number(right.coordinate));
+  const plotted = samples.map(sample => ({
+    ...sample, x: typeof sample.coordinate === "number" ? sample.coordinate : String(sample.coordinate),
   }));
-  const numeric = samples.every(sample => typeof sample.x === "number");
-  if (numeric) samples.sort((left, right) => Number(left.x) - Number(right.x));
+  const position = plotted.findIndex(sample => sample.index === selectedIndex);
+  const selected = plotted[position];
+  const previous = position === -1 ? plotted.length - 1 : position - 1;
+  const next = position + 1;
+
+  function select(position: number) {
+    setHoverTooltip(false);
+    const sample = plotted[position];
+    if (sample) onSelect(sample.index);
+  }
+
   return (
-    <figure className="min-w-0" aria-label={metric + " line sweep"}>
-      <div className="h-60 min-w-0">
-        <ResponsiveContainer width="100%" height="100%" minWidth={0}>
-          <LineChart data={samples} margin={{ top: 12, left: 0, right: 16, bottom: 4 }}>
-            <CartesianGrid stroke="var(--border)" strokeDasharray="3 3" />
-            <XAxis dataKey="x" type={numeric ? "number" : "category"} domain={numeric ? ["dataMin", "dataMax"] : undefined}
-              tick={chartTick} minTickGap={12} tickFormatter={value => {
-                const label = formatValue(value);
-                return label.length > 14 ? label.slice(0, 13) + "…" : label;
-              }} />
-            <YAxis width={68} tick={chartTick} tickFormatter={value => formatValue(value, 4)} />
-            <Tooltip formatter={(value) => [formatValue(value), metric]} contentStyle={{ background: "var(--panel)", border: "1px solid var(--border)" }} />
-            <Line type="linear" dataKey="value" stroke="var(--accent)" isAnimationActive={false} dot={{ r: 2 }} />
-          </LineChart>
-        </ResponsiveContainer>
+    <div className="min-w-0">
+      <figure className="min-w-0" aria-label={metric + " line sweep"}>
+        <div className="h-60 min-w-0 cursor-crosshair rounded focus-visible:outline focus-visible:outline-1 focus-visible:outline-[var(--accent)]"
+          role="group" aria-label="Sweep plot" tabIndex={0}
+          aria-description="Left and right arrow keys step through sweep points. Home and End select the first and last point."
+          onPointerMove={event => { if (event.pointerType !== "touch") setHoverTooltip(true); }}
+          onPointerLeave={() => setHoverTooltip(false)}
+          onKeyDown={event => {
+            if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+            const destinations: Record<string, number> = { ArrowLeft: previous, ArrowRight: next, Home: 0, End: plotted.length - 1 };
+            const destination = destinations[event.key];
+            if (destination === undefined) return;
+            event.preventDefault();
+            select(destination);
+          }}>
+          <ResponsiveContainer width="100%" height="100%" minWidth={0}>
+            <LineChart data={plotted} margin={{ top: 12, left: 0, right: 16, bottom: 4 }}
+              onClick={state => select(state.activeTooltipIndex ?? -1)}>
+              <CartesianGrid stroke="var(--border)" strokeDasharray="3 3" />
+              <XAxis dataKey="x" type={numeric ? "number" : "category"} domain={numeric ? ["dataMin", "dataMax"] : undefined}
+                tick={chartTick} minTickGap={12} tickFormatter={value => {
+                  const label = formatValue(value);
+                  return label.length > 14 ? label.slice(0, 13) + "…" : label;
+                }} />
+              <YAxis width={68} tick={chartTick} tickFormatter={value => formatValue(value, 4)} />
+              <Tooltip active={hoverTooltip ? undefined : false} cursor={hoverTooltip ? undefined : false}
+                formatter={(value) => [formatValue(value), metric]} contentStyle={{ background: "var(--panel)", border: "1px solid var(--border)" }} />
+              <Line type="linear" dataKey="value" stroke="var(--accent)" isAnimationActive={false}
+                dot={{ r: 2 }} activeDot={hoverTooltip} />
+              {selected && <ReferenceLine x={selected.x} stroke="var(--accent-2)" strokeDasharray="3 3" />}
+              {selected && selected.value !== null && <ReferenceDot x={selected.x} y={selected.value} r={5}
+                fill="var(--panel)" stroke="var(--accent-2)" strokeWidth={2} ifOverflow="visible" />}
+            </LineChart>
+          </ResponsiveContainer>
+        </div>
+        <figcaption className="break-words text-center text-[0.6875rem] text-[var(--muted)]">{axisLabel(axis)}</figcaption>
+      </figure>
+      <div className="mt-2 flex min-w-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--border)] pt-2">
+        <div role="status" className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 break-words">
+          {selected ? <>
+            <span className="font-semibold">Point {selected.index + 1}</span>
+            <span className="min-w-0">{axisLabel(axis)} <span className="font-mono">{formatValue(selected.coordinate)}</span></span>
+            <span className="min-w-0">{metric} <span className="font-mono">{formatValue(selected.value)}</span></span>
+          </> : <span className="text-[var(--muted)]">Select a point on the plot.</span>}
+        </div>
+        <div role="group" aria-label="Sweep point navigation" className="flex gap-1">
+          <button type="button" className={button} aria-label="Previous sweep point" disabled={previous < 0}
+            onClick={() => select(previous)}>Previous</button>
+          <button type="button" className={button} aria-label="Next sweep point" disabled={next >= plotted.length}
+            onClick={() => select(next)}>Next</button>
+        </div>
       </div>
-      <figcaption className="break-words text-center text-[0.6875rem] text-[var(--muted)]">{axisLabel(axis)}</figcaption>
-    </figure>
+    </div>
   );
 }
 
@@ -318,7 +370,8 @@ function SweepResults({ run, runs, experimentMode, initialPoint, onCalibrationCh
   if (!run || !points.length) {
     result = <p className="text-xs text-[var(--muted)]">{run ? run.error || "Waiting for recorded results." : "Run the experiment to record data."}</p>;
   } else if (axes.length === 1) {
-    result = <LineResults run={run} points={visible} values={values} metric={metricLabel} />;
+    result = <LineResults run={run} points={visible} values={values} metric={metricLabel}
+      selectedIndex={selectedPoint?.index ?? null} onSelect={setSelectedIndex} />;
   } else if (axes.length && comparison) {
     result = <p className="text-xs text-[var(--muted)]">No matching values for this metric and slice.</p>;
   } else if (axes.length) {
