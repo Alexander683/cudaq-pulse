@@ -138,3 +138,36 @@ jobs:
           pulse_qec_site="$("$pulse_qec_python" -c 'import sysconfig; print(sysconfig.get_path("platlib"))')"
           export LD_LIBRARY_PATH="$pulse_qec_site/nvidia/cu13/lib:$pulse_qec_site/cuquantum/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           "$pulse_qec_python" -I -B pulse-lab/tools/check-stock-qec-sdk.py
+
+  native-acceptance:
+    if: github.ref == 'refs/heads/pulse-lab'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.12"
+      - uses: ./.github/actions/mlir-toolchain
+      - name: Prepare the pinned native SDK
+        env:
+          RUSTUP_TOOLCHAIN: "1.101.0"
+        run: |
+          uv sync --locked --only-group build
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          pulse_revision="$(sed -n 's/^pulse_revision=//p' pulse-lab/tools/pages/build-browser-engine.sh)"
+          git init --quiet "$RUNNER_TEMP/pulse-native-sdk"
+          git -C "$RUNNER_TEMP/pulse-native-sdk" fetch --no-tags --depth=1 \
+            "https://github.com/$GITHUB_REPOSITORY.git" "$pulse_revision"
+      - name: Run the Lab against the native Python and Rust SDKs
+        env:
+          RUSTUP_TOOLCHAIN: "1.101.0"
+        run: |
+          export PATH="$PWD/.venv/bin:$PATH"
+          mlir_prefix="$(python tools/fetch-mlir-toolchain.py --print-prefix)"
+          python -B pulse-lab/tools/check-pinned-native-sdk.py \
+            --pulse-repository "$RUNNER_TEMP/pulse-native-sdk" \
+            --work-dir "$RUNNER_TEMP/pulse-native-check" \
+            --mlir-dir "$mlir_prefix/lib/cmake/mlir" --acceptance

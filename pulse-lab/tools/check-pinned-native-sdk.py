@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Build and test the browser-pinned CUDA-Q Pulse source with native CPU SDKs."""
+"""Build and test the native CUDA-Q Pulse CPU SDK, using the browser pin by default."""
 
 import argparse
 import json
@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import time
 
 
 APP = Path(__file__).resolve().parents[1]
@@ -35,10 +36,64 @@ def export_source(repository, revision, destination):
             raise subprocess.CalledProcessError(export.returncode, command)
 
 
+def run_acceptance(python, work, library, revision, environment, parity_args, flags):
+    checks = (
+        ("check_visual_parity", parity_args, "visual-parity.json"),
+        ("check_rust_motion", flags, None),
+        ("check_visual_transitions", flags, None),
+        ("check_visual_observations", flags, None),
+        ("check_visual_pump", flags, "visual-pump.json"),
+        ("check_visual_mlir", flags, "visual-mlir.json"),
+        ("check_readout_iq", flags, None),
+        ("check_native_couplings", flags, None),
+        ("check_native_expectation_stops", ["--capi", str(library)], None),
+        ("check_native_feedback", flags, None),
+        ("check_controller_v2", flags, None),
+    )
+    results = {}
+    report = {"format": "cudaq-pulse.lab.native-acceptance/1", "pulse_revision": revision,
+              "status": "running", "checks": results}
+    report_path = work / "native-acceptance.json"
+
+    def write_report():
+        report_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+
+    write_report()
+    for index, (name, options, detail_report) in enumerate(checks, start=1):
+        log_path = work / f"{name}.log"
+        command = [str(python), "-u", "-B", "-m", f"tests.{name}", *options]
+        if detail_report:
+            command.extend(["--report", str(work / detail_report)])
+        print(f"[{index}/{len(checks)}] {name}", flush=True)
+        start = time.monotonic()
+        with log_path.open("w", encoding="utf-8", buffering=1) as log:
+            with subprocess.Popen(command, cwd=APP, env=environment, stdout=subprocess.PIPE,
+                                  stderr=subprocess.STDOUT, encoding="utf-8", errors="replace") as check:
+                for line in check.stdout:
+                    log.write(line)
+                    print(line, end="", flush=True)
+                returncode = check.wait()
+        status = "failed" if returncode else "passed"
+        results[name] = {"status": status, "returncode": returncode,
+                         "seconds": round(time.monotonic() - start, 2), "log": log_path.name}
+        if detail_report and (work / detail_report).is_file():
+            results[name]["report"] = detail_report
+        write_report()
+        print(f"{name} {status}. Log: {log_path}", flush=True)
+
+    failed = [name for name, result in results.items() if result["status"] == "failed"]
+    report["status"] = "failed" if failed else "passed"
+    write_report()
+    print(f"Native Pulse SDK acceptance for {revision}: {len(checks) - len(failed)}/{len(checks)} passed. "
+          f"Report: {report_path}", flush=True)
+    return int(bool(failed))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pulse-repository", type=Path, required=True,
-                        help="Local CUDA-Q Pulse Git repository containing the browser-pinned commit")
+                        help="Local CUDA-Q Pulse Git repository containing the selected SDK commit")
+    parser.add_argument("--revision", help="Full native SDK commit SHA. Defaults to the checked-in browser pin.")
     parser.add_argument("--work-dir", type=Path, required=True, help="New directory for source, build and reports")
     parser.add_argument("--mlir-dir", type=Path, required=True, help="Pinned native LLVM/MLIR lib/cmake/mlir directory")
     parser.add_argument("--python", default=sys.executable,
@@ -47,7 +102,9 @@ def main():
     parser.add_argument("--cargo-home", type=Path, help="Cargo cache directory. Defaults to a fresh cache under work-dir.")
     parser.add_argument("--offline", action="store_true", help="Use existing cached Rust dependencies")
     parser.add_argument("--jobs", type=int, default=4)
-    parser.add_argument("--case", action="append", help="Select explicit visual parity cases")
+    parser.add_argument("--case", action="append", help="Select explicit cases within the visual parity check")
+    parser.add_argument("--acceptance", action="store_true",
+                        help="Run the native acceptance suite and write logs and native-acceptance.json")
     args = parser.parse_args()
 
     if sys.platform not in {"darwin", "linux"} or args.jobs < 1:
@@ -59,9 +116,18 @@ def main():
     if not (mlir / "MLIRConfig.cmake").is_file() or not (llvm / "LLVMConfig.cmake").is_file():
         parser.error("Choose the native MLIR CMake directory with its sibling LLVM directory.")
     revision_path = APP / "tools" / "pages" / "build-browser-engine.sh"
-    revision = re.search(r"^pulse_revision=([0-9a-f]{40})$", revision_path.read_text(), re.MULTILINE).group(1)
+    if args.revision and not re.fullmatch(r"[0-9a-fA-F]{40}", args.revision):
+        parser.error("Use a full 40-character Git commit SHA for --revision.")
+    revision = args.revision.lower() if args.revision else re.search(
+        r"^pulse_revision=([0-9a-f]{40})$", revision_path.read_text(), re.MULTILINE).group(1)
     repository = args.pulse_repository.resolve(strict=True)
     subprocess.run(["git", "-C", str(repository), "cat-file", "-e", revision + "^{commit}"], check=True)
+    if args.revision:
+        rust_manifest = subprocess.run(["git", "-C", str(repository), "cat-file", "-e",
+                                        revision + ":rust/cudaq-pulse/Cargo.toml"],
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if rust_manifest.returncode:
+            parser.error(f"SDK commit {revision} does not contain the native Rust frontend.")
     work = args.work_dir.resolve()
     if work.exists():
         parser.error("Choose a new work directory.")
@@ -91,23 +157,30 @@ def main():
     subprocess.run(fetch, env=rust_environment, check=True)
 
     suffix = "dylib" if sys.platform == "darwin" else "so"
-    library = build / "core" / "capi" / f"libcudaq_pulse_c.{suffix}"
+    library = (build / "core" / "capi" / f"libcudaq_pulse_c.{suffix}").resolve(strict=True)
+    python_path = str(build / "python")
+    if args.acceptance and os.environ.get("PYTHONPATH"):
+        python_path += os.pathsep + os.environ["PYTHONPATH"]
     profile = work / "pulse-lab.json"
     profile.write_text(json.dumps({"pulse_revision": revision, "environment": {
-        "python": str(python), "cargo": str(cargo), "capi_library": str(library.resolve(strict=True)),
+        "python": str(python), "cargo": str(cargo), "capi_library": str(library),
         "rust_crate": str(source / "rust" / "cudaq-pulse"), "cargo_home": str(cargo_home),
         "cargo_target_dir": str(cargo_target), "offline": True,
-        "variables": {"PYTHONPATH": str(build / "python")},
+        "variables": {"PYTHONPATH": python_path},
     }}, indent=2) + "\n", encoding="utf-8")
 
     flags = ["--profile", str(profile), "--scratch", str(work)]
     cases = [flag for case in args.case or () for flag in ("--case", case)]
-    subprocess.run([str(python), "-B", "-m", "tests.check_visual_parity", *flags, *cases,
-                    "--include-abi-035", "--report", str(work / "visual-parity.json")],
+    parity_args = [*flags, *cases, "--include-abi-035"]
+    if args.acceptance:
+        environment = {**rust_environment, "PYTHONPATH": python_path}
+        return run_acceptance(python, work, library, revision, environment, parity_args, flags)
+    subprocess.run([str(python), "-B", "-m", "tests.check_visual_parity", *parity_args,
+                    "--report", str(work / "visual-parity.json")],
                    cwd=APP, check=True)
     subprocess.run([str(python), "-B", "-m", "tests.check_rust_motion", *flags], cwd=APP, check=True)
     print(f"Native Pulse SDK parity passed for {revision}. Reports and profile are in {work}.")
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
