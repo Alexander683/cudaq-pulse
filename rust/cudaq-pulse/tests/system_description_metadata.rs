@@ -126,6 +126,14 @@ fn system_source_follows_python_read_and_replacement_entry_points()
     let clone = loaded.clone();
     assert!(std::ptr::eq(loaded.source(), clone.source()));
 
+    let explicit = inline.clone().with_source("lab calibration workbook");
+    assert_eq!(explicit.source(), expected["explicit"]);
+    assert_eq!(explicit.as_dict(), inline.as_dict());
+    assert_eq!(
+        explicit.target()?.canonical_json(),
+        inline.target()?.canonical_json()
+    );
+
     data["control_system"] = json!({"controllers": [{}]});
     let original = QuantumSystem::from_dict(&data)?;
     let coupling_variant = original.with_controller_coupling_lines(0, [])?;
