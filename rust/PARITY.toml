@@ -51,7 +51,7 @@ tracking_issue = "https://github.com/NVIDIA/cudaq-pulse/issues/1367"
 "cudaq_pulse.Time" = { status = "done", rust = "cudaq_pulse::units::Time", test = "rust/cudaq-pulse/tests/units.rs::exact_cycles_match_python_oracle; rust/cudaq-pulse/tests/units.rs::time_display_matches_python", milestone = "M3", display = "done" }
 "cudaq_pulse.UnitWarning" = { status = "done", rust = "cudaq_pulse::UnitWarning", test = "rust/cudaq-pulse/tests/unit_warnings.rs::opt_in_diagnostics_survive_compilation_without_changing_the_program", milestone = "M9a" }
 "cudaq_pulse.gates" = { status = "done", rust = "cudaq_pulse::gates", test = "rust/cudaq-pulse/src/builder_corpus.rs::gate_catalogs_preserve_the_python_target_bytes", milestone = "M3" }
-"cudaq_pulse.gates.CZ" = { status = "pending", milestone = "M3" }
+"cudaq_pulse.gates.CZ" = { status = "done", rust = "cudaq_pulse::gates::Gate::Cz", test = "rust/cudaq-pulse/tests/system_corpus.rs::system_constructor_options_match_python", rust_kind = "value", milestone = "M3" }
 "cudaq_pulse.gates.Gate" = { status = "done", rust = "cudaq_pulse::gates::Gate", test = "rust/cudaq-pulse/src/builder_corpus.rs::gate_catalogs_preserve_the_python_target_bytes", milestone = "M3" }
 "cudaq_pulse.gates.READOUT" = { status = "done", rust = "cudaq_pulse::gates::Gate::Readout", test = "rust/cudaq-pulse/src/builder_corpus.rs::gate_catalogs_preserve_the_python_target_bytes", rust_kind = "value", milestone = "M3" }
 "cudaq_pulse.gates.S" = { status = "done", rust = "cudaq_pulse::gates::Gate::S", test = "rust/cudaq-pulse/src/builder_corpus.rs::gate_catalogs_preserve_the_python_target_bytes", rust_kind = "value", milestone = "M3" }
@@ -61,8 +61,8 @@ tracking_issue = "https://github.com/NVIDIA/cudaq-pulse/issues/1367"
 "cudaq_pulse.gates.Y" = { status = "done", rust = "cudaq_pulse::gates::Gate::Y", test = "rust/cudaq-pulse/src/builder_corpus.rs::gate_catalogs_preserve_the_python_target_bytes", rust_kind = "value", milestone = "M3" }
 "cudaq_pulse.gates.Y90" = { status = "done", rust = "cudaq_pulse::gates::Gate::Y90", test = "rust/cudaq-pulse/src/builder_corpus.rs::gate_catalogs_preserve_the_python_target_bytes", rust_kind = "value", milestone = "M3" }
 "cudaq_pulse.gates.Z" = { status = "done", rust = "cudaq_pulse::gates::Gate::Z", test = "rust/cudaq-pulse/src/builder_corpus.rs::gate_catalogs_preserve_the_python_target_bytes", rust_kind = "value", milestone = "M3" }
-"cudaq_pulse.kernel" = { status = "pending", milestone = "M3" }
-"cudaq_pulse.kernel.kernel" = { status = "pending", milestone = "M3" }
+"cudaq_pulse.kernel" = { status = "done", rust = "cudaq_pulse::kernel", test = "rust/cudaq-pulse/src/kernel_macro_corpus.rs::bare_kernel_records_branches_and_nested_operations", rust_kind = "operation", rust_operation = "wait", rust_operation_args = "&mut line, 40", rust_operation_setup = "let mut line = drive_line(&qudit(0)?)?;", milestone = "M3" }
+"cudaq_pulse.kernel.kernel" = { status = "done", rust = "cudaq_pulse::kernel", test = "rust/cudaq-pulse/src/kernel_macro_corpus.rs::bare_kernel_records_branches_and_nested_operations", rust_kind = "operation", rust_operation = "wait", rust_operation_args = "&mut line, 40", rust_operation_setup = "let mut line = drive_line(&qudit(0)?)?;", milestone = "M3" }
 "cudaq_pulse.ms" = { status = "done", rust = "cudaq_pulse::units::MS", test = "rust/cudaq-pulse/tests/units.rs::time_arithmetic_preserves_exact_nanoseconds", milestone = "M3" }
 "cudaq_pulse.ns" = { status = "done", rust = "cudaq_pulse::units::NS", test = "rust/cudaq-pulse/tests/units.rs::time_arithmetic_preserves_exact_nanoseconds", milestone = "M3" }
 "cudaq_pulse.ops.acquire" = { status = "done", rust = "cudaq_pulse::kernel", test = "examples/rust/33_drag_and_custom_readout.rs::main; rust/cudaq-pulse/src/kernel_macro_corpus.rs::waveform_expectation_acquisition_and_classical_examples_match_python", rust_kind = "operation", rust_operation = "acquire", rust_operation_args = "pending, weights, 12, &[[0.1, 0.2, 0.3], [0.4, 0.5, 0.6]]", rust_operation_setup = "let mut line = readout_line(&qudit(0)?)?;\nlet pending = probe(&mut line, square(80, 0.05)?)?;\nlet weights = square(48, 1.0)?;", milestone = "M3", options = { "levels" = { status = "done", rust = "cudaq_pulse::kernel", test = "rust/cudaq-pulse/tests/controller_detail_parts.rs::selected_detail_keeps_probe_windows_and_scales_their_weights" }, "offset" = { status = "done", rust = "cudaq_pulse::kernel", test = "rust/cudaq-pulse/tests/controller_detail_parts.rs::selected_detail_keeps_probe_windows_and_scales_their_weights" }, "probe" = { status = "done", rust = "cudaq_pulse::kernel", test = "rust/cudaq-pulse/tests/controller_detail_parts.rs::selected_detail_keeps_probe_windows_and_scales_their_weights" }, "weights" = { status = "done", rust = "cudaq_pulse::kernel", test = "rust/cudaq-pulse/tests/controller_detail_parts.rs::selected_detail_keeps_probe_windows_and_scales_their_weights; rust/cudaq-pulse/tests/simulation_iq.rs::shaped_weighted_acquisition_matches_python" } } }
@@ -646,18 +646,18 @@ tracking_issue = "https://github.com/NVIDIA/cudaq-pulse/issues/1367"
 "cudaq_pulse.backends.BackendNotFoundError.problems" = { status = "pending" }
 "cudaq_pulse.backends.IncompatibleBackendError.location" = { status = "pending" }
 "cudaq_pulse.backends.IncompatibleBackendError.problems" = { status = "pending" }
-"cudaq_pulse.classical.ClassicalDecorator.Bits" = { status = "pending" }
-"cudaq_pulse.classical.ClassicalDecorator.ClassicalFunction" = { status = "pending" }
-"cudaq_pulse.classical.ClassicalDecorator.Link" = { status = "pending" }
-"cudaq_pulse.classical.ClassicalDecorator.Pending" = { status = "pending" }
-"cudaq_pulse.classical.ClassicalDecorator.calibration" = { status = "pending" }
-"cudaq_pulse.classical.ClassicalDecorator.dispatch_key" = { status = "pending" }
-"cudaq_pulse.classical.ClassicalDecorator.emulation" = { status = "pending" }
+"cudaq_pulse.classical.ClassicalDecorator.Bits" = { status = "done", rust = "cudaq_pulse::ClassicalType::Bits", test = "rust/cudaq-pulse/tests/emulation.rs::decoder_emulation_matches_two_hundred_python_shots", rust_kind = "value" }
+"cudaq_pulse.classical.ClassicalDecorator.ClassicalFunction" = { status = "done", rust = "cudaq_pulse::ClassicalFunction", test = "rust/cudaq-pulse/tests/emulation.rs::declared_classical_options_match_python_manifest_and_mlir" }
+"cudaq_pulse.classical.ClassicalDecorator.Link" = { status = "done", rust = "cudaq_pulse::classical::Link", test = "rust/cudaq-pulse/tests/classical_link_settings.rs::configured_classical_links_match_python" }
+"cudaq_pulse.classical.ClassicalDecorator.Pending" = { status = "done", rust = "cudaq_pulse::ClassicalCall", test = "rust/cudaq-pulse/src/builder_corpus.rs::classical_submission_and_numeric_answer_match_python_words" }
+"cudaq_pulse.classical.ClassicalDecorator.calibration" = { status = "done", rust = "cudaq_pulse::classical::calibration", test = "rust/cudaq-pulse/tests/host_calibration.rs::optimizer_states_and_steps_match_python" }
+"cudaq_pulse.classical.ClassicalDecorator.dispatch_key" = { status = "done", rust = "cudaq_pulse::wire::dispatch_key", test = "rust/cudaq-pulse/tests/wire.rs::requests_and_responses_match_python_wire_bytes", rust_kind = "value" }
+"cudaq_pulse.classical.ClassicalDecorator.emulation" = { status = "done", rust = "cudaq_pulse::classical::emulation", test = "rust/cudaq-pulse/tests/emulation.rs::decoder_emulation_matches_two_hundred_python_shots" }
 "cudaq_pulse.classical.ClassicalDecorator.external" = { status = "pending" }
 "cudaq_pulse.classical.ClassicalDecorator.function" = { status = "pending" }
-"cudaq_pulse.classical.ClassicalDecorator.loop" = { status = "pending" }
-"cudaq_pulse.classical.ClassicalDecorator.random_index" = { status = "pending" }
-"cudaq_pulse.classical.ClassicalDecorator.wire" = { status = "pending" }
+"cudaq_pulse.classical.ClassicalDecorator.loop" = { status = "done", rust = "cudaq_pulse::classical::calibration_loop", test = "rust/cudaq-pulse/tests/calibration_loop.rs::parameter_store_updates_match_python" }
+"cudaq_pulse.classical.ClassicalDecorator.random_index" = { status = "done", rust = "cudaq_pulse::classical::random_index", test = "rust/cudaq-pulse/tests/random_index.rs::random_index_options_match_the_python_manifest", rust_kind = "value" }
+"cudaq_pulse.classical.ClassicalDecorator.wire" = { status = "done", rust = "cudaq_pulse::wire", test = "rust/cudaq-pulse/tests/wire.rs::requests_and_responses_match_python_wire_bytes" }
 "cudaq_pulse.classical.ClassicalFunction.reaction_deadline_ns" = { status = "done", rust = "cudaq_pulse::ClassicalFunction::reaction_deadline_ns", rust_kind = "field", test = "rust/cudaq-pulse/tests/emulation.rs::declared_classical_options_match_python_manifest_and_mlir" }
 "cudaq_pulse.classical.ClassicalFunction.specialize" = { status = "pending" }
 "cudaq_pulse.classical.ClassicalFunction.submit" = { status = "done", rust = "cudaq_pulse::kernel", rust_kind = "operation", rust_operation = "submit_classical", rust_operation_args = "&function, &[]", rust_operation_setup = "let function = cudaq_pulse::ClassicalFunction::new(\"oracle\", 100.0);", test = "rust/cudaq-pulse/src/kernel_macro_corpus.rs::waveform_expectation_acquisition_and_classical_examples_match_python; rust/cudaq-pulse/tests/emulation.rs::decoder_emulation_matches_two_hundred_python_shots", milestone = "M4" }
