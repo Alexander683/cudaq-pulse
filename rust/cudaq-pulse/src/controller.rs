@@ -8,6 +8,7 @@ pub(crate) mod file;
 mod function_cost;
 mod line_display;
 mod lines;
+mod motion;
 mod operation_cost;
 mod settings;
 mod update_bus;
@@ -23,6 +24,7 @@ pub use lines::{
     DriveLine, DriveLineOptions, LineError, LineOptions, ReadoutLine, ReadoutReturnDelay,
     ReadoutSource,
 };
+pub use motion::MoveLine;
 pub use operation_cost::{OpClass, OpCounts, OpCycles};
 pub use settings::ControllerSettings;
 pub use update_bus::{UpdateBus, UpdateBusError};
