@@ -679,6 +679,7 @@ impl std::error::Error for Error {
 
 impl Error {
     /// Structured problems for declared kernel duration failures.
+    #[doc = include_str!("python_links/Error/timing_problems.md")]
     pub fn timing_problems(&self) -> impl Iterator<Item = TimingProblem<'_>> {
         match self {
             Self::Compilation {
