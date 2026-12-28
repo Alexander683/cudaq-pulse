@@ -32,6 +32,7 @@ TARGET_PATH = "devices/rust-recorder-target.json"
 TARGET = "wasm32-unknown-unknown"
 MAX_WASM_BYTES = 1024 * 1024
 SDK_PATHS = ("LICENSE", "NOTICE", "rust", "docs/rust", "examples/rust",
+             "core/frontend/cudaq_pulse/controllers/reference/controller.toml",
              "core/frontend/cudaq_pulse/quantum_systems/calibrations", "tests/parity/systems", "tests/parity/targets")
 RUST_VERSION = "1.101.0"
 

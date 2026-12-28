@@ -4,6 +4,7 @@
 """Build and test the native CUDA-Q Pulse CPU SDK, using the browser pin by default."""
 
 import argparse
+import ctypes
 import json
 import os
 from pathlib import Path
@@ -36,7 +37,21 @@ def export_source(repository, revision, destination):
             raise subprocess.CalledProcessError(export.returncode, command)
 
 
-def run_acceptance(python, work, library, revision, environment, parity_args, flags):
+def sdk_abi(source, library):
+    header = (source / "core/capi/include/cudaq-pulse-c/cudaq_pulse.h").read_text(encoding="utf-8")
+    expected = tuple(int(re.search(rf"^#define CQP_ABI_{part}\s+(\d+)", header, re.MULTILINE).group(1))
+                     for part in ("MAJOR", "MINOR"))
+    get_version = ctypes.CDLL(str(library)).cqp_abi_version
+    get_version.argtypes = ()
+    get_version.restype = ctypes.c_uint32
+    encoded = get_version()
+    actual = (encoded >> 16, encoded & 0xFFFF)
+    if actual != expected:
+        raise ValueError(f"Loaded Pulse ABI {actual[0]}.{actual[1]} disagrees with source ABI {expected[0]}.{expected[1]}.")
+    return f"{actual[0]}.{actual[1]}"
+
+
+def run_acceptance(python, work, library, revision, abi, environment, parity_args, flags):
     checks = (
         ("check_visual_parity", parity_args, "visual-parity.json"),
         ("check_rust_motion", flags, None),
@@ -52,7 +67,7 @@ def run_acceptance(python, work, library, revision, environment, parity_args, fl
         ("check_source_starters", flags, None),
     )
     results = {}
-    report = {"format": "cudaq-pulse.lab.native-acceptance/1", "pulse_revision": revision,
+    report = {"format": "cudaq-pulse.lab.native-acceptance/1", "pulse_revision": revision, "capi_abi": abi,
               "status": "running", "checks": results}
     report_path = work / "native-acceptance.json"
 
@@ -159,6 +174,8 @@ def main():
 
     suffix = "dylib" if sys.platform == "darwin" else "so"
     library = (build / "core" / "capi" / f"libcudaq_pulse_c.{suffix}").resolve(strict=True)
+    abi = sdk_abi(source, library)
+    print(f"Loaded Pulse C ABI {abi} built from {revision}.", flush=True)
     python_path = str(build / "python")
     if args.acceptance and os.environ.get("PYTHONPATH"):
         python_path += os.pathsep + os.environ["PYTHONPATH"]
@@ -177,9 +194,11 @@ def main():
     flags = ["--profile", str(profile), "--scratch", str(work)]
     cases = [flag for case in args.case or () for flag in ("--case", case)]
     parity_args = [*flags, *cases, "--include-abi-035"]
+    if tuple(map(int, abi.split("."))) >= (0, 57):
+        parity_args.append("--include-named-readout")
     if args.acceptance:
         environment = {**rust_environment, "PYTHONPATH": python_path}
-        return run_acceptance(python, work, library, revision, environment, parity_args, flags)
+        return run_acceptance(python, work, library, revision, abi, environment, parity_args, flags)
     subprocess.run([str(python), "-B", "-m", "tests.check_visual_parity", *parity_args,
                     "--report", str(work / "visual-parity.json")],
                    cwd=APP, check=True)

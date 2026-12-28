@@ -42,7 +42,7 @@ async function pulseCabi(base: string) {
       return instance.exports;
     },
   });
-  if (!memory || cabi._cqp_abi_version() !== 35) throw new Error("This compiler requires browser Pulse C ABI 0.35.");
+  if (!memory || cabi._cqp_abi_version() !== 57) throw new Error("This compiler requires browser Pulse C ABI 0.57.");
   return { cabi, memory };
 }
 
@@ -91,7 +91,7 @@ function lower(cabi: Cabi, memory: WebAssembly.Memory, recording: PackedMlirInpu
       u32(names + 4 * index, string(name));
       u32(types + 4 * index, string(type));
     });
-    // The wasm32 layout of cqp_build_inputs in the pinned 0.35 ABI.
+    // The wasm32 layout of cqp_build_inputs in the pinned 0.57 ABI.
     const packed = allocate(88);
     u32(packed, 88);
     u32(packed + 4, 1);

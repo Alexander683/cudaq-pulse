@@ -8,7 +8,7 @@ The reusable `pulse-lab-build.yml` builds a `pulse-browser-lab` artifact for a d
 
 ## Build and check the lab
 
-Use Python 3.12, Node 24 LTS, CMake 3.30 or later, Ninja, Git, curl, tar with xz support, a C/C++ toolchain, and Chrome. On Linux, the workflow uses Ubuntu 24.04 and the runner’s preinstalled CMake, Ninja, and Google Chrome. The engine script checks out CUDA-Q Pulse at `98cdf3f08ef8fbb21e19bcbe4aacea1c91d33d5a`, applies `cudaq-pulse-browser-runtime.patch`, and verifies the pinned LLVM/MLIR 22.1.8 and Emscripten SDK 4.0.21 source archives. It builds the native TableGen tools and the Pulse C ABI for WebAssembly, installs the engine and its license notices, and runs the C ABI smoke test. A fresh LLVM build takes substantially longer than building the React application.
+Use Python 3.12, Node 24 LTS, CMake 3.30 or later, Ninja, Git, curl, tar with xz support, a C/C++ toolchain, and Chrome. On Linux, the workflow uses Ubuntu 24.04 and the runner’s preinstalled CMake, Ninja, and Google Chrome. The engine script checks out CUDA-Q Pulse at `e7914ef0f00f59905473a3ab37752ac662b3abff`, the Rust integration draft with C ABI 0.57. It applies `cudaq-pulse-browser-runtime.patch` and verifies the pinned LLVM/MLIR 22.1.8 and Emscripten SDK 4.0.21 source archives. It builds the native TableGen tools and the Pulse C ABI for WebAssembly, installs the engine and its license notices, and runs the C ABI smoke test. A fresh LLVM build takes substantially longer than building the React application.
 
 The control electronics module uses Rust 1.101.0 with the `wasm32-unknown-unknown` target. Its build uses the same Pulse revision, a portability patch, and the checked Cargo lockfile. The compiler remaps source paths and uses stable local crate identifiers so the build directory does not affect Wasm bytes. A Node ABI smoke runs before staging. The build records the SDK revision, compiler version, and digests for the build script, sources, patch, and Wasm.
 
@@ -41,7 +41,7 @@ To regenerate the fixture after changing the starter or the Pulse pin, build the
 ```sh
 python3 tools/pages/make-native-chevron-fixture.py \
   --library /absolute/path/to/libcudaq_pulse_c.so \
-  --pulse-revision 98cdf3f08ef8fbb21e19bcbe4aacea1c91d33d5a
+  --pulse-revision e7914ef0f00f59905473a3ab37752ac662b3abff
 ```
 
 Create or import a workspace in the browser to compile Pulse MLIR and visual programs and simulate them locally. The CPU engine supports ideal level-resolving readout, exact and seeded sampled branches, bounded classical handlers, explicit exchange and ZZ interactions, sampled flux, two-photon terms, and single-carrier Number and Parity expectations. Each starter includes editable Python and Rust examples in Compiler Explorer. Use the local Lab for full Python and Rust SDK execution and hardware adapters. Use **Download browser experiment** or **Download browser point** to transfer supported runs or compiled points from local Run history.
@@ -123,7 +123,7 @@ The Lab compiles with rustc in a network-disabled Linux guest. It accepts the bu
 
 The guest includes Rust 1.101.0, the pinned CUDA-Q Pulse Rust SDK and its procedural macros, `serde_json`, and the `wasm32-unknown-unknown` standard library. The compiler accepts the [Rust recorder contract](rust-recorder.md#recorder-contract). Compile requires a secure browser context such as HTTPS or `http://localhost` and enough memory for the 1 GiB emulated guest.
 
-To prepare a runtime, start with the [recorder build crate](rust-recorder.md#build-with-cargo). Apply `cudaq-pulse-electronics-wasm.patch` to the SDK checkout at `98cdf3f08ef8fbb21e19bcbe4aacea1c91d33d5a`. Use the Linux i686 Rust 1.101.0 toolchain with the matching Wasm target and an offline cache corresponding to `rust-recorder/Cargo.lock`. The lockfile records the registry archive checksums. Rust loads the Linux i686 `.so` procedural macros while compiling the user's source. Build the dependency closure with object code so each browser compile only needs to compile the recorder and link it against precompiled objects.
+To prepare a runtime, start with the [recorder build crate](rust-recorder.md#build-with-cargo). Apply `cudaq-pulse-electronics-wasm.patch` to the SDK checkout at `e7914ef0f00f59905473a3ab37752ac662b3abff`. Use the Linux i686 Rust 1.101.0 toolchain with the matching Wasm target and an offline cache corresponding to `rust-recorder/Cargo.lock`. The lockfile records the registry archive checksums. Rust loads the Linux i686 `.so` procedural macros while compiling the user's source. Build the dependency closure with object code so each browser compile only needs to compile the recorder and link it against precompiled objects.
 
 ```sh
 CUDAQ_PULSE_SYS_NO_LINK=1 cargo +1.101.0-i686-unknown-linux-gnu --config 'profile.release.lto="off"' rustc \

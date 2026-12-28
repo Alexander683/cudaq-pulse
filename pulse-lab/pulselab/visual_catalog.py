@@ -217,7 +217,7 @@ def catalog():
     carrier = field("carrier", "Carrier", "integer", 0, min=0)
     return copy.deepcopy({"version": 2, "profiles": [
         {"id": "stable", "label": "Common profile (.33+)"},
-        {"id": "cudaq-pulse-0.35", "label": "Current staging profile (.35)"},
+        {"id": "cudaq-pulse-0.35", "label": "CUDA-Q Pulse 0.35+ features"},
     ], "channels": [
         {"kind": "drive", "label": "Drive", "fields": [carrier,
          field("line", "Target line name", "text", "", optional=True)]},

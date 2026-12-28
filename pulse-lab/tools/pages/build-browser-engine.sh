@@ -13,7 +13,7 @@ fi
 script_dir="$(cd -- "$(dirname -- "$0")" && pwd -P)"
 mkdir -p -- "$1"
 work_dir="$(cd -- "$1" && pwd -P)"
-pulse_revision=98cdf3f08ef8fbb21e19bcbe4aacea1c91d33d5a
+pulse_revision=e7914ef0f00f59905473a3ab37752ac662b3abff
 llvm_version=22.1.8
 llvm_sha256=922f1817a0df7b1489272d18134ee0087a8b068828f87ac63b9861b1a9965888
 emsdk_version=4.0.21

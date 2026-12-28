@@ -49,8 +49,11 @@ def engine_source(engine, checksums, required):
             or not re.fullmatch(r"[0-9a-f]{64}", str(manifest.get("runtime_patch_sha256", "")))
             or manifest.get("engine") != checksums):
         raise ValueError("The installed browser-engine provenance does not match the engine binaries.")
-    if required and manifest["runtime_patch_sha256"] != sha256(patch):
-        raise ValueError("The installed browser-engine provenance belongs to a different runtime patch.")
+    if required:
+        build = (PAGES_TOOLS / "build-browser-engine.sh").read_text(encoding="utf-8")
+        revision = re.search(r"^pulse_revision=([0-9a-f]{40})$", build, re.MULTILINE).group(1)
+        if manifest["core_revision"] != revision or manifest["runtime_patch_sha256"] != sha256(patch):
+            raise ValueError("The installed browser engine differs from the pinned SDK revision or runtime patch.")
     return manifest
 
 

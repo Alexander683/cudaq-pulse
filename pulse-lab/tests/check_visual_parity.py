@@ -435,7 +435,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--profile", required=True, type=Path, help="A project pulse-lab.json with a real Python/Rust/C ABI environment")
     parser.add_argument("--case", action="append", choices=CASES, help="Run one or more named cases (default all)")
-    parser.add_argument("--include-abi-035", action="store_true", help="Include operations requiring the current ABI 0.35 profile")
+    parser.add_argument("--include-abi-035", action="store_true", help="Include operations requiring ABI 0.35 or later")
     parser.add_argument("--include-named-readout", action="store_true", help="Include named readout with a compatible Rust builder")
     parser.add_argument("--report", type=Path, help="Write a machine-readable acceptance report")
     parser.add_argument("--scratch", type=Path, help="Parent directory for the temporary lab")

@@ -26,7 +26,7 @@ PYODIDE = {
     "python": "3.12.7",
     "emscripten": "3.1.58",
 }
-CORE_REVISION = "98cdf3f08ef8fbb21e19bcbe4aacea1c91d33d5a"
+CORE_REVISION = "e7914ef0f00f59905473a3ab37752ac662b3abff"
 RUNTIME = {
     "pyodide.mjs": "04c052c815abb0bf2981fa38c2dfa58e3120ee5288c956df2b2a15e301782c5f",
     "pyodide.asm.js": "6b4c90de5b7172873f04f21884d0e9d2274e305fe32116558fe3e4fbe3618d51",

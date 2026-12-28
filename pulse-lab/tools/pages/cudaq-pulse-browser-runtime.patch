@@ -1,7 +1,8 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
+index aee5380..501914d 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -36,6 +36,9 @@
+@@ -36,6 +36,9 @@ option(CUDAQ_PULSE_BUILD_CAPI "Build the shared cudaq_pulse C API" OFF)
  # The perf gate names the native functions in its Callgrind dumps, which a
  # stripped extension does not; keeping the symbols leaves its code the same.
  option(CUDAQ_PULSE_KEEP_SYMBOLS "Keep the native extension's symbols (no strip)" OFF)
@@ -11,7 +12,7 @@ diff --git a/CMakeLists.txt b/CMakeLists.txt
  if(NOT CUDAQ_PULSE_BUILD_PYTHON AND NOT CUDAQ_PULSE_BUILD_OPT AND NOT CUDAQ_PULSE_BUILD_CAPI)
    message(FATAL_ERROR "Enable CUDAQ_PULSE_BUILD_PYTHON, CUDAQ_PULSE_BUILD_OPT or CUDAQ_PULSE_BUILD_CAPI")
  endif()
-@@ -90,6 +93,9 @@
+@@ -90,6 +93,9 @@ else()
      NO_CMAKE_PACKAGE_REGISTRY
      NO_CMAKE_SYSTEM_PACKAGE_REGISTRY)
  endif()
@@ -21,7 +22,7 @@ diff --git a/CMakeLists.txt b/CMakeLists.txt
  if(NOT MLIR_FOUND)
    execute_process(
      COMMAND "${Python3_EXECUTABLE}" "${_cudaq_pulse_fetch_script}" --list-platforms
-@@ -141,6 +147,9 @@
+@@ -141,6 +147,9 @@ if(LLVM_ENABLE_RTTI)
      "configuring fetches, configure a fresh build directory with neither "
      "MLIR_DIR nor CMAKE_PREFIX_PATH naming this one.")
  endif()
@@ -32,9 +33,10 @@ diff --git a/CMakeLists.txt b/CMakeLists.txt
 
  list(APPEND CMAKE_MODULE_PATH
 diff --git a/cmake/CudaqPulseNotices.cmake b/cmake/CudaqPulseNotices.cmake
+index bb60115..36b20a6 100644
 --- a/cmake/CudaqPulseNotices.cmake
 +++ b/cmake/CudaqPulseNotices.cmake
-@@ -26,6 +26,9 @@
+@@ -26,6 +26,9 @@ function(cudaq_pulse_third_party_notices)
      endif()
      string(APPEND _maps " --map \"${_map}\"")
    endforeach()
@@ -45,6 +47,7 @@ diff --git a/cmake/CudaqPulseNotices.cmake b/cmake/CudaqPulseNotices.cmake
      set(_action write)
    else()
 diff --git a/core/capi/CMakeLists.txt b/core/capi/CMakeLists.txt
+index 1f4c1f5..bd16ca9 100644
 --- a/core/capi/CMakeLists.txt
 +++ b/core/capi/CMakeLists.txt
 @@ -1,12 +1,10 @@
@@ -61,10 +64,10 @@ diff --git a/core/capi/CMakeLists.txt b/core/capi/CMakeLists.txt
    lib/Limits.cpp
    lib/Load.cpp
    lib/Module.cpp
-@@ -18,6 +16,31 @@
-   ../mlir/core/WithoutCouplingLines.cpp
+@@ -19,6 +17,31 @@ add_library(cudaq_pulse_c SHARED
    $<TARGET_OBJECTS:CudaqPulseBroadcastLines>
-   "${CUDAQ_PULSE_BUILD_STAMP}")
+   "${CUDAQ_PULSE_BUILD_STAMP}"
+   $<TARGET_OBJECTS:CudaqPulseProgramWindow>)
 +if(EMSCRIPTEN)
 +  add_executable(cudaq_pulse_c ${_capi_sources} lib/BrowserEngine.cpp)
 +  set_target_properties(cudaq_pulse_c PROPERTIES OUTPUT_NAME pulse_engine SUFFIX .mjs)
@@ -93,9 +96,9 @@ diff --git a/core/capi/CMakeLists.txt b/core/capi/CMakeLists.txt
  target_link_libraries(cudaq_pulse_c PRIVATE CudaqPulseCore)
  add_dependencies(cudaq_pulse_c CudaqPulseBuildStamp)
  target_include_directories(cudaq_pulse_c PRIVATE
-@@ -42,7 +65,12 @@
-   set_target_properties(cudaq_pulse_c PROPERTIES SOVERSION "${CMAKE_MATCH_1}")
+@@ -51,7 +74,12 @@ if(_abi_major EQUAL 0)
  endif()
+ set_target_properties(cudaq_pulse_c PROPERTIES SOVERSION "${_abi_soversion}")
 
 -if(APPLE)
 +if(EMSCRIPTEN)
@@ -107,7 +110,7 @@ diff --git a/core/capi/CMakeLists.txt b/core/capi/CMakeLists.txt
    set(_exports "${CMAKE_CURRENT_SOURCE_DIR}/exports.darwin.txt")
    target_link_options(cudaq_pulse_c PRIVATE "LINKER:-exported_symbols_list,${_exports}")
  elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-@@ -55,6 +83,8 @@
+@@ -64,6 +92,8 @@ endif()
  set_property(TARGET cudaq_pulse_c APPEND PROPERTY LINK_DEPENDS "${_exports}")
 
  install(TARGETS cudaq_pulse_c
@@ -118,6 +121,7 @@ diff --git a/core/capi/CMakeLists.txt b/core/capi/CMakeLists.txt
  install(DIRECTORY include/cudaq-pulse-c
 diff --git a/core/capi/lib/BrowserEngine.cpp b/core/capi/lib/BrowserEngine.cpp
 new file mode 100644
+index 0000000..22a327c
 --- /dev/null
 +++ b/core/capi/lib/BrowserEngine.cpp
 @@ -0,0 +1,3069 @@
@@ -3192,6 +3196,7 @@ new file mode 100644
 +extern "C" void pulse_engine_free_json(char *value) { std::free(value); }
 diff --git a/core/capi/lib/BrowserEvents.h b/core/capi/lib/BrowserEvents.h
 new file mode 100644
+index 0000000..e2e0f29
 --- /dev/null
 +++ b/core/capi/lib/BrowserEvents.h
 @@ -0,0 +1,19 @@
@@ -3215,9 +3220,10 @@ new file mode 100644
 +
 +#endif // CUDAQ_PULSE_C_BROWSER_EVENTS_H
 diff --git a/core/capi/lib/CpuSimulationModule.cpp b/core/capi/lib/CpuSimulationModule.cpp
+index 90d16a4..abbf50b 100644
 --- a/core/capi/lib/CpuSimulationModule.cpp
 +++ b/core/capi/lib/CpuSimulationModule.cpp
-@@ -211,6 +211,16 @@
+@@ -221,6 +221,16 @@ void applyTwoPhotonCouplings(mlir::ModuleOp program,
    }
    program->setAttr("pulse.operator_terms",
                     mlir::DenseF64ArrayAttr::get(program.getContext(), encoded));
@@ -3235,9 +3241,10 @@ diff --git a/core/capi/lib/CpuSimulationModule.cpp b/core/capi/lib/CpuSimulation
 
  using TuningPoint = cqp_flux_tuning_point;
 diff --git a/core/capi/lib/Module.cpp b/core/capi/lib/Module.cpp
+index f4335e3..2d80cef 100644
 --- a/core/capi/lib/Module.cpp
 +++ b/core/capi/lib/Module.cpp
-@@ -1377,18 +1377,25 @@
+@@ -1618,18 +1618,25 @@ cqp_status cqp_module_print(cqp_module module, cqp_ir_level level,
      }
      requireBoundLoweringInputs(ir);
      switch (level) {
@@ -3270,26 +3277,29 @@ diff --git a/core/capi/lib/Module.cpp b/core/capi/lib/Module.cpp
        break;
      }
 diff --git a/core/capi/lib/Walk.cpp b/core/capi/lib/Walk.cpp
+index 0db5d41..c1c805a 100644
 --- a/core/capi/lib/Walk.cpp
 +++ b/core/capi/lib/Walk.cpp
-@@ -4,6 +4,7 @@
- #include "cudaq-pulse-c/walk.h"
+@@ -5,6 +5,7 @@
  #include "cudaq-pulse-c/simulate.h"
 
+ #include "AbiSize.h"
 +#include "BrowserEvents.h"
  #include "ControllerDetail.h"
+ #include "ControllerExportClassical.h"
  #include "EventTiming.h"
- #include "EventWalk.h"
-@@ -664,7 +665,30 @@
-   std::vector<cqp_detail_tone> finalFrames, runtimeTones;
+@@ -733,8 +734,33 @@ private:
+   std::vector<cqp_detail_loop> loops;
  };
 
 +cqp_status moduleEvents(cqp_module module, int64_t inlineLimit,
 +                        cqp_event_table *out,
 +                        BroadcastEventLines *broadcastLines) {
 +  return capi::protect([&] {
++    constexpr size_t end = offsetof(cqp_event_table, qudits_by_line) +
++                           sizeof(cqp_event_table::qudits_by_line);
 +    cqp_event_table view{};
-+    view.size = prepare(module, out);
++    view.size = prepare<end>(module, out);
 +    auto events = readModule(module, [&](mlir::ModuleOp ir) {
 +      EventWalkOptions options;
 +      options.limit = inlineLimit;
@@ -3297,40 +3307,44 @@ diff --git a/core/capi/lib/Walk.cpp b/core/capi/lib/Walk.cpp
 +                            : readEventTable(ir, options);
 +    });
 +    collectEvents(events, view);
-+    *out = view;
++    writeResult<end>(out, view);
 +  });
 +}
 +
  } // namespace
-+
+
 +cqp_status cudaq_pulse::browserModuleEvents(
 +    cqp_module module, int64_t inlineLimit, cqp_event_table *out,
 +    BroadcastEventLines &broadcastLines) {
 +  return moduleEvents(module, inlineLimit, out, &broadcastLines);
 +}
-
++
  cqp_status cqp_module_duration_cycles(cqp_module module, int64_t *out) {
    return capi::protect([&] {
-@@ -679,17 +703,7 @@
+     if (!out)
+@@ -748,19 +774,7 @@ cqp_status cqp_module_duration_cycles(cqp_module module, int64_t *out) {
 
  cqp_status cqp_module_events(cqp_module module, int64_t inline_limit,
                               cqp_event_table *out) {
 -  return capi::protect([&] {
+-    constexpr size_t end = offsetof(cqp_event_table, qudits_by_line) +
+-                           sizeof(cqp_event_table::qudits_by_line);
 -    cqp_event_table view{};
--    view.size = prepare(module, out);
+-    view.size = prepare<end>(module, out);
 -    auto events = readModule(module, [&](mlir::ModuleOp ir) {
 -      EventWalkOptions options;
 -      options.limit = inline_limit;
 -      return readEventTable(ir, options);
 -    });
 -    collectEvents(events, view);
--    *out = view;
+-    writeResult<end>(out, view);
 -  });
 +  return moduleEvents(module, inline_limit, out, nullptr);
  }
 
- cqp_status cqp_module_site_tree(cqp_module module, cqp_site_table *out) {
+ cqp_status cqp_module_lines(cqp_module module, cqp_program_line_table *out) {
 diff --git a/core/mlir/core/CMakeLists.txt b/core/mlir/core/CMakeLists.txt
+index 72f6159..ac4fa18 100644
 --- a/core/mlir/core/CMakeLists.txt
 +++ b/core/mlir/core/CMakeLists.txt
 @@ -1,7 +1,6 @@
@@ -3341,7 +3355,7 @@ diff --git a/core/mlir/core/CMakeLists.txt b/core/mlir/core/CMakeLists.txt
  add_library(CudaqPulseCore STATIC
    CalibrationDefinitionsCore.cpp
    ContextDialects.cpp
-@@ -20,7 +19,6 @@
+@@ -22,7 +21,6 @@ add_library(CudaqPulseCore STATIC
    EventTiming.cpp
    EventWalk.cpp
    InPlacePool.cpp
@@ -3349,7 +3363,7 @@ diff --git a/core/mlir/core/CMakeLists.txt b/core/mlir/core/CMakeLists.txt
    Loader.cpp
    LoaderCoupled.cpp
    Module.cpp
-@@ -28,7 +26,6 @@
+@@ -30,7 +28,6 @@ add_library(CudaqPulseCore STATIC
    Packed.cpp
    PackedCoupled.cpp
    PassPipeline.cpp
@@ -3357,7 +3371,7 @@ diff --git a/core/mlir/core/CMakeLists.txt b/core/mlir/core/CMakeLists.txt
    Schedule.cpp
    SegmentBoundaries.cpp
    SimulationStops.cpp
-@@ -59,28 +56,39 @@
+@@ -61,28 +58,39 @@ target_link_libraries(CudaqPulseCore PRIVATE
    CudaqPulsePulseTransforms
    CudaqPulseRunOutLoops
    CudaqPulsePulseToQOp
@@ -3412,9 +3426,10 @@ diff --git a/core/mlir/core/CMakeLists.txt b/core/mlir/core/CMakeLists.txt
 +    ${CMAKE_DL_LIBS})
 +endif()
 diff --git a/core/mlir/core/Contexts.h b/core/mlir/core/Contexts.h
+index 8a21e3c..485b7a8 100644
 --- a/core/mlir/core/Contexts.h
 +++ b/core/mlir/core/Contexts.h
-@@ -21,7 +21,9 @@
+@@ -22,7 +22,9 @@
  #include <memory>
  #include <mutex>
  #include <optional>
@@ -3424,7 +3439,7 @@ diff --git a/core/mlir/core/Contexts.h b/core/mlir/core/Contexts.h
  #include <string>
  #include <tuple>
  #include <unordered_map>
-@@ -90,7 +92,13 @@
+@@ -91,7 +93,13 @@ public:
 
    /// Run `context`'s passes on the pool. `context` has threading disabled.
    static void share(mlir::MLIRContext &context, Pool which = Pool::Compile) {
@@ -3438,7 +3453,7 @@ diff --git a/core/mlir/core/Contexts.h b/core/mlir/core/Contexts.h
    }
 
    /// In a forked child, where nothing else runs: the next pool() is a new
-@@ -99,8 +107,10 @@
+@@ -100,8 +108,10 @@ public:
 
    /// The lock is held across fork, so that a child inherits it unlocked.
    static void handleForks() {
@@ -3449,7 +3464,7 @@ diff --git a/core/mlir/core/Contexts.h b/core/mlir/core/Contexts.h
    }
 
  private:
-@@ -319,6 +329,7 @@
+@@ -317,6 +327,7 @@ public:
    /// The child runs every context's passes on a pool of its own, of the
    /// same kind: the parent's threads are not in it.
    static void handleForks() {
@@ -3457,7 +3472,7 @@ diff --git a/core/mlir/core/Contexts.h b/core/mlir/core/Contexts.h
      pthread_atfork([] { lock().lock(); }, [] { lock().unlock(); },
                     [] {
                       CompileThreads::forgetInChild();
-@@ -328,6 +339,7 @@
+@@ -326,6 +337,7 @@ public:
                       }
                       lock().unlock();
                     });
@@ -3465,7 +3480,7 @@ diff --git a/core/mlir/core/Contexts.h b/core/mlir/core/Contexts.h
    }
 
  private:
-@@ -509,6 +521,7 @@
+@@ -507,6 +519,7 @@ public:
    /// current one when it forked. That context is abandoned rather than
    /// destroyed, for the same reason.
    static void handleForks() {
@@ -3473,7 +3488,7 @@ diff --git a/core/mlir/core/Contexts.h b/core/mlir/core/Contexts.h
      pthread_atfork([] { lock().lock(); }, [] { lock().unlock(); },
                     [] {
                       for (State *pool : {&state(), &loadState()}) {
-@@ -520,6 +533,7 @@
+@@ -518,6 +531,7 @@ public:
                       }
                       lock().unlock();
                     });
@@ -3481,7 +3496,7 @@ diff --git a/core/mlir/core/Contexts.h b/core/mlir/core/Contexts.h
    }
 
  private:
-@@ -580,6 +594,7 @@
+@@ -578,6 +592,7 @@ public:
    /// A context with the simulation dialect, charged `words` packed words.
    static std::shared_ptr<mlir::MLIRContext> acquire(int64_t words) {
      const SharedContextPool::Budget limits = SharedContextPool::budget();
@@ -3489,7 +3504,7 @@ diff --git a/core/mlir/core/Contexts.h b/core/mlir/core/Contexts.h
      static std::once_flag forks;
      std::call_once(forks, [] {
        pthread_atfork([] { lock().lock(); }, [] { lock().unlock(); },
-@@ -593,6 +608,7 @@
+@@ -591,6 +606,7 @@ public:
                         lock().unlock();
                       });
      });
@@ -3498,9 +3513,10 @@ diff --git a/core/mlir/core/Contexts.h b/core/mlir/core/Contexts.h
      State &pool = state();
      if (!pool.current || ++pool.uses > limits.modules ||
 diff --git a/core/mlir/core/EventWalk.cpp b/core/mlir/core/EventWalk.cpp
+index d3f0e70..d92ca0d 100644
 --- a/core/mlir/core/EventWalk.cpp
 +++ b/core/mlir/core/EventWalk.cpp
-@@ -191,11 +191,13 @@
+@@ -199,11 +199,13 @@ template <bool Coupled, typename Rows>
  class EventCollector {
  public:
    EventCollector(mlir::ModuleOp module, EventLayout layout,
@@ -3516,7 +3532,7 @@ diff --git a/core/mlir/core/EventWalk.cpp b/core/mlir/core/EventWalk.cpp
 
    Rows run() {
      // Call definitions keep local line arguments. Index only the
-@@ -218,6 +220,7 @@
+@@ -226,6 +228,7 @@ private:
    mlir::ModuleOp module;
    EventLayout layout;
    mlir::StringAttr deviceName;
@@ -3524,7 +3540,7 @@ diff --git a/core/mlir/core/EventWalk.cpp b/core/mlir/core/EventWalk.cpp
    Rows rows;
    llvm::DenseMap<mlir::Operation *, int64_t> lines;
    Trace trace;
-@@ -248,11 +251,23 @@
+@@ -256,11 +259,23 @@ private:
    void rememberLine(mlir::Operation *op) {
      if (!lineAcquisition<Coupled>(op))
        return;
@@ -3551,50 +3567,50 @@ diff --git a/core/mlir/core/EventWalk.cpp b/core/mlir/core/EventWalk.cpp
    }
 
    int64_t lineOf(mlir::Value value, mlir::Operation *definition) {
-@@ -604,20 +619,35 @@
+@@ -612,22 +627,37 @@ EventLayout eventLayout(mlir::ModuleOp module,
                                                         : EventLayout::Loops;
  }
 
+-EventTable buildEventTable(mlir::ModuleOp module, EventLayout layout,
+-                           const EventWalkOptions &options) {
 +static EventTable collectEventTable(mlir::ModuleOp module, EventLayout layout,
 +                                    const EventWalkOptions &options,
 +                                    BroadcastEventLines *broadcastLines) {
-+  if (layout != EventLayout::Calls && coupled(module, options.hasCouplingLines))
+   if (layout != EventLayout::Calls && coupled(module, options.hasCouplingLines))
+-    return EventCollector<true, TableRows>(module, layout, options.deviceName)
 +    return EventCollector<true, TableRows>(module, layout, options.deviceName,
 +                                            broadcastLines)
-+        .run()
-+        .data;
+         .run()
+         .data;
+-  return EventCollector<false, TableRows>(module, layout, options.deviceName)
 +  return EventCollector<false, TableRows>(module, layout, options.deviceName,
 +                                           broadcastLines)
-+      .run()
-+      .data;
-+}
-+
- EventTable buildEventTable(mlir::ModuleOp module, EventLayout layout,
-                            const EventWalkOptions &options) {
--  if (layout != EventLayout::Calls && coupled(module, options.hasCouplingLines))
--    return EventCollector<true, TableRows>(module, layout, options.deviceName)
--        .run()
--        .data;
--  return EventCollector<false, TableRows>(module, layout, options.deviceName)
--      .run()
--      .data;
-+  return collectEventTable(module, layout, options, nullptr);
+       .run()
+       .data;
  }
 
++EventTable buildEventTable(mlir::ModuleOp module, EventLayout layout,
++                           const EventWalkOptions &options) {
++  return collectEventTable(module, layout, options, nullptr);
++}
++
  EventTable readEventTable(mlir::ModuleOp module,
                            const EventWalkOptions &options) {
    return buildEventTable(module, eventLayout(module, options), options);
-+}
-+
+ }
+
 +EventTable readEventTable(mlir::ModuleOp module,
 +                          const EventWalkOptions &options,
 +                          BroadcastEventLines &broadcastLines) {
 +  return collectEventTable(module, eventLayout(module, options), options,
 +                           &broadcastLines);
- }
-
- std::vector<AcquisitionWindow>
++}
++
+ std::optional<size_t> countRootEventsWithoutCalls(mlir::ModuleOp module) {
+   if (pulse::moduleHasCalls(module))
+     return std::nullopt;
 diff --git a/core/mlir/core/EventWalk.h b/core/mlir/core/EventWalk.h
+index 18e3875..eb37c03 100644
 --- a/core/mlir/core/EventWalk.h
 +++ b/core/mlir/core/EventWalk.h
 @@ -8,6 +8,7 @@
@@ -3605,20 +3621,22 @@ diff --git a/core/mlir/core/EventWalk.h b/core/mlir/core/EventWalk.h
  #include <optional>
  #include <string>
  #include <tuple>
-@@ -71,6 +72,12 @@
+@@ -70,6 +71,13 @@ struct EventWalkOptions {
+ /// own their data and remain valid after the module lock is released.
  EventTable readEventTable(mlir::ModuleOp module,
                            const EventWalkOptions &options);
-
++
 +// Concrete broadcast members keyed by the schedule walk's global line index.
 +using BroadcastEventLines = std::map<int64_t, std::vector<int64_t>>;
 +EventTable readEventTable(mlir::ModuleOp module,
 +                          const EventWalkOptions &options,
 +                          BroadcastEventLines &broadcastLines);
 +
+ std::optional<size_t> countRootEventsWithoutCalls(mlir::ModuleOp module);
+
  struct AcquisitionRound {
-   int64_t trips;
-   std::optional<int64_t> shift;
 diff --git a/core/mlir/core/Lowering.cpp b/core/mlir/core/Lowering.cpp
+index 36722f1..b670475 100644
 --- a/core/mlir/core/Lowering.cpp
 +++ b/core/mlir/core/Lowering.cpp
 @@ -9,12 +9,15 @@
@@ -3646,7 +3664,7 @@ diff --git a/core/mlir/core/Lowering.cpp b/core/mlir/core/Lowering.cpp
  #include "cudaq-pulse/Dialect/Pulse/CouplingLineType.h"
  #include "cudaq-pulse/Dialect/Pulse/PulseTypes.h.inc"
  #include "cudaq-pulse/Dialect/QOp/QOpDialect.h.inc"
-@@ -44,12 +46,16 @@
+@@ -44,12 +46,16 @@ mlir::DialectRegistry loweringDialectRegistry() {
    registry.insert<pulse::PulseDialect>();
    registry.insert<classical::ClassicalDialect>();
    registry.insert<qop::QOpDialect>();
@@ -3663,7 +3681,7 @@ diff --git a/core/mlir/core/Lowering.cpp b/core/mlir/core/Lowering.cpp
    return registry;
  }
 
-@@ -59,6 +65,7 @@
+@@ -59,6 +65,7 @@ void registerCouplingLinesFor(const std::string &text,
      pulse::registerCouplingLines(context);
  }
 
@@ -3671,7 +3689,7 @@ diff --git a/core/mlir/core/Lowering.cpp b/core/mlir/core/Lowering.cpp
  void addPulseLoweringPasses(mlir::PassManager &passes) {
    passes.addPass(pulse::createPulseToQOpPass());
    passes.addPass(qop::createQOpToCuDensityMatPass());
-@@ -72,6 +79,7 @@
+@@ -72,6 +79,7 @@ void addCuDensityMatLLVMPasses(mlir::PassManager &passes) {
    passes.addPass(mlir::createConvertFuncToLLVMPass());
    passes.addPass(mlir::createReconcileUnrealizedCastsPass());
  }
@@ -3679,7 +3697,7 @@ diff --git a/core/mlir/core/Lowering.cpp b/core/mlir/core/Lowering.cpp
 
  namespace {
 
-@@ -102,12 +110,14 @@
+@@ -102,12 +110,14 @@ std::string lowerPulseToQOpText(const std::string &text,
                     /*registerLineOps=*/true);
  }
 
@@ -3694,7 +3712,7 @@ diff --git a/core/mlir/core/Lowering.cpp b/core/mlir/core/Lowering.cpp
 
  [[gnu::noinline, gnu::cold]] void
  refuseSimulatedCouplingLines(mlir::ModuleOp module) {
-@@ -115,6 +125,7 @@
+@@ -115,6 +125,7 @@ refuseSimulatedCouplingLines(mlir::ModuleOp module) {
      throw Unsupported(pulse::kNoOperatorProgram);
  }
 
@@ -3702,7 +3720,7 @@ diff --git a/core/mlir/core/Lowering.cpp b/core/mlir/core/Lowering.cpp
  std::string lowerPulseToLLVMText(mlir::ModuleOp module,
                                   bool checkCouplingLines) {
    if (checkCouplingLines) [[unlikely]]
-@@ -125,6 +136,7 @@
+@@ -125,6 +136,7 @@ std::string lowerPulseToLLVMText(mlir::ModuleOp module,
    runPipeline(passes, *lowered, "MLIR full lowering pipeline failed");
    return printModule(*lowered);
  }
@@ -3711,9 +3729,10 @@ diff --git a/core/mlir/core/Lowering.cpp b/core/mlir/core/Lowering.cpp
  void requireBoundLoweringInputs(mlir::ModuleOp module) {
    auto main = module.lookupSymbol<mlir::func::FuncOp>("main");
 diff --git a/core/mlir/include/cudaq-pulse/Transforms/Passes.h b/core/mlir/include/cudaq-pulse/Transforms/Passes.h
+index 1bdfe94..9e7f739 100644
 --- a/core/mlir/include/cudaq-pulse/Transforms/Passes.h
 +++ b/core/mlir/include/cudaq-pulse/Transforms/Passes.h
-@@ -208,8 +208,10 @@
+@@ -211,8 +211,10 @@ namespace pulse {
  /// not thread-safe: call it once, before any pipeline is parsed.
  inline void registerPulsePasses() {
    mlir::registerPass(createPulseToQOpPass);
@@ -3726,6 +3745,7 @@ diff --git a/core/mlir/include/cudaq-pulse/Transforms/Passes.h b/core/mlir/inclu
    for (const RewriteStage &stage : rewriteStages())
 diff --git a/test/CAPI/browser-allocated-sweep.mlir b/test/CAPI/browser-allocated-sweep.mlir
 new file mode 100644
+index 0000000..c0725aa
 --- /dev/null
 +++ b/test/CAPI/browser-allocated-sweep.mlir
 @@ -0,0 +1,36 @@
@@ -3767,6 +3787,7 @@ new file mode 100644
 +}
 diff --git a/test/CAPI/browser-broadcast.mlir b/test/CAPI/browser-broadcast.mlir
 new file mode 100644
+index 0000000..aa32394
 --- /dev/null
 +++ b/test/CAPI/browser-broadcast.mlir
 @@ -0,0 +1,22 @@
@@ -3794,6 +3815,7 @@ new file mode 100644
 +}
 diff --git a/test/CAPI/browser-classical-bit.mlir b/test/CAPI/browser-classical-bit.mlir
 new file mode 100644
+index 0000000..7ab2cc9
 --- /dev/null
 +++ b/test/CAPI/browser-classical-bit.mlir
 @@ -0,0 +1,42 @@
@@ -3841,6 +3863,7 @@ new file mode 100644
 +}
 diff --git a/test/CAPI/browser-classical-delay.mlir b/test/CAPI/browser-classical-delay.mlir
 new file mode 100644
+index 0000000..49d4934
 --- /dev/null
 +++ b/test/CAPI/browser-classical-delay.mlir
 @@ -0,0 +1,35 @@
@@ -3881,9 +3904,10 @@ new file mode 100644
 +}
 diff --git a/test/CAPI/browser-engine-smoke.mjs b/test/CAPI/browser-engine-smoke.mjs
 new file mode 100644
+index 0000000..ea3dfaa
 --- /dev/null
 +++ b/test/CAPI/browser-engine-smoke.mjs
-@@ -0,0 +1,724 @@
+@@ -0,0 +1,726 @@
 +// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 +// SPDX-License-Identifier: Apache-2.0
 +
@@ -3896,7 +3920,7 @@ new file mode 100644
 +assert(enginePath, "Pass the path to the built pulse_engine.mjs");
 +const { default: createPulseEngine } = await import(pathToFileURL(resolve(enginePath)));
 +const engine = await createPulseEngine();
-+assert.equal(engine._cqp_abi_version(), 35);
++assert.equal(engine._cqp_abi_version(), 57);
 +
 +function call(request) {
 +  const result = engine.ccall("pulse_engine_run_json", "number", ["string"], [JSON.stringify(request)]);
@@ -4068,9 +4092,11 @@ new file mode 100644
 +const delayedBroadcast = call({ ...broadcastCompile,
 +  source: broadcastSource.replace("qudits = [0, 1]>", "qudits = [0, 1], delay_cycles = 2>") });
 +assert.equal(delayedBroadcast.ok, true, delayedBroadcast.error);
-+assert.equal(delayedBroadcast.artifacts.controller, undefined);
-+assert.match(delayedBroadcast.diagnostics[0].message, /does not carry line delays/);
++const delayedController = JSON.parse(delayedBroadcast.artifacts.controller);
++assert.deepEqual(delayedController.events[0].qudits, broadcastQudits);
 +assert.deepEqual(delayedBroadcast.schedule.events[0].qudits, broadcastQudits);
++assert.equal(delayedController.events[0].start_cycles, 2);
++assert.equal(delayedBroadcast.schedule.events[0].start_cycles, 2);
 +
 +const mixedDriveSource = broadcastSource.replace("    return", `
 +    %local, %localTone = pulse.get_drive_line %q0 {line = 1 : i64, frequency_hz = 5.0e+09 : f64}
@@ -4610,6 +4636,7 @@ new file mode 100644
 +console.log(JSON.stringify({ abi: engine._cqp_abi_version(), duration_ns: point.schedule.duration_ns, ...point.metrics }));
 diff --git a/test/CAPI/browser-mixed-rates.mlir b/test/CAPI/browser-mixed-rates.mlir
 new file mode 100644
+index 0000000..91d3ea5
 --- /dev/null
 +++ b/test/CAPI/browser-mixed-rates.mlir
 @@ -0,0 +1,23 @@
@@ -4638,6 +4665,7 @@ new file mode 100644
 +}
 diff --git a/test/CAPI/browser-rabi.mlir b/test/CAPI/browser-rabi.mlir
 new file mode 100644
+index 0000000..79f3c4c
 --- /dev/null
 +++ b/test/CAPI/browser-rabi.mlir
 @@ -0,0 +1,23 @@
@@ -4666,6 +4694,7 @@ new file mode 100644
 +}
 diff --git a/test/CAPI/browser-shared-drive.mlir b/test/CAPI/browser-shared-drive.mlir
 new file mode 100644
+index 0000000..007858a
 --- /dev/null
 +++ b/test/CAPI/browser-shared-drive.mlir
 @@ -0,0 +1,22 @@
@@ -4693,6 +4722,7 @@ new file mode 100644
 +}
 diff --git a/tools/build-browser-capi.sh b/tools/build-browser-capi.sh
 new file mode 100755
+index 0000000..16f8a14
 --- /dev/null
 +++ b/tools/build-browser-capi.sh
 @@ -0,0 +1,69 @@
@@ -4766,6 +4796,7 @@ new file mode 100755
 +node "$source/test/CAPI/browser-engine-smoke.mjs" \
 +  "$build/pulse/core/capi/pulse_engine.mjs"
 diff --git a/tools/third-party-notices.py b/tools/third-party-notices.py
+index 26b6c78..fa5a2c0 100644
 --- a/tools/third-party-notices.py
 +++ b/tools/third-party-notices.py
 @@ -5,9 +5,9 @@
@@ -4780,7 +4811,7 @@ diff --git a/tools/third-party-notices.py b/tools/third-party-notices.py
 
  A MAP is a linker map (ld64 -map, GNU ld or lld -Map), which the build writes
  to <build dir>/link-maps/<target>.map for every binary a wheel ships. The
-@@ -150,6 +150,28 @@
+@@ -150,6 +150,28 @@ COMPONENTS = [
  ]
  _BY_NAME = {component.name: component for component in COMPONENTS}
 
@@ -4809,7 +4840,7 @@ diff --git a/tools/third-party-notices.py b/tools/third-party-notices.py
  # (archive, member) patterns over the map's archive members, and what each
  # brings in. A member matches every row whose patterns it matches.
  _ARCHIVE_COMPONENTS = [
-@@ -204,7 +226,7 @@
+@@ -204,7 +226,7 @@ def _read_map(path: Path) -> str:
      return head if sep else text
 
 
@@ -4818,7 +4849,7 @@ diff --git a/tools/third-party-notices.py b/tools/third-party-notices.py
      """The components the maps' archive members bring in, and the problems."""
      found: set[str] = set()
      problems: list[str] = []
-@@ -212,17 +234,20 @@
+@@ -212,17 +234,20 @@ def linked_components(maps: list[Path]) -> tuple[set[str], list[str]]:
          if not path.is_file():
              problems.append(f"{path}: no linker map; relink the binary")
              continue
@@ -4844,7 +4875,7 @@ diff --git a/tools/third-party-notices.py b/tools/third-party-notices.py
              for member_re, terms in _UNCOVERED_MEMBERS.items():
                  if re.fullmatch(member_re, member):
                      problems.append(
-@@ -267,9 +292,9 @@
+@@ -267,9 +292,9 @@ def wheel_components(wheels: list[Path]) -> tuple[set[str], list[str]]:
      return found, problems
 
 
@@ -4856,7 +4887,7 @@ diff --git a/tools/third-party-notices.py b/tools/third-party-notices.py
      width = max(len(component.name) for component in components)
      lines = [
          "Third-party software notices",
-@@ -299,11 +324,11 @@
+@@ -299,11 +324,11 @@ def listed_components(text: str) -> set[str]:
      return set(re.findall(r"^Component: (.+)$", text, re.MULTILINE))
 
 
@@ -4871,7 +4902,7 @@ diff --git a/tools/third-party-notices.py b/tools/third-party-notices.py
      ]
 
 
-@@ -313,21 +338,29 @@
+@@ -313,21 +338,29 @@ def main(argv: list[str] | None = None) -> int:
      parser.add_argument("--notices", type=Path, required=True)
      parser.add_argument("--map", type=Path, action="append", default=[])
      parser.add_argument("--wheel", type=Path, action="append", default=[])
@@ -4905,7 +4936,7 @@ diff --git a/tools/third-party-notices.py b/tools/third-party-notices.py
          problems += [
              f"{args.notices} lists {name}, which this tool does not know" for name in unknown
          ]
-@@ -335,9 +368,10 @@
+@@ -335,9 +368,10 @@ def main(argv: list[str] | None = None) -> int:
              f"{args.notices} does not list {name}, which the binaries link or the wheels graft"
              for name in sorted(found - listed)
          ]

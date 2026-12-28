@@ -191,7 +191,7 @@ class Program:
                 if not isinstance(line, str) or len(line) > 120 or any(ord(char) < 32 for char in line):
                     raise ValueError(f"Invalid target line name for {symbol!r}")
                 if kind == "readout" and line and self.profile != "cudaq-pulse-0.35":
-                    raise ValueError("Choose the CUDA-Q Pulse 0.35 compiler profile to use a named readout line")
+                    raise ValueError("Choose CUDA-Q Pulse 0.35+ features to use a named readout line")
                 address = kind, targets, line
                 normalized = {"carrier": targets[0], **({"line": line} if line else {})}
                 self.add_carriers(targets)
@@ -749,6 +749,7 @@ class Source:
         self.observation_results = []
         self.schedule_helpers = {}
         self.pump_tones = {}
+        self.named_readouts = {}
         self.selected_params = [(name, data) for name, data in program.parameters.items() if name in program.uses]
 
     def line(self, depth, text):
@@ -1110,8 +1111,12 @@ class Source:
         elif kind == "measure":
             calibration = self.variable("readout_calibration")
             if self.rust:
-                transition_args = [] if self.program.channels[row["channel"]].get("line") else ["[0, 1]"]
-                self.assign(depth, calibration, self.invoke("readout_calibration", f"&{line}", *transition_args))
+                symbol = row["channel"]
+                if self.program.channels[symbol].get("line"):
+                    transition = self.named_readouts.setdefault(symbol, f"{line}_transition")
+                else:
+                    transition = "[0, 1]"
+                self.assign(depth, calibration, self.invoke("readout_calibration", f"&{line}", transition))
                 value = self.invoke("readout_calibrated", channel, calibration)
             else:
                 value = self.invoke("readout", line, f"{line}.get_calibration(pulse.gates.READOUT)")
@@ -1417,15 +1422,48 @@ class Source:
         self.scoped(program.operations, depth, {})
         if self.rust:
             # Preserve graph names that are Rust 2024 keywords or shadow a generated import.
-            function = f"pulse_lab_{program.name}" if program.name == "gen" or program.name in self.imports else program.name
-            argument = "target: &Target" if self.needs_target else ""
-            self.lines[signature] = f"fn {function}({argument}) -> BuildResult<()> {{"
+            reserved = {"gen", "lab_kernel", "pulse_lab_readout_transition"} | self.imports
+            function = f"pulse_lab_{program.name}" if program.name in reserved else program.name
+            arguments = ["target: &Target"] if self.needs_target else []
+            arguments.extend(f"{symbol}: [i64; 2]" for symbol in self.named_readouts.values())
+            self.lines[signature] = f"fn {function}({', '.join(arguments)}) -> BuildResult<()> {{"
             self.line(1, "Ok(())")
             self.line(0, "}")
             self.line(0, "")
             self.line(0, "pub fn lab_kernel(target: &Target) -> BuildResult<Kernel<'_>> {")
-            self.line(1, f"{function}(target{', target' if self.needs_target else ''})")
+            if self.named_readouts:
+                self.imports.add("BuildError")
+                self.line(1, "let readout_target: serde_json::Value = serde_json::from_str(&target.canonical_json())")
+                self.line(2, '.map_err(|_| BuildError::InvalidInput("Invalid readout target"))?;')
+                for channel, symbol in self.named_readouts.items():
+                    info = self.program.channels[channel]
+                    self.line(1, f"let {symbol} = pulse_lab_readout_transition(&readout_target, "
+                             f"{info['carrier']}, {_string_rust(info['line'])})?;")
+            values = ["target", "target"] if self.needs_target else ["target"]
+            values.extend(self.named_readouts.values())
+            self.line(1, f"{function}({', '.join(values)})")
             self.line(0, "}")
+            if self.named_readouts:
+                self.lines.extend("""
+fn pulse_lab_readout_transition(target: &serde_json::Value, carrier: i64, name: &str) -> BuildResult<[i64; 2]> {
+    let line = target["control_system"]["controllers"].as_array().into_iter().flatten()
+        .filter_map(|controller| controller.get("limits").unwrap_or(controller)["readout_lines"].as_array())
+        .flatten()
+        .find(|line| line["name"].as_str() == Some(name) &&
+            (line["qudit"].as_i64() == Some(carrier) ||
+             line["qudits"].as_array().is_some_and(|qudits| qudits.iter().any(|q| q.as_i64() == Some(carrier)))))
+        .ok_or(BuildError::InvalidInput("The target does not publish the named readout line"))?;
+    if line["transition"].is_null() {
+        return Ok([0, 1]);
+    }
+    if let Some([from, to]) = line["transition"].as_array().map(Vec::as_slice) {
+        if let (Some(from), Some(to)) = (from.as_i64(), to.as_i64()) {
+            return Ok([from, to]);
+        }
+    }
+    Err(BuildError::InvalidInput("The named readout line needs a valid transition"))
+}
+""".splitlines())
             self.lines[0] = "use cudaq_pulse::{" + ", ".join(sorted(self.imports)) + "};"
         elif self.observation_results:
             self.line(depth, "return (" + ", ".join(self.observation_results) + ",)")

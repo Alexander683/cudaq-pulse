@@ -32,9 +32,9 @@ Open a file from `visuals/` in the Pulse Builder to edit a multi-channel program
 
 **Drive waveform** uses the `drive_waveform` operation kind in version 2 graphs. Pulse Builder opens older graphs that use `play` or `drive` for this operation, including inside reusable blocks, and writes `drive_waveform` when you save the graph. The **Tone state** palette groups frequency and phase changes.
 
-To select a named physical readout, choose the CUDA-Q Pulse 0.35 compiler profile in Pulse Builder, then enter the name from the system or target file under **Edit channels**. Rust previews use the public `#[kernel]` syntax and require a crate with `readout_line_named`. The compiler preserves the target's physical line ID and transition.
+To select a named physical readout, choose **CUDA-Q Pulse 0.35+ features** in Pulse Builder, then enter the name from the system or target file under **Edit channels**. Rust previews use the public `#[kernel]` syntax and require a crate with `readout_line_named`. The compiler preserves the target's physical line ID and transition.
 
-On the 0.35 profile, add **Expectation** to the main pulse sequence to record Number or Parity on a physical carrier. Give each expectation its own metric name and set **Shots per point** to 1 for exact CPU simulation. Choose that metric in **Calibration** to plot it against the recipe's parameters. Rust can read carrier dimensions from the system file or the recipe's `level_counts`.
+With **CUDA-Q Pulse 0.35+ features**, add **Expectation** to the main pulse sequence to record Number or Parity on a physical carrier. Give each expectation its own metric name and set **Shots per point** to 1 for exact CPU simulation. Choose that metric in **Calibration** to plot it against the recipe's parameters. Rust can read carrier dimensions from the system file or the recipe's `level_counts`.
 
 The CLI uses the same running service:
 

@@ -4,7 +4,7 @@ Pulse Lab starts these workers as separate processes. A worker reads one JSON re
 
 ## Pulse MLIR and packed input
 
-The default `mlir`, `packed`, and `native` routine kinds use `worker.py`, which loads the selected CUDA-Q Pulse C library directly. Configure `environment.capi_library` or `CUDAQ_PULSE_CAPI_LIBRARY` with the absolute library path. The adapter accepts public ABI 0.33 through 0.35. It was exercised with 0.33. The loaded library checks MLIR dialects and rejects incompatible bytecode or packed schema. Use assembly for portable fixtures and preserve the bytecode and runtime build stamp with runs.
+The default `mlir`, `packed`, and `native` routine kinds use `worker.py`, which loads the selected CUDA-Q Pulse C library directly. Configure `environment.capi_library` or `CUDAQ_PULSE_CAPI_LIBRARY` with the absolute library path. The adapter accepts public ABI 0.33 through 0.57. The loaded library checks MLIR dialects and rejects incompatible bytecode or packed schema. Use assembly for portable fixtures and preserve the bytecode and runtime build stamp with runs.
 
 For MLIR, name the desired function in `routine.entry` and the numeric inputs in the module's `pulse.param_names`. The default worker binds named `f64` and `i64` scalars, places runtime qudits, specializes each point, schedules it, and checks the native program limits. Configure hardware-independent target facts in `routine.options`: `clock_ghz`, `carriers`, `drive_frequencies_hz`, `readout_frequencies_hz`, and optional native scheduler and CPU simulation settings. Numeric bindings are in Hz and nanoseconds where the name includes those units. Set `concrete: true` when importing an already scheduled physical program, such as a Pulse Lab `schedule.mlirbc` artifact, and use an empty parameter object. Retained waveform inputs use the language frontend workers.
 
@@ -21,6 +21,8 @@ Register an ordinary Rust source file with `kind: "rust"`. Its public entry acce
 Set `environment.rust_crate` to the selected `cudaq-pulse` Cargo package directory. The crate and library must be compatible. Optionally set `environment.cargo`, `cargo_home`, `cargo_target_dir`, and `rustup_toolchain` to use the project's toolchain and cache. Cargo runs offline by default. Set `environment.offline: false` only when the developer's environment should resolve missing packages. Existing multi-crate project binaries and Rust dependencies can be kept in their own Cargo project and registered as a command worker implementing the same JSON protocol.
 
 The stock Rust worker generates a harness in a temporary Cargo project and loads the captured Rust file as a module. It records and compiles once through the Rust frontend, lowers each point, and simulates the resulting Rust program. It captures traced generic Pulse MLIR, each concrete schedule, scheduled MLIR and bytecode, and controller JSON when the exporter supports that program. Set `routine.options.packed_schema` to the selected crate's `[major, minor]` packed schema tuple to also retain the raw recording for simple kernels. This recording needs compatible target options when imported. The worker forwards the project's logs to stderr and includes Cargo diagnostics in a failed response.
+
+Rust source generated for calibrated named readout uses `serde_json` to resolve each line's transition from its target. Pulse Lab provides this dependency in its Rust toolchains. Add it to the manifest when moving that source to a separate Cargo project.
 
 ## Recorded readout IQ
 

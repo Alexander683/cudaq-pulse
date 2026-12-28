@@ -15,7 +15,7 @@ import tarfile
 from pathlib import Path, PurePosixPath
 
 FORMAT = "cudaq-pulse.lab.rust-source-runtime/1"
-CORE_REVISION = "98cdf3f08ef8fbb21e19bcbe4aacea1c91d33d5a"
+CORE_REVISION = "e7914ef0f00f59905473a3ab37752ac662b3abff"
 RUST_VERSION = "1.101.0"
 HOST = "i686-unknown-linux-gnu"
 TARGET = "wasm32-unknown-unknown"

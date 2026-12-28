@@ -47,6 +47,7 @@ sdk="$build/cudaq-pulse"
 mkdir -p -- "$sdk"
 git -c safe.directory="$repository" -C "$repository" archive "$pulse_revision" \
   LICENSE NOTICE THIRD_PARTY_NOTICES rust docs/rust examples/rust \
+  core/frontend/cudaq_pulse/controllers/reference/controller.toml \
   core/frontend/cudaq_pulse/quantum_systems/calibrations tests/parity/systems tests/parity/targets \
   | tar -xf - -C "$sdk"
 git -c init.defaultBranch=main --git-dir="$build/sdk.git" --work-tree="$sdk" init --quiet

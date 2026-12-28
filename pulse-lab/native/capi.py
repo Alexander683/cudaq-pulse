@@ -384,14 +384,20 @@ def ideal_expectation(density, modes, dimensions, carrier, operator):
 
 
 class PulseABI:
+    MINIMUM_MINOR = 33
+    MAXIMUM_MINOR = 57
+
     def __init__(self, library):
         self.library = C.CDLL(str(library))
         self._declare("abi_version", u32)
         self._declare("build_stamp", string)
         packed_version = self.library.cqp_abi_version()
         self.version = (packed_version >> 16, packed_version & 0xFFFF)
-        if self.version[0] != 0 or not 33 <= self.version[1] <= 35:
-            raise ValueError(f"Pulse Lab supports C ABI 0.33–0.35, found {self.version[0]}.{self.version[1]}")
+        if self.version[0] != 0 or not self.MINIMUM_MINOR <= self.version[1] <= self.MAXIMUM_MINOR:
+            raise ValueError(
+                f"Pulse Lab supports C ABI 0.{self.MINIMUM_MINOR}–0.{self.MAXIMUM_MINOR}, "
+                f"found {self.version[0]}.{self.version[1]}"
+            )
         self.build_stamp = self.library.cqp_build_stamp().decode("utf-8", "replace")
         self._declare("last_error", Pointer(ErrorRecord))
         self._declare("context_acquire", C.c_int, Pointer(ptr))

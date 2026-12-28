@@ -50,6 +50,7 @@ sdk="$build/cudaq-pulse"
 mkdir -p -- "$sdk"
 # Keep the Rust workspace members and the data embedded by the SDK's device models.
 git -C "$repository" archive "$pulse_revision" LICENSE NOTICE rust docs/rust examples/rust \
+  core/frontend/cudaq_pulse/controllers/reference/controller.toml \
   core/frontend/cudaq_pulse/quantum_systems/calibrations tests/parity/systems tests/parity/targets \
   | tar -xf - -C "$sdk"
 
