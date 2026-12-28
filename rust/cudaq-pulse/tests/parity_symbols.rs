@@ -309,7 +309,9 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::classical::calibration_loop::ParameterStore::version;
     let _ = cudaq_pulse::classical::emulation::EmulationResult::calls_per_second;
     let _ = cudaq_pulse::classical::emulation::EmulationResult::late_fraction;
+    let _ = cudaq_pulse::classical::emulation::InProcess::close;
     let _ = cudaq_pulse::classical::emulation::Transport::delay_ns;
+    let _ = cudaq_pulse::classical::emulation::UdpChannel::close;
     let _ = cudaq_pulse::classical::emulation::emulate;
     let _ = cudaq_pulse::classical::random_index;
     let _ = cudaq_pulse::compiler::CompileTimings::ffi_ms;
