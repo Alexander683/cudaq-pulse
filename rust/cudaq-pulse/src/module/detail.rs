@@ -31,7 +31,15 @@ pub struct Detail {
     waveforms: Vec<Option<Waveform>>,
     records: Vec<DetailRecord>,
     expressions: Vec<DetailExpression>,
+    waveform_operands: BTreeMap<usize, Vec<RuntimeWaveformOperand>>,
     selected_lines: Option<Arc<BTreeMap<usize, Option<f64>>>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct RuntimeWaveformOperand {
+    node: usize,
+    parameter: usize,
+    expression: usize,
 }
 
 impl Detail {
@@ -725,7 +733,7 @@ impl Module {
 
 fn copy_detail(raw: &sys::cqp_detail_table, storage: &Buffer) -> Result<Detail, Error> {
     // SAFETY: A successful native call supplies typed columns in this live buffer.
-    let (strings, lines, waveforms, nodes, acquisitions, integers, numbers) = unsafe {
+    let (strings, lines, waveform_ranges, nodes, acquisitions, integers, numbers) = unsafe {
         (
             storage.table_strings(raw.strings, OPERATION)?,
             storage.column(raw.lines, raw.line_count, OPERATION)?,
@@ -746,7 +754,7 @@ fn copy_detail(raw: &sys::cqp_detail_table, storage: &Buffer) -> Result<Detail, 
             })
         })
         .collect::<Result<Vec<_>, Error>>()?;
-    let waveforms = waveforms
+    let waveforms = waveform_ranges
         .iter()
         .map(|&range| waveform_tree(section(nodes, range)?, &strings, integers, numbers))
         .collect::<Result<Vec<_>, Error>>()?;
@@ -764,8 +772,18 @@ fn copy_detail(raw: &sys::cqp_detail_table, storage: &Buffer) -> Result<Detail, 
     };
     let expressions = expression_rows
         .iter()
-        .map(|row| copy_expression(row, &strings, expression_indices, expression_rows.len()))
+        .enumerate()
+        // Operands precede their parent in the table.
+        .map(|(index, row)| copy_expression(row, &strings, expression_indices, index))
         .collect::<Result<Vec<_>, Error>>()?;
+    // SAFETY: These columns are owned by the same successful native detail call.
+    let (runtime_indices, runtime_values, runtime_operands) = unsafe {
+        (
+            storage.column(raw.runtime_indices, raw.count, OPERATION)?,
+            storage.column(raw.runtime_values, raw.runtime_value_count, OPERATION)?,
+            storage.column(raw.waveform_operands, raw.waveform_operand_count, OPERATION)?,
+        )
+    };
 
     // SAFETY: Every event column has raw.count entries in the same buffer.
     let (
@@ -804,6 +822,7 @@ fn copy_detail(raw: &sys::cqp_detail_table, storage: &Buffer) -> Result<Detail, 
     let mut pulses = Vec::new();
     let mut found = Vec::new();
     let mut records = Vec::new();
+    let mut waveform_operands = BTreeMap::new();
     for index in 0..raw.count {
         let event_type = strings.get(kinds[index])?;
         let kind = match event_type {
@@ -852,6 +871,40 @@ fn copy_detail(raw: &sys::cqp_detail_table, storage: &Buffer) -> Result<Detail, 
             records.push(record);
             continue;
         };
+        let waveform = waveform_index(envelopes[index], waveforms.len())?;
+        if let Some(runtime) = expression_index(runtime_indices[index], runtime_values.len())? {
+            let operands = section(runtime_operands, runtime_values[runtime].waveform)?;
+            if !operands.is_empty() {
+                let waveform =
+                    waveform.ok_or_else(|| invalid("runtime operands need a waveform"))?;
+                let waveform_nodes = section(nodes, waveform_ranges[waveform])?;
+                let mut operands = operands
+                    .iter()
+                    .map(|operand| {
+                        let node = usize::try_from(operand.node)
+                            .ok()
+                            .filter(|&node| node < waveform_nodes.len())
+                            .ok_or_else(|| invalid("runtime waveform node outside its tree"))?;
+                        let parameter = usize::try_from(operand.operand)
+                            .ok()
+                            .filter(|&parameter| parameter < waveform_nodes[node].numbers.count)
+                            .ok_or_else(|| {
+                                invalid("runtime waveform parameter outside its node")
+                            })?;
+                        let expression =
+                            expression_index(operand.expression, expressions.len())?
+                                .ok_or_else(|| invalid("missing runtime waveform expression"))?;
+                        Ok(RuntimeWaveformOperand {
+                            node,
+                            parameter,
+                            expression,
+                        })
+                    })
+                    .collect::<Result<Vec<_>, Error>>()?;
+                operands.sort_by_key(|operand| (operand.node, operand.parameter));
+                waveform_operands.insert(index, operands);
+            }
+        }
         for window in section(acquisitions, windows[index])? {
             found.push(acquisition(
                 window,
@@ -872,7 +925,7 @@ fn copy_detail(raw: &sys::cqp_detail_table, storage: &Buffer) -> Result<Detail, 
             duration_cycles: duration,
             frequency_hz,
             phase_rad,
-            waveform: waveform_index(envelopes[index], waveforms.len())?,
+            waveform,
             conditions,
         });
     }
@@ -885,5 +938,6 @@ fn copy_detail(raw: &sys::cqp_detail_table, storage: &Buffer) -> Result<Detail, 
         waveforms,
         records,
         expressions,
+        waveform_operands,
     })
 }
