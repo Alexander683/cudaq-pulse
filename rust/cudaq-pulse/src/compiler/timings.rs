@@ -16,28 +16,33 @@ pub struct CompileTimings {
 
 impl CompileTimings {
     /// Milliseconds spent recording the Rust kernel's packed operations.
+    #[doc = include_str!("../python_links/compiler/CompileTimings/trace_ms.md")]
     pub fn trace_ms(&self) -> f64 {
         self.trace.as_secs_f64() * 1_000.0
     }
 
     /// Milliseconds spent building the native module and configuring its target.
+    #[doc = include_str!("../python_links/compiler/CompileTimings/ffi_ms.md")]
     pub fn ffi_ms(&self) -> f64 {
         self.ffi.as_secs_f64() * 1_000.0
     }
 
     /// Milliseconds spent preparing the compiler passes and running the passes
     /// that can execute before binding arguments.
+    #[doc = include_str!("../python_links/compiler/CompileTimings/passes_ms.md")]
     pub fn passes_ms(&self) -> f64 {
         self.passes.as_secs_f64() * 1_000.0
     }
 
     /// Milliseconds spent scheduling and checking the module during compilation.
     /// This is zero when argument binding defers scheduling to lowering.
+    #[doc = include_str!("../python_links/compiler/CompileTimings/schedule_ms.md")]
     pub fn schedule_ms(&self) -> f64 {
         self.schedule.as_secs_f64() * 1_000.0
     }
 
     /// Sum of the four measured stages in milliseconds.
+    #[doc = include_str!("../python_links/compiler/CompileTimings/total_ms.md")]
     pub fn total_ms(&self) -> f64 {
         (self.trace + self.ffi + self.passes + self.schedule).as_secs_f64() * 1_000.0
     }
@@ -51,6 +56,7 @@ pub struct CompileReport<'a> {
     /// Elapsed time of the compilation stages.
     pub timings: &'a CompileTimings,
     /// Quantum system name, or an empty string for an unnamed target document.
+    #[doc = include_str!("../python_links/compiler/CompileReport/quantum_system.md")]
     pub quantum_system: &'a str,
 }
 
@@ -91,6 +97,7 @@ impl CompiledKernel {
     }
 
     /// The compile counts, target name and timing measurements together.
+    #[doc = include_str!("../python_links/compiler/CompiledKernel/compile_report.md")]
     pub fn compile_report(&self) -> CompileReport<'_> {
         CompileReport {
             counts: self.metrics(),

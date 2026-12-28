@@ -294,7 +294,13 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::classical::emulation::EmulationResult::late_fraction;
     let _ = cudaq_pulse::classical::emulation::Transport::delay_ns;
     let _ = cudaq_pulse::classical::emulation::emulate;
+    let _ = cudaq_pulse::compiler::CompileTimings::ffi_ms;
+    let _ = cudaq_pulse::compiler::CompileTimings::passes_ms;
+    let _ = cudaq_pulse::compiler::CompileTimings::schedule_ms;
+    let _ = cudaq_pulse::compiler::CompileTimings::total_ms;
+    let _ = cudaq_pulse::compiler::CompileTimings::trace_ms;
     let _ = cudaq_pulse::compiler::CompiledKernel::cache_info;
+    let _ = cudaq_pulse::compiler::CompiledKernel::compile_report;
     let _ = cudaq_pulse::compiler::CompiledKernel::lower;
     let _ = cudaq_pulse::compiler::CompiledKernel::mlir;
     let _ = cudaq_pulse::compiler::CompiledKernel::parameters;
@@ -869,6 +875,12 @@ fn parity_public_fields() {
     };
     let _ = |record: &cudaq_pulse::classical::emulation::Transport| {
         let _ = &record.jitter_ns;
+    };
+    let _ = |record: &cudaq_pulse::compiler::CompileMetrics| {
+        let _ = &record.op_count;
+    };
+    let _ = |record: &cudaq_pulse::compiler::CompileReport| {
+        let _ = &record.quantum_system;
     };
     let _ = |record: &cudaq_pulse::compiler::IdleOutcome| {
         let _ = &record.windows;

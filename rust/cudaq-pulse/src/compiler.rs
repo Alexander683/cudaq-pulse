@@ -371,6 +371,7 @@ impl From<Error> for CompileError {
 #[doc = include_str!("python_links/compiler/CompileMetrics.md")]
 pub struct CompileMetrics {
     /// Operation count from the recorded kernel or the loaded program.
+    #[doc = include_str!("python_links/compiler/CompileMetrics/op_count.md")]
     pub op_count: usize,
     /// Number of numeric parameters tracked for the program.
     pub parameter_count: usize,
