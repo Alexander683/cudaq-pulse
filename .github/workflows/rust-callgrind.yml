@@ -16,9 +16,9 @@ concurrency:
 
 jobs:
   instructions:
-    name: Compare exact Rust instructions on one runner
+    name: Compare recorder-only and scheduler-only repairs on one runner
     runs-on: ubuntu-24.04
-    timeout-minutes: 75
+    timeout-minutes: 90
     # Keep the compiler and Valgrind aligned with ci.yml's Python perf gate.
     container:
       image: ghcr.io/nvidia/cudaq-pulse/perf-gate@sha256:ced99b381105a44c1f08fc82f8e7cba598e9e484c2f2f65668328443dcd81dfa
@@ -71,21 +71,25 @@ jobs:
         with:
           step: setup
           key: rust-callgrind
-      - name: Build and capture both exact source trees on this runner
+      - name: Capture staging and both independent repairs on this runner
         id: capture
         env:
           STAGED_SOURCE: 15b1a0d841c74e6fecdbd28a0f2f730f43940563
-          REPAIR_SOURCE: 86d84ea70b43a0b96c8c0ba84349f9c413edb29f
+          RECORDER_SOURCE: e70b10f86440560d439a1191874f378ca0e72e53
+          WAIT_SOURCE: 23795b252ae5a157f36d61897393554529c20f6a
           CUDAQ_PULSE_BUILD_DIR: ${{ github.workspace }}/build/dev
           LD_LIBRARY_PATH: ${{ github.workspace }}/build/dev/core/capi
         run: |
           set -euo pipefail
           result="$RUNNER_TEMP/rust-same-runner"
-          git merge-base --is-ancestor "$STAGED_SOURCE" "$REPAIR_SOURCE"
-          git diff --exit-code "$STAGED_SOURCE" "$REPAIR_SOURCE" -- \
-            .github/actions rust/rust-toolchain.toml uv.lock pyproject.toml \
-            rust/cudaq-pulse-bench/benches rust/cudaq-pulse-bench/fixtures \
-            rust/cudaq-pulse-bench/src tools/perf-gate-rust.py
+          for commit in "$RECORDER_SOURCE" "$WAIT_SOURCE"; do
+            git merge-base --is-ancestor "$STAGED_SOURCE" "$commit"
+            git diff --exit-code "$STAGED_SOURCE" "$commit" -- \
+              .github/actions rust/rust-toolchain.toml uv.lock pyproject.toml \
+              rust/cudaq-pulse-bench/benches rust/cudaq-pulse-bench/fixtures \
+              rust/cudaq-pulse-bench/src tools/perf-gate-rust.py
+          done
+          test "$(git rev-parse "$STAGED_SOURCE:core")" = "$(git rev-parse "$RECORDER_SOURCE:core")"
           measure() {
             local label="$1" wanted="$2"
             local root="$result/$label"
@@ -114,15 +118,20 @@ jobs:
             )
           }
           measure staged "$STAGED_SOURCE"
-          measure repair "$REPAIR_SOURCE"
-          cmp <(tail -n +2 "$result/staged/environment.txt" | grep -E '^(rustc |valgrind-|Model name:|Architecture:)') \
-              <(tail -n +2 "$result/repair/environment.txt" | grep -E '^(rustc |valgrind-|Model name:|Architecture:)')
-          lscpu | grep -E '^(Architecture|Model name):'
-          uv run --no-sync python tools/perf-gate-rust.py \
-            --compare "$result/staged" "$result/repair" \
-            --base-commit "$STAGED_SOURCE" --head-commit "$REPAIR_SOURCE" \
-            --max-regression-percent 0.4 --strict |& tee "$result/comparison.log" "$GITHUB_STEP_SUMMARY"
-      - name: Upload both exact captures
+          measure recorder "$RECORDER_SOURCE"
+          measure wait "$WAIT_SOURCE"
+          status=0
+          for label in recorder wait; do
+            cmp <(tail -n +2 "$result/staged/environment.txt" | grep -E '^(rustc |valgrind-|Model name:|Architecture:)') \
+                <(tail -n +2 "$result/$label/environment.txt" | grep -E '^(rustc |valgrind-|Model name:|Architecture:)')
+            candidate="$(head -n 1 "$result/$label/environment.txt")"
+            uv run --no-sync python tools/perf-gate-rust.py \
+              --compare "$result/staged" "$result/$label" \
+              --base-commit "$STAGED_SOURCE" --head-commit "$candidate" \
+              --max-regression-percent 0.4 --strict |& tee "$result/$label-comparison.log" "$GITHUB_STEP_SUMMARY" || status=1
+          done
+          exit "$status"
+      - name: Upload the three exact captures
         if: ${{ !cancelled() && steps.capture.outcome != 'skipped' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.1
         with:
