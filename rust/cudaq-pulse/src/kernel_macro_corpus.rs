@@ -1088,12 +1088,19 @@ fn explicit_specialization_warning_matches_python_text_and_reports_its_rust_loca
         &format!("at line {python_line},"),
         &format!("at line {expected_line},"),
     );
-    assert_eq!(warning.to_string(), expected_text);
     assert!(recorded.unit_warnings().is_empty());
     let with_units = warned_amplitude(&target, -0.25, true)?;
     assert_eq!(with_units.packed_words(), recorded.packed_words());
     assert_eq!(with_units.warnings(), recorded.warnings());
     assert_eq!(with_units.unit_warnings().len(), 1);
+    let warnings: [&dyn pulse::PulseWarning; 2] =
+        [&with_units.warnings()[0], &with_units.unit_warnings()[0]];
+    assert_eq!(warnings[0].to_string(), expected_text);
+    assert!(
+        warnings[1]
+            .to_string()
+            .starts_with("square(): duration 40 has no units")
+    );
     let compiled = pulse::compile(&recorded, &pulse::CompileOptions::default()).unwrap();
     assert_eq!(compiled.warnings(), recorded.warnings());
     assert!(compiled.parameters().is_empty());
@@ -1949,6 +1956,75 @@ fn counted_loops_follow_the_python_trace_threshold() -> BuildResult<()> {
     assert_eq!(observed, expected);
     packed_opcodes::report("cpmg", observed);
     Ok(())
+}
+
+#[pulse::kernel(helper)]
+fn refocus_rounds(line: &mut pulse::DriveLine, waveform: pulse::Waveform, rounds: usize) {
+    for _ in 0..rounds {
+        drive(line, waveform)?;
+        wait(&mut *line, 200)?;
+    }
+}
+
+#[test]
+fn explicit_kernel_unroll_threshold_matches_python_and_applies_in_helpers() -> BuildResult<()> {
+    #[pulse::kernel(unroll_threshold = 0, max_traced_operations = 12)]
+    fn recorded(rounds: usize) {
+        let mut line = drive_line(&qudit(0)?)?;
+        let waveform = square(40, 0.047)?;
+        wait(&mut line, 100)?;
+        inline(refocus_rounds(&mut line, waveform, rounds))?;
+    }
+
+    #[pulse::kernel(unroll_threshold = 16)]
+    fn expanded(rounds: usize) {
+        let mut line = drive_line(&qudit(0)?)?;
+        let waveform = square(40, 0.047)?;
+        wait(&mut line, 100)?;
+        inline(refocus_rounds(&mut line, waveform, rounds))?;
+    }
+
+    let target = surface_target();
+    assert_eq!(
+        recorded(&target, 4)?.packed_words(),
+        python_words("threshold_refocus_recorded")
+    );
+    assert_eq!(
+        expanded(&target, 8)?.packed_words(),
+        python_words("threshold_refocus_expanded")
+    );
+    Ok(())
+}
+
+#[test]
+fn trace_budget_refuses_expansion_before_recording_an_extra_operation() {
+    #[pulse::kernel(unroll_threshold = 16, max_traced_operations = 11)]
+    fn limited(rounds: usize) {
+        let mut line = drive_line(&qudit(0)?)?;
+        let waveform = square(40, 0.047)?;
+        wait(&mut line, 100)?;
+        inline(refocus_rounds(&mut line, waveform, rounds))?;
+    }
+
+    let target = surface_target();
+    let Err(error) = limited(&target, 8) else {
+        panic!("an expanded kernel exceeded its trace budget");
+    };
+    assert!(matches!(
+        error,
+        pulse::BuildError::TraceLimitExceeded { limit: 11, .. }
+    ));
+    assert_eq!(error.error_code(), Some(pulse::ErrorCode::LimitExceeded));
+    let location = error.location().unwrap();
+    assert!(location.file().ends_with("kernel_macro_corpus.rs"));
+    assert!(
+        include_str!("kernel_macro_corpus.rs")
+            .lines()
+            .nth(location.line() as usize - 1)
+            .unwrap()
+            .contains("drive(line, waveform)")
+    );
+    assert!(limited(&target, 4).is_ok());
 }
 
 #[pulse::kernel]
