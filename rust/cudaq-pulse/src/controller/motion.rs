@@ -13,6 +13,7 @@ type MovePath = dyn Fn(&[f64], &[f64], f64) -> Vec<f64> + Send + Sync;
 
 /// Timing and trajectory rules for a controller line that moves carriers.
 #[derive(Clone)]
+#[doc = include_str!("../python_links/controller/MoveLine.md")]
 pub struct MoveLine {
     name: Option<String>,
     timing: Arc<MoveTiming>,
@@ -46,6 +47,7 @@ impl MoveLine {
     }
 
     /// The name used to choose this line when a controller has several.
+    #[doc = include_str!("../python_links/controller/MoveLine/name.md")]
     pub fn name(&self) -> Option<&str> {
         self.name.as_deref()
     }
@@ -62,6 +64,7 @@ impl MoveLine {
     /// The shortest duration in nanoseconds for these requested destinations.
     /// Coordinate lists are indexed by site and contain micrometres. `at`
     /// and `moving` map carrier IDs to the current and destination site IDs.
+    #[doc = include_str!("../python_links/controller/MoveLine/shortest_ns.md")]
     pub fn shortest_ns(
         &self,
         positions: &[Vec<f64>],
@@ -73,6 +76,7 @@ impl MoveLine {
 
     /// The position at fraction `s` of the move time, in micrometres.
     /// Both endpoints and the result use the same number of coordinates.
+    #[doc = include_str!("../python_links/controller/MoveLine/path.md")]
     pub fn path(&self, start: &[f64], end: &[f64], s: f64) -> Result<Vec<f64>, LineError> {
         if start.len() != end.len() {
             return Err(LineError(
