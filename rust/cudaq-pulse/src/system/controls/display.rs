@@ -8,7 +8,7 @@ use serde_json::Value;
 use super::{ControlSystem, ControllerConfiguration};
 use crate::{
     controller::Shot,
-    formatting::{PythonArguments, PythonFloat, PythonString, PythonTuple, write_python_tuple},
+    formatting::{PythonArguments, PythonFloat, PythonString, PythonTuple},
 };
 
 impl Display for ControlSystem<'_> {
@@ -27,13 +27,7 @@ impl Display for ControlSystem<'_> {
                     if index != 0 {
                         f.write_str(", ")?;
                     }
-                    write!(f, "{}: ", PythonString(name))?;
-                    link.fmt_with_controllers(
-                        f,
-                        link.controllers()
-                            .map(|indices| LinkControllers(indices, &controllers)),
-                        self.record["links"].get(name),
-                    )?;
+                    write!(f, "{}: {link}", PythonString(name))?;
                 }
                 f.write_str("}")
             })?;
@@ -56,15 +50,6 @@ impl Display for ControlSystem<'_> {
             )?;
         }
         f.write_str(")")
-    }
-}
-
-struct LinkControllers<'a>(&'a [usize], &'a [ControllerConfiguration<'a>]);
-
-impl Display for LinkControllers<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // The system reader validates the controller indices.
-        write_python_tuple(f, self.0.iter().map(|&index| self.1[index]))
     }
 }
 

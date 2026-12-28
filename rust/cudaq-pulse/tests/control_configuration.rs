@@ -36,11 +36,24 @@ fn control_system_and_controller_display_match_python() {
             .map(|value| value.to_string())
             .collect();
         assert_eq!(json!(controllers), case["controllers"], "{name}");
-        for (link, expected) in case["unscoped_links"].as_object().unwrap() {
+        let links: std::collections::BTreeMap<_, _> = control
+            .links()
+            .map(|result| {
+                let (name, link) = result.unwrap();
+                (name, link.to_string())
+            })
+            .collect();
+        assert_eq!(json!(links), case["links"], "{name}");
+        for (link_name, expected) in case["links"].as_object().unwrap() {
+            let link = control.link(link_name).unwrap().unwrap();
+            assert_eq!(link.to_string(), *expected, "{name}/{link_name}");
             assert_eq!(
-                control.link(link).unwrap().unwrap().to_string(),
-                *expected,
-                "{name}/{link}"
+                link,
+                cudaq_pulse::classical::Link::from_dict(
+                    &document["control_system"]["links"][link_name]
+                )
+                .unwrap(),
+                "{name}/{link_name}",
             );
         }
     }
