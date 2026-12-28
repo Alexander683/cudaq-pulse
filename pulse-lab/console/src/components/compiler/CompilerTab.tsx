@@ -6,6 +6,7 @@ import { useCompilerStore } from "../../stores/compilerStore";
 import { useCircuitStore } from "../../stores/circuitStore";
 import { useExperimentStore } from "../../stores/experimentStore";
 import PulseBuilderFrame from "../../pulse/PulseBuilderFrame";
+import VisualTimeline from "./timeline/VisualTimeline";
 import { browserRuntime } from "../../pulse/runtimeMode";
 import ToolchainReadiness, { type ToolchainAccess } from "../../pulse/ToolchainReadiness";
 import SourceEditor, { GateSourceEditor, type SourceJump } from "./SourceEditor";
@@ -261,7 +262,7 @@ const CompilerTab = ({ active = true, toolchain, savedRevision }: {
         />
       )}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h1 className="text-lg font-black tracking-tight">Compiler Explorer</h1>
+        <h1 className="pl-page-head__title">Compiler Explorer</h1>
         {isPulse && <div className="flex flex-wrap gap-2">
           <button type="button" className="rounded-md border border-[var(--border)] px-3 py-1.5 text-xs hover:border-[var(--accent)]"
             aria-expanded={filesOpen} aria-controls="compiler-workspace-files" onClick={() => showFiles(open => !open)}>Workspace files</button>
@@ -371,6 +372,9 @@ const CompilerTab = ({ active = true, toolchain, savedRevision }: {
                 {compiler.path.split("/").pop()} · Recorded
               </span>}
             </div>}
+            {isPulse && !compiler.loading && compiler.path.endsWith(".pulse.json") &&
+              <VisualTimeline key={compiler.path} text={sourceText} path={compiler.path}
+                readOnly={Boolean(compiler.snapshot)} onEdit={compiler.edit} />}
             <div className="min-h-0 min-w-0 flex-1">
             {isPulse ? <SourceEditor
               path={compiler.path}

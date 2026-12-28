@@ -32,7 +32,7 @@ const CompilerToolbar = ({
 }: ToolbarProps) => {
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-[var(--border)] bg-[var(--panel)] px-4 py-2">
-      <button onClick={onCompile} disabled={!canCompile || isCompiling}
+      <button onClick={onCompile} disabled={!canCompile || isCompiling} data-command="compile" data-command-label="Compile the current experiment" data-command-shortcut="⌘ ↵"
         className="flex items-center gap-1.5 rounded-md bg-[var(--accent)] px-3 py-1.5 text-xs font-bold text-black transition-colors hover:brightness-110 disabled:opacity-50">
         {isCompiling
           ? <svg className="h-3.5 w-3.5 animate-spin" viewBox="0 0 24 24" fill="none" aria-hidden="true">
@@ -62,7 +62,7 @@ const CompilerToolbar = ({
         </label>
       )}
       {recipe && (
-        <label className="flex items-center gap-1.5 text-[10px] font-medium uppercase text-[var(--muted)]">
+        <label className="flex items-center gap-1.5 text-xs font-medium text-[var(--muted)]">
           Point
           <input type="number" min={1} max={points} value={point + 1}
             onChange={(event) => {
@@ -79,9 +79,9 @@ const CompilerToolbar = ({
       {path && !immutable && (
         <div className="flex flex-wrap items-center gap-2">
           <button type="button" className="rounded-md border border-[var(--border)] px-2 py-1 text-xs text-[var(--accent)]"
-            onClick={onNewRecipe}>New experiment</button>
+            onClick={onNewRecipe} data-command="new-experiment">New experiment</button>
           {recipe && <button type="button" className="rounded-md border border-[var(--border)] px-2 py-1 text-xs text-[var(--muted)]"
-            onClick={onEditRecipe}>Edit experiment</button>}
+            onClick={onEditRecipe} data-command="edit-experiment">Edit experiment</button>}
           {recipe && canCompile && !dirty && (
             <Link className="rounded-md border border-[var(--border)] px-2 py-1 text-xs text-[var(--accent)] hover:border-[var(--accent)]"
               to={{ pathname: "/run", search: new URLSearchParams({ recipe }).toString() }}>Open in Run</Link>
@@ -91,7 +91,7 @@ const CompilerToolbar = ({
       {recipe && dirty && <span role="status" className="text-xs text-[var(--muted)]">
         {requiresSave ? "Save the working source to compile and run it." : "Save this draft to run your changes."}
       </span>}
-      <span className="ml-auto hidden text-[10px] text-[var(--muted)] lg:inline">Ctrl/⌘+Enter to compile</span>
+      <span className="ml-auto hidden items-center gap-1 text-xs text-[var(--muted)] lg:inline-flex"><kbd>⌘</kbd><kbd>↵</kbd> compile</span>
     </div>
   );
 };
