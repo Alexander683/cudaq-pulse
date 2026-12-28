@@ -170,11 +170,21 @@ cqp_status cqp_gpu_runtime_load(const cqp_gpu_runtime_options *options,
     info->problem = CQP_GPU_DEVICE_UNAVAILABLE;
     int devices = 0;
     const int status = getCount(&devices);
-    if (status || devices <= 0) {
-      const char *reason = status ? getError(status) : nullptr;
+    if (status != 0) {
+      const char *reason = getError(status);
       throw std::runtime_error(
-          std::string("no usable NVIDIA device: ") +
-          (reason ? reason : "CUDA reported zero devices"));
+          "The cudaq-pulse GPU runtime (" + runtime->paths.back() +
+          ") loaded, but CUDA reports no usable device: cudaGetDeviceCount "
+          "returned error " +
+          std::to_string(status) + " (" +
+          (reason && reason[0] ? reason : "unknown") +
+          "). Check the NVIDIA driver and CUDA_VISIBLE_DEVICES.");
+    }
+    if (devices <= 0) {
+      throw std::runtime_error(
+          "The cudaq-pulse GPU runtime (" + runtime->paths.back() +
+          ") loaded, but CUDA reports zero devices. Check the NVIDIA driver "
+          "and CUDA_VISIBLE_DEVICES.");
     }
     capi::storeSizedOutput<minimum>(
         info,

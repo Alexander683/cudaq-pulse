@@ -27,11 +27,12 @@ impl FixtureDirectory {
         Self(path)
     }
 
-    fn build_runtime(&self, devices: i32) -> PathBuf {
+    fn build_runtime(&self, devices: i32, status: i32) -> PathBuf {
         let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let path = self
-            .0
-            .join(format!("runtime-{devices}.{}", env::consts::DLL_EXTENSION));
+        let path = self.0.join(format!(
+            "runtime-{devices}-{status}.{}",
+            env::consts::DLL_EXTENSION
+        ));
         let shared = if cfg!(target_os = "macos") {
             "-dynamiclib"
         } else {
@@ -41,6 +42,7 @@ impl FixtureDirectory {
             .args(["-std=c++20", shared, "-fPIC", "-I"])
             .arg(manifest.join("../../core/runtime/cudm"))
             .arg(format!("-DMOCK_GPU_COUNT={devices}"))
+            .arg(format!("-DMOCK_GPU_STATUS={status}"))
             .arg(manifest.join("tests/fixtures/gpu_runtime.cpp"))
             .arg("-o")
             .arg(&path)
@@ -142,7 +144,7 @@ fn neutral_atom_model_uses_cpu_and_refuses_gpu() {
     let cpu = simulate(&program, &options).unwrap();
     assert_eq!(cpu.density.probability(0), Some(1.0));
     let runtime_directory = FixtureDirectory::new();
-    let library = runtime_directory.build_runtime(1);
+    let library = runtime_directory.build_runtime(1, 0);
     let runtime = GpuRuntime::load_with(&GpuRuntimeOptions {
         library: Some(&library),
         ..GpuRuntimeOptions::default()
@@ -174,17 +176,29 @@ fn neutral_atom_model_uses_cpu_and_refuses_gpu() {
 #[test]
 fn runtime_abi_and_device_checks_do_not_require_cuda() {
     let fixtures = FixtureDirectory::new();
-    let unavailable = fixtures.build_runtime(0);
-    let available = fixtures.build_runtime(1);
-    let no_device = GpuRuntime::load_with(&GpuRuntimeOptions {
-        library: Some(&unavailable),
-        ..GpuRuntimeOptions::default()
-    })
-    .unwrap_err();
-    assert!(
-        matches!(no_device, GpuRuntimeError::DeviceUnavailable(_)),
-        "{no_device}"
-    );
+    let oracle: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/fixtures/frontend_diagnostics.json"
+    ))
+    .unwrap();
+    for case in oracle["gpu_device_unavailable"].as_array().unwrap() {
+        assert_eq!(case["kind"], "GpuDeviceUnavailableError");
+        let status = i32::try_from(case["status"].as_i64().unwrap()).unwrap();
+        let library = fixtures.build_runtime(0, status);
+        let no_device = GpuRuntime::load_with(&GpuRuntimeOptions {
+            library: Some(&library),
+            ..GpuRuntimeOptions::default()
+        })
+        .unwrap_err();
+        assert!(matches!(no_device, GpuRuntimeError::DeviceUnavailable(_)));
+        assert_eq!(
+            no_device.to_string(),
+            case["message_template"]
+                .as_str()
+                .unwrap()
+                .replace("{path}", &library.to_string_lossy()),
+        );
+    }
+    let available = fixtures.build_runtime(1, 0);
 
     let mut options = GpuRuntimeOptions {
         library: Some(&available),
