@@ -53,6 +53,15 @@ def test_drift_display_fixture_matches_python():
 
 @pytest.mark.level0
 @pytest.mark.skipif(not whole_tree(), reason="needs the source tree's reference fixtures")
+def test_call_trace_display_fixture_matches_python():
+    from tests.parity.make_export_emulation_display_golden import call_trace_display
+
+    golden = Path(__file__).with_name("export_emulation_display.json")
+    assert call_trace_display() == json.loads(golden.read_bytes())["call traces"]
+
+
+@pytest.mark.level0
+@pytest.mark.skipif(not whole_tree(), reason="needs the source tree's reference fixtures")
 @pytest.mark.parametrize("name", FIXTURES)
 def test_runtime_fixture_matches_python(name):
     if name == "timeline":

@@ -9,6 +9,11 @@
     "custom UDP settings": "UdpChannel(('127.0.0.1', 54001), slot_bytes=256, timeout_s=0.125)",
     "default UDP settings": "UdpChannel(('127.0.0.1', 53907), slot_bytes=65536, timeout_s=2.0)"
   },
+  "call traces": {
+    "compound answer": "CallTrace(function='decode__7', submit_ns=6.0, latency_ns=1.0, budget_ns=3.0, in_time=True, inputs=(3, [-7], [1, 0], [(-0-2j), 3.5j], 0.125), answer=([1e-05], -0.0))",
+    "late scalar answer": "CallTrace(function='decode', submit_ns=-0.0, latency_ns=4.0, budget_ns=3.0, in_time=False, inputs=(), answer=7)",
+    "no answer": "CallTrace(function='decode', submit_ns=-0.0, latency_ns=4.0, budget_ns=3.0, in_time=False, inputs=(), answer=None)"
+  },
   "classical call timing": {
     "fully exposed reply": {
       "call": {

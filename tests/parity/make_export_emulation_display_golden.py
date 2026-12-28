@@ -109,6 +109,24 @@ def scheduled_kernel_display():
     }
 
 
+def call_trace_display():
+    late = CallTrace("decode", -0.0, 4.0, 3.0, False, (), None)
+    compound = CallTrace(
+        "decode__7",
+        6.0,
+        1.0,
+        3.0,
+        True,
+        (3, [-7], [1, 0], [complex(-0.0, -2.0), 3.5j], 0.125),
+        ([1e-5], -0.0),
+    )
+    return {
+        "no answer": str(late),
+        "late scalar answer": str(replace(late, answer=7)),
+        "compound answer": str(compound),
+    }
+
+
 def run():
     late = CallTrace("decode", 0.0, 4.0, 3.0, False, (), ())
     ready = CallTrace("decode", 6.0, 1.0, 3.0, True, (), ())
@@ -126,6 +144,7 @@ def run():
         udp_default.close()
         udp_custom.close()
     values = {
+        "call traces": call_trace_display(),
         "classical call timing": classical_call_timing(),
         "classical declarations": classical_declarations(),
         "controller events": {event.name: str(event) for event in Event},

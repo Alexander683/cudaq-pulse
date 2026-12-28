@@ -21,6 +21,7 @@ use crate::{
     wire::{Part, Request, Response, Schema, Value},
 };
 
+mod display;
 mod numpy;
 mod udp;
 
