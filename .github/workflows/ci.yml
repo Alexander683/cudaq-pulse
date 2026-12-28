@@ -157,6 +157,8 @@ jobs:
               "$compiler" -x "$language" -std="$standard" -Wall -Werror -pedantic \
               -fsyntax-only -I core/capi/include -
           done
+      - name: Compare native C and Rust ABI layouts
+        run: uv run --no-sync python tools/gen-rust-bindings.py --check-layouts
       - name: Format, lint and test Rust
         working-directory: rust
         run: |
