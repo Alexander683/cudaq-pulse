@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use cudaq_pulse::{
-    CompileOptions, Detail, DetailCondition, DetailEvent, DetailExpression, Event, EventKind,
-    EventLayout, LoopMode, PulseKind, Schedule, Target, compile, export::sample_waveform, kernel,
+    Argument, CompileOptions, Detail, DetailCondition, DetailEvent, DetailExpression, Event,
+    EventKind, EventLayout, LoopMode, Param, PulseKind, Schedule, Target, compile,
+    export::sample_waveform, kernel,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -46,6 +47,32 @@ fn a_quadrillion_rolled_waits_are_indexed_without_expansion() {
     assert_eq!(
         schedule.iter().next_back(),
         schedule.get(schedule.len() - 1)
+    );
+}
+
+#[test]
+fn a_compiled_schedule_uses_the_float_waits_shortest_duration() {
+    #[kernel]
+    fn waited() {
+        let gap = Param::<f64>::new(0, "gap");
+        let q = qudit(0)?;
+        let mut drive_line = drive_line(&q)?;
+        variable_wait(&mut drive_line, gap.expr(), 4, Some(8))?;
+        drive(&mut drive_line, square(16, 0.2)?)?;
+    }
+
+    let target = target();
+    let compiled = compile(&waited(&target).unwrap(), &CompileOptions::default()).unwrap();
+    let schedule = compiled.schedule().unwrap();
+    assert_eq!(schedule.len(), 2);
+    assert_eq!(schedule.get(0).unwrap().duration_cycles(), Some(4));
+    assert_eq!(schedule.get(1).unwrap().start(), Some(4));
+
+    let call = compiled.lower(&[Argument::Float(6.0)]).unwrap();
+    assert_eq!(call.schedule().unwrap().get(1).unwrap().start(), Some(6));
+    assert_eq!(
+        compiled.schedule().unwrap().get(1).unwrap().start(),
+        Some(4)
     );
 }
 

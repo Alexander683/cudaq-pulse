@@ -3,7 +3,10 @@
 
 use std::{collections::BTreeMap, ops::Range, sync::Arc};
 
-use crate::{Error, Event, EventKind, EventLayout, EventTable, Scheduled};
+use crate::{
+    CompileError, CompiledKernel, Error, Event, EventKind, EventLayout, EventTable, Module,
+    NumericType, ReadOptions, Scheduled,
+};
 
 const INLINE_LIMIT: i64 = 10_000;
 
@@ -116,6 +119,50 @@ impl Scheduled {
     /// Each executed loop iteration appears separately in the sequence.
     pub fn schedule(&self) -> Result<ScheduleEvents, Error> {
         ScheduleEvents::from_table(self.events(INLINE_LIMIT)?)
+    }
+}
+
+impl CompiledKernel {
+    /// Read scheduled operations before binding the kernel's floating-point
+    /// arguments. A bounded wait uses its shortest duration in this view.
+    /// Use `lower` or `lower_placed` to inspect a call specialized on integer
+    /// arguments or runtime qudits.
+    pub fn schedule(&self) -> Result<ScheduleEvents, CompileError> {
+        if let Some(slots) = &self.state.runtime_qudits {
+            return Err(CompileError::CarrierCount {
+                expected: slots.count,
+                found: 0,
+            });
+        }
+        if self
+            .state
+            .parameters
+            .iter()
+            .any(|parameter| parameter.dtype == NumericType::I64)
+        {
+            return Err(CompileError::ArgumentCount {
+                expected: self.state.parameters.len(),
+                found: 0,
+            });
+        }
+        if self.state.parameters.is_empty() {
+            return Ok(ScheduleEvents::from_table(
+                self.state.source.events(INLINE_LIMIT)?,
+            )?);
+        }
+
+        // The compiled source stays symbolic so each later call can still use
+        // its own argument values and timing.
+        let module = Module::read(&self.state.source.serialize()?, &ReadOptions::default())?;
+        if !self.state.passes.is_empty() {
+            module.run_prepared_passes(&self.state.passes)?;
+        }
+        let events = if module.schedule(&self.state.schedule).is_ok() {
+            module.events(INLINE_LIMIT)?
+        } else {
+            self.state.source.events(INLINE_LIMIT)?
+        };
+        Ok(ScheduleEvents::from_table(events)?)
     }
 }
 
