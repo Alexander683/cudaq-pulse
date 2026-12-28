@@ -871,6 +871,18 @@ bool resolveIn(mlir::ModuleOp module, const Definitions &given,
   auto callerOf = [](pulse::CallOp call) {
     return call->getParentOfType<mlir::func::FuncOp>().getSymName().str();
   };
+  auto checkSignature = [&](pulse::CallOp call, mlir::func::FuncOp callee) {
+    mlir::FunctionType type = callee.getFunctionType();
+    if (mlir::TypeRange(type.getInputs()) != call.getArgs().getTypes() ||
+        mlir::TypeRange(type.getResults()) != call->getResultTypes())
+      throw std::invalid_argument(
+          "load: " + callerOf(call) + " calls @" + call.getCallee().str() +
+          " with " + printed(call.getArgs().getTypes()) + " and takes " +
+          printed(call->getResultTypes()) +
+          " from it; its definition runs as @" + callee.getSymName().str() +
+          ", which takes " + printed(type.getInputs()) + " and returns " +
+          printed(type.getResults()));
+  };
   // Each definition read once, and each callee made once for the lines of
   // its qudits.
   ParsedDefinitions read;
@@ -882,7 +894,18 @@ bool resolveIn(mlir::ModuleOp module, const Definitions &given,
   std::set<std::pair<std::string, std::string>> own;
   QuditsOfLines qudits(symbols.lookup<mlir::func::FuncOp>(entry));
   bool resolved = false;
+  mlir::FlatSymbolRefAttr lastName, lastCalleeName;
+  mlir::func::FuncOp lastCallee;
   for (pulse::CallOp call : calls) {
+    auto called = call.getCalleeAttr();
+    if (lastName && called == lastName) {
+      checkSignature(call, lastCallee);
+      call.setCalleeAttr(lastCalleeName);
+      continue;
+    }
+    // A different call may add a symbol. Reuse only consecutive calls for
+    // which line availability and coupling do not need a per-call check.
+    lastName = {};
     std::string name = call.getCallee().str();
     auto found = given.find(name);
     if (found == given.end()) {
@@ -996,20 +1019,17 @@ bool resolveIn(mlir::ModuleOp module, const Definitions &given,
                                     scratch.taken());
       callee = *fresh;
     }
-    mlir::FunctionType type = callee.getFunctionType();
-    if (mlir::TypeRange(type.getInputs()) != call.getArgs().getTypes() ||
-        mlir::TypeRange(type.getResults()) != call->getResultTypes())
-      throw std::invalid_argument(
-          "load: " + callerOf(call) + " calls @" + name + " with " +
-          printed(call.getArgs().getTypes()) + " and takes " +
-          printed(call->getResultTypes()) +
-          " from it; its definition runs as @" + callee.getSymName().str() +
-          ", which takes " + printed(type.getInputs()) + " and returns " +
-          printed(type.getResults()));
+    checkSignature(call, callee);
     if (definition && coupledDefinitions.count(name)) [[unlikely]]
       checkCoupledCall(call, callee, definition, has, qudits, callerOf(call));
-    call.setCalleeAttr(
-        mlir::FlatSymbolRefAttr::get(context, callee.getSymName()));
+    auto calleeName =
+        mlir::FlatSymbolRefAttr::get(context, callee.getSymName());
+    if (lines.empty() && !callee->hasAttr(pulse::kCouplingQuditsAttr)) {
+      lastName = called;
+      lastCalleeName = calleeName;
+      lastCallee = callee;
+    }
+    call.setCalleeAttr(calleeName);
     resolved = true;
   }
   if (!resolved)
@@ -1360,13 +1380,6 @@ swapPlacedCallCallees(mlir::ModuleOp placed, mlir::ModuleOp replacement,
                       const std::vector<std::string> &names) {
   if (placed.getContext() != replacement.getContext())
     return {};
-  bool blocks = false;
-  placed.walk([&](pulse::ScheduleBlockOp) {
-    blocks = true;
-    return mlir::WalkResult::interrupt();
-  });
-  if (blocks)
-    return {};
   // The callee of `name` a module holds: one function named
   // <name>.<8 hex digits>, and no copy of it.
   auto calleeIn = [](mlir::ModuleOp module, llvm::StringRef name,
@@ -1400,6 +1413,13 @@ swapPlacedCallCallees(mlir::ModuleOp placed, mlir::ModuleOp replacement,
     if (was.getSymName() != now.getSymName())
       swaps.push_back({was.getSymName().str(), now});
   }
+  bool blocks = false;
+  placed.walk([&](pulse::ScheduleBlockOp) {
+    blocks = true;
+    return mlir::WalkResult::interrupt();
+  });
+  if (blocks)
+    return {};
   mlir::OwningOpRef<mlir::ModuleOp> module(placed.clone());
   mlir::SymbolTable symbols(*module);
   for (auto &swap : swaps) {

@@ -157,7 +157,11 @@ fn load_program(
         Some("alap_rcp") => Schedule::AlapRcp,
         Some(_) => return Err(Error::InvalidLoadInput("unknown schedule policy")),
     };
-    let lines = target.line_availability(carriers);
+    let mut lines = target.line_availability(carriers);
+    if lines.iter().all(|&(drive, readout)| drive && readout) {
+        // The native resolver already defaults to both lines for every qudit.
+        lines.clear();
+    }
     let read = ReadOptions {
         entry: Some(options.entry),
         definitions: Some(target.calibration_definitions()),
