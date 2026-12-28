@@ -163,6 +163,14 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::ErrorKind::NotFound;
     let _ = cudaq_pulse::ErrorKind::Timing;
     let _ = cudaq_pulse::ErrorKind::Unsupported;
+    let _ = cudaq_pulse::Event::duration_cycles;
+    let _ = cudaq_pulse::Event::end;
+    let _ = cudaq_pulse::Event::line;
+    let _ = cudaq_pulse::Event::link;
+    let _ = cudaq_pulse::Event::operation;
+    let _ = cudaq_pulse::Event::qudit;
+    let _ = cudaq_pulse::Event::start;
+    let _ = cudaq_pulse::Pulse::waveform;
     let _ = cudaq_pulse::Scheduled::carriers;
     let _ = cudaq_pulse::Scheduled::classical_report;
     let _ = cudaq_pulse::Scheduled::export_emulator;
@@ -567,6 +575,9 @@ fn parity_public_fields() {
     let _ = |record: &cudaq_pulse::DetailWait| {
         let _ = &record.start_cycles;
     };
+    let _ = |record: &cudaq_pulse::Event| {
+        let _ = &record.start_cycles;
+    };
     let _ = |record: &cudaq_pulse::LoopTiming| {
         let _ = &record.held_cycles;
     };
@@ -589,13 +600,25 @@ fn parity_public_fields() {
         let _ = &record.duration_cycles;
     };
     let _ = |record: &cudaq_pulse::Pulse| {
+        let _ = &record.frequency_hz;
+    };
+    let _ = |record: &cudaq_pulse::Pulse| {
         let _ = &record.index;
+    };
+    let _ = |record: &cudaq_pulse::Pulse| {
+        let _ = &record.iteration;
     };
     let _ = |record: &cudaq_pulse::Pulse| {
         let _ = &record.kind;
     };
     let _ = |record: &cudaq_pulse::Pulse| {
         let _ = &record.line;
+    };
+    let _ = |record: &cudaq_pulse::Pulse| {
+        let _ = &record.phase_rad;
+    };
+    let _ = |record: &cudaq_pulse::Pulse| {
+        let _ = &record.qudit;
     };
     let _ = |record: &cudaq_pulse::Pulse| {
         let _ = &record.start_cycles;
