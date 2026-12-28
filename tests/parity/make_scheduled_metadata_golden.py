@@ -46,7 +46,7 @@ def retained_call():
     after = schedule_of(module.event_tree(10_000), ScheduledEvent)
     assert isinstance(before, CallSchedule)
     assert isinstance(after, CallSchedule)
-    return {"before": before.latest_end(), "after": after.latest_end()}
+    return {"before": before.latest_end(), "after": after.latest_end(), "mlir": module.print()}
 
 
 def fixture():

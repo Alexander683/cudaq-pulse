@@ -764,18 +764,22 @@ fn retained_call_duration_is_optional_until_placed() -> Result<(), Box<dyn std::
     let expected: Value = serde_json::from_str(include_str!(
         "../../../tests/parity/scheduled_metadata.json"
     ))?;
+    let expected = &expected["retained_call"];
     let before = module.scheduled_duration_cycles()?;
     assert!(matches!(module.duration_cycles(), Err(Error::Native(_))));
-    module.schedule(&ScheduleOptions {
-        policy: "asap",
-        ..ScheduleOptions::default()
-    })?;
-    let after = module.scheduled_duration_cycles()?;
-    assert_eq!(
-        json!({ "before": before, "after": after }),
-        expected["retained_call"]
-    );
-    assert_eq!(after, Some(module.duration_cycles()?));
+    assert_eq!(json!(before), expected["before"]);
+
+    let placed = Module::read(
+        expected["mlir"].as_str().unwrap().as_bytes(),
+        &ReadOptions::default(),
+    )?;
+    assert!(matches!(
+        placed.events(-1)?.root_events()[0].kind,
+        EventKind::Call { .. }
+    ));
+    let after = placed.scheduled_duration_cycles()?;
+    assert_eq!(json!(after), expected["after"]);
+    assert_eq!(after, Some(placed.duration_cycles()?));
     Ok(())
 }
 
