@@ -99,13 +99,29 @@ impl NativeError {
         Self::declared_duration_details(self.single_diagnostic("pulse scheduling failed")?)
     }
 
-    fn outcome_forwarding_refusal(&self) -> bool {
-        self.status == sys::CQP_ERR_CONTROLLER_LIMIT
-            && self.code == sys::CQP_CODE_LIMIT_EXCEEDED
-            && self
-                .message
-                .as_deref()
-                .is_some_and(|message| message.ends_with("or write it without 'forward_outcome'"))
+    fn program_limit_error(self) -> Error {
+        const ALIGNMENT_ADVICE: &str =
+            "; share a reference_clock_ghz between them, or raise its alignment_tolerance_cycles to ";
+        if self.status != sys::CQP_ERR_CONTROLLER_LIMIT || self.code != sys::CQP_CODE_LIMIT_EXCEEDED {
+            return Error::Native(self);
+        }
+        let Some(message) = self.message.as_deref() else {
+            return Error::Native(self);
+        };
+        if message.ends_with("or write it without 'forward_outcome'") {
+            return Error::Compilation {
+                error: self,
+                code: crate::ErrorCode::ControllerLimit,
+            };
+        }
+        if message.contains(ALIGNMENT_ADVICE) {
+            let violations = message.lines().map(str::to_owned).collect();
+            return Error::UnclockedAlignment {
+                error: self,
+                violations,
+            };
+        }
+        Error::Native(self)
     }
 
     fn declared_duration_details(diagnostic: &str) -> Option<(&str, TimingProblem<'_>)> {
@@ -992,12 +1008,7 @@ impl Module {
             sys::cqp_module_check_program_limits(self.raw.as_ptr(), readout_latency_cycles)
         });
         match result {
-            Err(Error::Native(error)) if error.outcome_forwarding_refusal() => {
-                Err(Error::Compilation {
-                    error,
-                    code: crate::ErrorCode::ControllerLimit,
-                })
-            }
+            Err(Error::Native(error)) => Err(error.program_limit_error()),
             result => result,
         }
     }

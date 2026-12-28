@@ -372,7 +372,7 @@ fn verify_bound(
     if as_written_links.is_some() {
         // The limits check accounts for line delays on a timed entry. Apply
         // them to the bound copy before verifying the played schedule.
-        module.check_program_limits(schedule.readout_latency)?;
+        module.check_target_program_limits(schedule.readout_latency, target)?;
         if target.native_control().has_line_delays() {
             module
                 .apply_loaded_line_delays(schedule.readout_latency)
@@ -386,7 +386,7 @@ fn verify_bound(
         Some(links) if !links.is_empty() => module
             .run_passes(&["pulse-classical-check"])
             .map_err(|error| load_compilation_error(error, ErrorCode::Timing))?,
-        None => module.check_program_limits(schedule.readout_latency)?,
+        None => module.check_target_program_limits(schedule.readout_latency, target)?,
         _ => {}
     }
     if let Some(limits) = controller_limits {

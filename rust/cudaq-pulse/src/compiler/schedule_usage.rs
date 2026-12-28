@@ -49,7 +49,8 @@ impl ConfiguredControllerLimitReport {
         let (violations, count) = match result {
             Ok(()) => return Ok(()),
             Err(Error::ControllerLimit { violations })
-            | Err(Error::ControlSystemLimit { violations }) => {
+            | Err(Error::ControlSystemLimit { violations })
+            | Err(Error::UnclockedAlignment { violations, .. }) => {
                 let count = violations.len() as u64;
                 (violations, count)
             }
@@ -177,7 +178,7 @@ impl Scheduled {
             report.record(
                 program
                     .module
-                    .check_program_limits(program.schedule.readout_latency),
+                    .check_target_program_limits(program.schedule.readout_latency, target),
                 part,
             )?;
             if let Some(limits) = &configured {
@@ -271,7 +272,12 @@ impl Scheduled {
         let limits = TargetControllerLimits::for_target(target);
         let mut report = ConfiguredControllerLimitReport::default();
         report.record(
-            check_schedule(&self.module, self.schedule.readout_latency, limits.as_ref()),
+            check_schedule(
+                &self.module,
+                self.schedule.readout_latency,
+                target,
+                limits.as_ref(),
+            ),
             None,
         )?;
         Ok(FlatScheduleUsage {

@@ -97,6 +97,24 @@ def compile_cross_controller_outcome(_system):
     )
 
 
+def compile_unclocked_alignment(_system):
+    @pulse.kernel
+    def joint(a, b):
+        first = get_drive_line(a)
+        second = get_drive_line(b)
+        drive(first, gaussian(40, 0.25, 10))
+        sync(first, second)
+        flat = square(40, 0.1)
+        drive(first, flat)
+        drive(second, flat)
+
+    qpu = toy_qpu()
+    control = ControlSystem(controllers=toy_control_system().controllers)
+    pulse.compile(joint, quantum_system=qpu, control_system=control).lower(
+        qpu.qudits[0], qpu.qudits[2]
+    )
+
+
 def compile_minimum_pulse(system):
     qudit = system.qudits[0]
 
@@ -407,6 +425,7 @@ def test_dressed_layout_warning_matches_python():
         compile_missing_value,
         compile_duplicate_qudit,
         compile_cross_controller_outcome,
+        compile_unclocked_alignment,
         compile_minimum_pulse,
         lower_minimum_pulse_rolled,
         compile_duration_budget,

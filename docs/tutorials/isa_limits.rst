@@ -314,15 +314,6 @@ to within one of its cycles. The sync is refused, with both ways out:
    reference_clock_ghz between them, or raise its
    alignment_tolerance_cycles to 1
 
-.. rust-output::
-
-   controllers[0]: the sync at 40 lines up the drive on line 0 with
-   the pulses of controllers[1], but they land within 1 of its
-   cycles of where they are meant to (1 without a shared
-   reference_clock_ghz), more than its alignment_tolerance_cycles
-   of 0; share a reference_clock_ghz between them, or raise its
-   alignment_tolerance_cycles to 1
-
 With the QPU's clock
 ~~~~~~~~~~~~~~~~~~~~
 

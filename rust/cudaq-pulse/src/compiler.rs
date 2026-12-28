@@ -1272,9 +1272,10 @@ struct CompiledState {
 fn check_schedule(
     module: &Module,
     readout_latency: i64,
+    target: &Target,
     limits: Option<&TargetControllerLimits>,
 ) -> Result<(), Error> {
-    module.check_program_limits(readout_latency)?;
+    module.check_target_program_limits(readout_latency, target)?;
     if let Some(limits) = limits {
         limits.check(module)?;
     }
@@ -1286,11 +1287,12 @@ fn optimize_and_schedule(
     passes: &[&CStr],
     schedule: &ScheduleOptions<'_>,
     checks: bool,
+    target: &Target,
     controller_limits: Option<&TargetControllerLimits>,
     retain_callback_source: bool,
 ) -> Result<Option<Arc<Module>>, Error> {
     let callback_source = prepare_for_schedule(module, passes, retain_callback_source)?;
-    place_and_check(module, schedule, checks, controller_limits)?;
+    place_and_check(module, schedule, checks, target, controller_limits)?;
     Ok(callback_source)
 }
 
@@ -1313,11 +1315,12 @@ fn place_and_check(
     module: &Module,
     schedule: &ScheduleOptions<'_>,
     checks: bool,
+    target: &Target,
     controller_limits: Option<&TargetControllerLimits>,
 ) -> Result<(), Error> {
     module.schedule(schedule)?;
     if checks {
-        check_schedule(module, schedule.readout_latency, controller_limits)?;
+        check_schedule(module, schedule.readout_latency, target, controller_limits)?;
     }
     Ok(())
 }
@@ -1592,6 +1595,7 @@ fn compile_recorded(
             &module,
             &schedule,
             options.check_program_limits,
+            kernel.target,
             controller_limits.as_ref(),
         )?;
         passes_finished.elapsed()
@@ -1761,6 +1765,7 @@ impl CompiledKernel {
             &[Pass::FoldConstants.as_c_str(), Pass::Verify.as_c_str()],
             &self.state.schedule,
             self.state.check_program_limits,
+            &self.call_target.target,
             self.state.controller_limits.as_ref(),
             self.state.has_rolled_classical_calls,
         )?;
@@ -1801,6 +1806,7 @@ impl CompiledKernel {
             check_schedule(
                 &module,
                 self.state.schedule.readout_latency,
+                &self.call_target.target,
                 self.state.controller_limits.as_ref(),
             )
             .ok()?;
@@ -1851,6 +1857,7 @@ impl CompiledKernel {
                 check_schedule(
                     &scheduled.module,
                     self.state.schedule.readout_latency,
+                    scheduled.target(),
                     self.state.controller_limits.as_ref(),
                 )?;
             }
@@ -2109,6 +2116,7 @@ impl CompiledKernel {
                 &self.state.passes,
                 &self.state.schedule,
                 self.state.check_program_limits && !keep_refused,
+                &self.call_target.target,
                 self.state.controller_limits.as_ref(),
                 self.state.has_rolled_classical_calls,
             )?;

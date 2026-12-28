@@ -509,6 +509,13 @@ pub enum Error {
         /// Ordered diagnostics for the limits that were exceeded.
         violations: Vec<String>,
     },
+    /// Synchronized pulses can land outside their controllers' alignment tolerances.
+    UnclockedAlignment {
+        /// Raw diagnostic reported by the native program limit check.
+        error: NativeError,
+        /// Alignment violations in schedule order.
+        violations: Vec<String>,
+    },
     /// Other controller violations and a bounded report for a large minimum-pulse failure.
     SummarizedControllerLimit {
         /// Controller violations other than the summarized minimum-pulse failures.
@@ -703,7 +710,8 @@ impl fmt::Display for Error {
             Self::ControllerLimit { violations } => {
                 controller::write_limit_error(f, false, violations, violations.len() as u64)
             }
-            Self::ControlSystemLimit { violations } => {
+            Self::ControlSystemLimit { violations }
+            | Self::UnclockedAlignment { violations, .. } => {
                 controller::write_limit_error(f, true, violations, violations.len() as u64)
             }
             Self::SummarizedControllerLimit {
@@ -832,6 +840,7 @@ impl std::error::Error for Error {
             Self::Native(error)
             | Self::Compilation { error, .. }
             | Self::SimulationDiverged { error, .. }
+            | Self::UnclockedAlignment { error, .. }
             | Self::GpuRuntimeOverrideNotFile { error, .. } => Some(error),
             _ => None,
         }
@@ -894,6 +903,7 @@ impl Error {
             Self::Compilation { .. } | Self::BackendResultTiming { .. } => ErrorKind::Compilation,
             Self::ControllerLimit { .. }
             | Self::ControlSystemLimit { .. }
+            | Self::UnclockedAlignment { .. }
             | Self::SummarizedControllerLimit { .. }
             | Self::SummarizedPulseLengthLimits { .. } => ErrorKind::ControllerLimit,
             Self::ClassicalExecution(_)
@@ -936,6 +946,7 @@ impl Error {
             Self::Compilation { code, .. } | Self::BackendResultTiming { code, .. } => Some(*code),
             Self::ControllerLimit { .. }
             | Self::ControlSystemLimit { .. }
+            | Self::UnclockedAlignment { .. }
             | Self::SummarizedControllerLimit { .. }
             | Self::SummarizedPulseLengthLimits { .. } => Some(ErrorCode::ControllerLimit),
             _ => None,

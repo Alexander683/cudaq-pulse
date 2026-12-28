@@ -550,7 +550,10 @@ static void check_unclocked_alignment(void) {
   assert(cqp_module_check_program_limits(module, 0) ==
          CQP_ERR_CONTROLLER_LIMIT);
   assert(cqp_last_error()->code == CQP_CODE_LIMIT_EXCEEDED);
-  assert(strstr(cqp_last_error()->message, "the sync at 0") != NULL);
+  assert(strstr(cqp_last_error()->message, "controllers[0]: the sync at 0") !=
+         NULL);
+  assert(strstr(cqp_last_error()->message, "\ncontrollers[1]: the sync at 0") !=
+         NULL);
   assert(strstr(cqp_last_error()->message, "reference_clock_ghz") != NULL);
   assert(strstr(cqp_last_error()->message, "alignment_tolerance_cycles to 1") !=
          NULL);

@@ -135,6 +135,13 @@
     "location": null,
     "problems": []
   },
+  "compile_unclocked_alignment": {
+    "kind": "ControllerLimitError",
+    "code": "controller_limit",
+    "exact_message": "the program does not fit the control system:\n  controllers[0] (toy.sequencer): the sync at 40 lines up the drive on line 0 with the pulses of controllers[1] (toy.sequencer), but they land within 1 of its cycles of where they are meant to (1 without a shared reference_clock_ghz), more than its alignment_tolerance_cycles of 0; share a reference_clock_ghz between them, or raise its alignment_tolerance_cycles to 1\n  controllers[1] (toy.sequencer): the sync at 40 lines up the drive on line 1 with the pulses of controllers[0] (toy.sequencer), but they land within 1 of its cycles of where they are meant to (1 without a shared reference_clock_ghz), more than its alignment_tolerance_cycles of 0; share a reference_clock_ghz between them, or raise its alignment_tolerance_cycles to 1",
+    "location": null,
+    "problems": []
+  },
   "compile_minimum_pulse": {
     "kind": "ControllerLimitError",
     "code": "controller_limit",

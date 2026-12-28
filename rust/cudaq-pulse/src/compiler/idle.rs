@@ -1265,6 +1265,7 @@ impl Scheduled {
         check_schedule(
             &schedule.module,
             schedule.schedule.readout_latency,
+            target,
             TargetControllerLimits::for_target(target).as_ref(),
         )?;
         let replaced = schedule.module.site_tree()?;
