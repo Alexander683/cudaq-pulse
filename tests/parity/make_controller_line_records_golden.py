@@ -18,7 +18,9 @@ from cudaq_pulse import (
     kernel,
     ns,
 )
+from cudaq_pulse._named_lines import LineKeywordError
 from cudaq_pulse.controller import DriveLine, ReadoutLine
+from cudaq_pulse.kernel._emitter import _bind_positional
 from cudaq_pulse.ops import drive, get_drive_line, get_readout_line, readout, square
 from cudaq_pulse.quantum_systems.base import DragPulse, VirtualZ
 
@@ -69,7 +71,20 @@ def configuration_fixture():
     }
     records["readout_role"] = readout_role_cases()
     records["missing_names"] = missing_name_cases()
+    records["unnamed_binding"] = unnamed_binding_cases()
     return records
+
+
+def unnamed_binding_cases():
+    cases = {}
+    for role, operation in (("drive", get_drive_line), ("readout", get_readout_line)):
+        try:
+            _bind_positional(operation, [None], {"line": "absent"})
+        except LineKeywordError as error:
+            cases[role] = {"kind": type(error).__name__, "code": error.code}
+        else:
+            raise AssertionError("the unnamed line binder accepted line=")
+    return cases
 
 
 def readout_role_cases():

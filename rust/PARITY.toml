@@ -638,7 +638,7 @@ tracking_issue = "https://github.com/NVIDIA/cudaq-pulse/issues/1367"
 "cudaq_pulse._idle_reads._ProbedError" = { status = "pending" }
 "cudaq_pulse._idle_windows._UncomparedError" = { status = "pending" }
 "cudaq_pulse._loops.UnsyncedError" = { status = "pending" }
-"cudaq_pulse._named_lines.LineKeywordError" = { status = "pending" }
+"cudaq_pulse._named_lines.LineKeywordError" = { status = "done", rust = "cudaq_pulse::BuildError::UnknownNamedLine", rust_kind = "value", test = "rust/cudaq-pulse/tests/controller_line_records.rs::missing_named_line_diagnostics_match_python" }
 "cudaq_pulse._shared_lines._TangledError" = { status = "pending" }
 "cudaq_pulse._shared_lines._WalkedError" = { status = "pending" }
 "cudaq_pulse._slides.OrderError" = { status = "pending" }

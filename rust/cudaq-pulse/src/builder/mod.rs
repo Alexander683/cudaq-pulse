@@ -98,6 +98,7 @@ pub enum BuildError {
     /// An operation received an invalid argument.
     InvalidInput(&'static str),
     /// The requested named line does not reach the carrier.
+    #[doc = include_str!("../python_links/BuildError/UnknownNamedLine.md")]
     UnknownNamedLine(String),
     /// A classical argument has a different element count than its declaration.
     ClassicalArgumentLength {

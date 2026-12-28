@@ -192,7 +192,13 @@
     "status": "pending"
   },
   "cudaq_pulse._named_lines.LineKeywordError": {
-    "status": "pending"
+    "status": "done",
+    "rust": [
+      {
+        "path": "cudaq_pulse::BuildError::UnknownNamedLine",
+        "test": "rust/cudaq-pulse/tests/controller_line_records.rs::missing_named_line_diagnostics_match_python"
+      }
+    ]
   },
   "cudaq_pulse._shared_lines._TangledError": {
     "status": "pending"

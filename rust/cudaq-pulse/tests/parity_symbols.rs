@@ -172,6 +172,7 @@ pub use cudaq_pulse::wire::dispatch_key as Symbol165;
 
 #[test]
 fn parity_value_symbols() {
+    let _ = cudaq_pulse::BuildError::UnknownNamedLine;
     let _: fn(String, f64) -> _ = cudaq_pulse::ClassicalFunction::new;
     let _ = cudaq_pulse::ClassicalType::Bits;
     let _ = cudaq_pulse::CompileError::error_code;

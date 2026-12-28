@@ -46,7 +46,8 @@ fn missing_named_line_diagnostics_match_python() {
         let target = system.target().unwrap();
         let carrier = case["carrier"].as_i64().unwrap();
         let name = case["name"].as_str().unwrap();
-        let error = match case["role"].as_str().unwrap() {
+        let role = case["role"].as_str().unwrap();
+        let error = match role {
             "drive" => missing_drive(&target, carrier, name),
             "readout" => missing_readout(&target, carrier, name),
             role => panic!("unknown line role {role}"),
@@ -61,6 +62,14 @@ fn missing_named_line_diagnostics_match_python() {
             case["code"].as_str()
         );
         assert_eq!(error.to_string(), case["message"]);
+        if name == "absent" {
+            let binding = &fixture["unnamed_binding"][role];
+            assert_eq!(binding["kind"], "LineKeywordError");
+            assert_eq!(
+                error.error_code().map(ErrorCode::as_str),
+                binding["code"].as_str()
+            );
+        }
     }
 }
 
