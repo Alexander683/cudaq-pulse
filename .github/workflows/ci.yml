@@ -43,7 +43,10 @@ jobs:
       - name: Verify the Python program splitting references
         env:
           PYTHONPATH: build/dev/python
-        run: uv run --no-sync python -m pytest tests/test_program_split.py -k "too_long_for_a_line or fits_is_one_program or timestep_splits"
+        run: |
+          uv run --no-sync python -m pytest tests/test_program_split.py -k "too_long_for_a_line or fits_is_one_program or timestep_splits"
+          uv run --no-sync python tests/parity/make_program_split_golden.py > "$RUNNER_TEMP/program_split.json"
+          diff -u tests/parity/program_split.json "$RUNNER_TEMP/program_split.json"
       - uses: ./.github/actions/ccache
         with:
           step: save
