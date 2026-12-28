@@ -527,6 +527,8 @@ pub enum Error {
     InvalidWireInput(&'static str),
     /// Invalid options for loading an MLIR entry.
     InvalidLoadInput(&'static str),
+    /// A physical carrier was supplied more than once for an MLIR entry.
+    DuplicateLoadCarrier,
     /// A named replacement is ambiguous, missing, or outside its valid range.
     InvalidRebindInput(String),
     /// A named replacement has the wrong type for the parameter.
@@ -646,6 +648,7 @@ impl fmt::Display for Error {
             Self::InvalidNativeOutput { operation, reason } => write!(f, "{operation}: {reason}"),
             Self::InvalidWireInput(reason) => write!(f, "classical wire input: {reason}"),
             Self::InvalidLoadInput(reason) => write!(f, "load: {reason}"),
+            Self::DuplicateLoadCarrier => f.write_str("load(qudits=) names a qudit twice"),
             Self::InvalidRebindInput(reason) | Self::InvalidRebindType(reason) => {
                 write!(f, "rebind: {reason}")
             }
@@ -756,6 +759,7 @@ impl Error {
             | Self::InvalidBackendResultTiming(_)
             | Self::InvalidWireInput(_)
             | Self::InvalidLoadInput(_)
+            | Self::DuplicateLoadCarrier
             | Self::InvalidRebindInput(_)
             | Self::InvalidSimulationInput(_)
             | Self::EmptyPostselection(_)

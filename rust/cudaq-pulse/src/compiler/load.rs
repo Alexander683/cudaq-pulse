@@ -143,7 +143,7 @@ fn load_program(
         ));
     }
     if carriers.iter().collect::<BTreeSet<_>>().len() != carriers.len() {
-        return Err(Error::InvalidLoadInput("each carrier must be distinct"));
+        return Err(Error::DuplicateLoadCarrier);
     }
     if carriers
         .iter()

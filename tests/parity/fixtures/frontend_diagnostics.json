@@ -105,7 +105,11 @@
       "source": "drive(line, gaussian(40, 0.1, sigma))"
     }
   },
-  "load_duplicate_carrier": {"kind": "InvalidValueError", "code": null},
+  "load_duplicate_carrier": {
+    "kind": "InvalidValueError",
+    "code": null,
+    "exact_message": "load(qudits=) names a qudit twice"
+  },
   "load_missing_entry": {
     "kind": "CompilationError",
     "code": "wrong_argument",
