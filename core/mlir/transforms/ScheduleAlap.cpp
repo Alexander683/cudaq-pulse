@@ -1800,8 +1800,10 @@ loopGroups(mlir::scf::ForOp loop, const llvm::SmallBitVector &carriesOutcome,
         bits |= callOf.lookup(wait);
     return bits;
   };
-  // The waits each branch condition is computed from (conditionWaits),
-  // once a condition is computed from more than kWalkedAlone values.
+  // The waits each branch condition is computed from (conditionWaits).
+  // A nested loop's fixed-point walk can revisit a condition. Its waits
+  // depend on the SSA operands alone, even when the groups of those
+  // operands grow, so keep short searches for these loops too.
   WaitsOf waitsOf;
   constexpr size_t kWalkedAlone = 64;
   bool ok = true;
@@ -1850,10 +1852,10 @@ loopGroups(mlir::scf::ForOp loop, const llvm::SmallBitVector &carriesOutcome,
             continue;
           }
           if (auto branch = mlir::dyn_cast<mlir::scf::IfOp>(op)) {
-            if (!outside && readsFromBefore(branch.getCondition()))
+            mlir::Value test = branch.getCondition();
+            if (!outside && readsFromBefore(test))
               outside = true;
-            llvm::SmallBitVector condition =
-                readsOf(branch.getCondition()) | ambient;
+            llvm::SmallBitVector condition = readsOf(test) | ambient;
             size_t mark = related.size();
             visit(*branch.thenBlock(), condition);
             if (!branch.getElseRegion().empty())
@@ -1878,17 +1880,25 @@ loopGroups(mlir::scf::ForOp loop, const llvm::SmallBitVector &carriesOutcome,
             // A condition computed from many values (a readout's line,
             // the sync before it, every line it joins) is walked once
             // between the branches.
-            llvm::SmallVector<mlir::Operation *> waits;
-            if (!conditionWaitsWithin(branch.getCondition(), waits,
-                                      kWalkedAlone))
-              waits.assign(conditionWaits(branch.getCondition(), waitsOf));
+            llvm::SmallVector<mlir::Operation *> walked;
+            llvm::ArrayRef<mlir::Operation *> waits;
+            auto saved = directed ? waitsOf.end() : waitsOf.find(test);
+            if (saved != waitsOf.end())
+              waits = saved->second;
+            else if (!conditionWaitsWithin(test, walked, kWalkedAlone))
+              waits = conditionWaits(test, waitsOf);
+            else if (!directed)
+              waits = waitsOf.try_emplace(test, walked.begin(), walked.end())
+                          .first->second;
+            else
+              waits = walked;
             for (mlir::Operation *wait : waits) {
               auto [it, inserted] = waitDecides.try_emplace(wait, n);
               it->second |= decided;
             }
             llvm::DenseSet<mlir::Value> read;
             bool answers = ambient.none() && !waits.empty() &&
-                           !readsMeasurement(branch.getCondition(), read);
+                           !readsMeasurement(test, read);
             decides.push_back(
                 {condition, std::move(decided), answers, lazyOf(waits)});
             continue;
