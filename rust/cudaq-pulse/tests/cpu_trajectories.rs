@@ -144,17 +144,18 @@ fn model_selects_seeded_cpu_trajectories_and_reports_uncertainty() {
 }
 
 #[test]
-fn cpu_trajectories_apply_cat_register_factors_above_128_levels() {
+fn larger_cpu_cat_registers_choose_the_same_solver_as_python() {
     #[derive(Deserialize)]
     struct LargeFixture {
         with_density: LargeCase,
         population_only: LargeCase,
+        dense: LargeCase,
     }
 
     #[derive(Deserialize)]
     struct LargeCase {
         system: serde_json::Value,
-        shots: usize,
+        shots: Option<usize>,
         seed: u64,
         dt_ns: f64,
         times_ns: [f64; 2],
@@ -178,7 +179,7 @@ fn cpu_trajectories_apply_cat_register_factors_above_128_levels() {
         "../../../tests/parity/cpu_trajectory_large.json"
     ))
     .unwrap();
-    for fixture in [cases.with_density, cases.population_only] {
+    for fixture in [cases.with_density, cases.population_only, cases.dense] {
         let target = QuantumSystem::from_dict(&fixture.system)
             .unwrap()
             .target()
@@ -193,18 +194,19 @@ fn cpu_trajectories_apply_cat_register_factors_above_128_levels() {
             &program,
             &SimOptions {
                 program: cudaq_pulse::simulation::CpuProgramOptions {
-                    window_ns: (!fixture.has_density).then_some(fixture.times_ns),
+                    window_ns: (!fixture.has_density || fixture.shots.is_none())
+                        .then_some(fixture.times_ns),
                     ..Default::default()
                 },
                 initial_state_vector: Some(&state),
-                shots_count: Some(fixture.shots),
+                shots_count: fixture.shots,
                 dt_ns: Some(fixture.dt_ns),
                 seed: Some(fixture.seed),
                 ..SimOptions::default()
             },
         )
         .unwrap();
-        assert_eq!(result.trajectory_count(), Some(fixture.shots));
+        assert_eq!(result.trajectory_count(), fixture.shots);
         assert_eq!(result.times_ns, fixture.times_ns);
         assert_eq!(result.dims, fixture.dims);
         assert_eq!(result.density.dimension(), state.len());

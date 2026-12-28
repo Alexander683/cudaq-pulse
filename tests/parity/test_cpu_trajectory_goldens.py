@@ -104,17 +104,16 @@ def decay_pair(storage, buffer):
     wait(get_drive_line(buffer), 40 * pulse.ns)
 
 
-def large_trajectory_case(levels, *, t_end=None):
+def large_trajectory_case(levels, *, t_end=None, dense_up_to=128, shots=64):
     system = cat_chain(1).as_dict()
     system["name"] = f"large-trajectory-{levels**2}"
-    system["model"]["dense_up_to"] = 128
+    system["model"]["dense_up_to"] = dense_up_to
     system["model"]["levels"] = {"0": levels, "1": levels}
     system["qudits"][1].update(t1_us=0.001, t2_star_us=0.002)
     target = pulse.QuantumSystem.from_dict(system)
     program = decay_pair.lower(target.qudits[0], target.qudits[1])
     initial = np.zeros(levels * levels)
     initial[levels] = 1
-    shots = 64
     seed = 301
     dt_ns = 0.1
     result = pulse.simulate(
@@ -146,21 +145,23 @@ def large_trajectory_oracle():
     return {
         "with_density": large_trajectory_case(12),
         "population_only": large_trajectory_case(48, t_end=1e-6),
+        "dense": large_trajectory_case(12, t_end=1.0, dense_up_to=512, shots=None),
     }
 
 
 def test_large_cpu_trajectory_reference_is_reproducible():
     expected = json.loads(LARGE_GOLDEN.read_text(encoding="utf-8"))
     actual = large_trajectory_oracle()
-    for key in ("with_density", "population_only"):
+    for key in ("with_density", "population_only", "dense"):
         reference, observed = expected[key], actual[key]
-        assert observed["solver"] == reference["solver"] == "_TrajectoryResult"
+        solver = "SimulationResult" if key == "dense" else "_TrajectoryResult"
+        assert observed["solver"] == reference["solver"] == solver
         assert observed["dims"] == reference["dims"]
         np.testing.assert_allclose(
             observed["populations"], reference["populations"], rtol=0, atol=1e-10
         )
         assert observed["times_ns"] == reference["times_ns"]
-        assert observed["has_density"] == reference["has_density"] == (key == "with_density")
+        assert observed["has_density"] == reference["has_density"] == (key != "population_only")
 
 
 def coherence_operator(a):

@@ -11,7 +11,7 @@
 
 namespace cudaq_pulse::simulation {
 
-inline constexpr std::size_t maxScheduledCpuDimension = 81;
+inline constexpr std::size_t maxScheduledCpuDimension = 512;
 inline constexpr std::size_t maxScheduledTrajectoryDimension = 2147483647;
 
 std::size_t cpuDimension(const OperatorProgram &program);
