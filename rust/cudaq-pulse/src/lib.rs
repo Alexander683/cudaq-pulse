@@ -538,6 +538,15 @@ pub enum Error {
     InvalidRebindType(String),
     /// A classical service could not execute a request.
     ClassicalExecution(String),
+    /// A classical service returned a failure status for its request.
+    ClassicalHostFailure {
+        /// Compiled name of the classical function.
+        function: String,
+        /// Identifier of the request answered by the host.
+        request_id: u32,
+        /// Nonzero status reported by the host.
+        status: i32,
+    },
     /// The simulation window ended before a measurement the kernel returns.
     MissingReturnMeasurement(i64),
     /// The simulation window ended before an expectation the kernel returns.
@@ -656,6 +665,16 @@ impl fmt::Display for Error {
                 write!(f, "rebind: {reason}")
             }
             Self::ClassicalExecution(reason) => write!(f, "classical execution: {reason}"),
+            Self::ClassicalHostFailure {
+                function,
+                request_id,
+                status,
+            } => write!(
+                f,
+                "classical function {} failed on its host: request {request_id} was answered \
+                 with status {status} (0 means success); see the handler's log",
+                formatting::PythonString(function),
+            ),
             Self::MissingReturnMeasurement(number) => write!(
                 f,
                 "result.returned reads measurement {number} of the kernel (its readouts counted from 0 in program order), which this simulation's window ends before: no shot read it; lengthen window_ns, or leave it out to simulate to the end of the program"
@@ -748,6 +767,7 @@ impl Error {
                 ErrorKind::ControllerLimit
             }
             Self::ClassicalExecution(_)
+            | Self::ClassicalHostFailure { .. }
             | Self::MissingReturnMeasurement(_)
             | Self::MissingReturnExpectation(_)
             | Self::ClassicalCallTimeout { .. }

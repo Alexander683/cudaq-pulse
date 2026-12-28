@@ -109,7 +109,7 @@ fn captured_handles_infer_one_system_and_reject_mixed_targets()
 }
 
 #[test]
-fn missing_register_target_problem_metadata_matches_python() {
+fn register_target_problem_metadata_matches_python() {
     let oracle: Value = serde_json::from_str(include_str!(
         "../../../tests/parity/fixtures/frontend_diagnostics.json"
     ))
@@ -120,9 +120,46 @@ fn missing_register_target_problem_metadata_matches_python() {
     };
     assert!(matches!(error, RegisterCompileError::NoQudits));
     assert_eq!(expected["kind"], "NoQuantumSystemError");
+    assert_eq!(error.location().is_none(), expected["location"].is_null());
     assert_eq!(
         error.problems().len(),
         expected["problems"].as_array().unwrap().len()
+    );
+
+    let system = QuantumSystem::from_spec("transmon_surface17").unwrap();
+    let other = QuantumSystem::from_dict(&json!({
+        "name": "transmon_surface17",
+        "layout": [2, 0, 1],
+    }))
+    .unwrap();
+    let Err(error) = Register::from_qudits([
+        system.qudit_handle(0).unwrap(),
+        other.qudit_handle(0).unwrap(),
+    ]) else {
+        panic!("a register must have one quantum system");
+    };
+    let expected = &oracle["inferred_system_mismatch"];
+    assert!(matches!(error, RegisterCompileError::MixedSystems { .. }));
+    assert_eq!(expected["kind"], "QuantumSystemMismatchError");
+    assert_eq!(error.location().is_none(), expected["location"].is_null());
+    assert_eq!(
+        error.problems().len(),
+        expected["problems"].as_array().unwrap().len()
+    );
+
+    let assertion_line = line!() + 3;
+    #[kernel]
+    fn asserted(rounds: i64) {
+        assert!(rounds > 0, "need a positive round count");
+    }
+    let register = Register::from_qudits([system.qudit_handle(0).unwrap()]).unwrap();
+    let error = register
+        .compile(|target| asserted(target, 0), &CompileOptions::default())
+        .unwrap_err();
+    let location = error.location().unwrap();
+    assert_eq!(
+        (location.file(), location.line()),
+        (file!(), assertion_line)
     );
 
     let Err(error) = QuantumSystem::from_dict(&json!({

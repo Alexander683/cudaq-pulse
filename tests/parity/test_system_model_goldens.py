@@ -17,6 +17,8 @@ from tests.parity.make_system_component_replacements_golden import replacement_f
 from tests.parity.make_system_constructor_golden import constructor_fixture
 from tests.parity.make_system_description_metadata_golden import metadata_fixture
 from tests.parity.make_system_model_spectra_golden import spectra_fixture
+from tests.parity.make_transmon_surface17_reference import REFERENCE as SURFACE17_REFERENCE
+from tests.parity.make_transmon_surface17_reference import reference_source
 from tests.parity.make_tuning_curves_golden import system_case as tuning_system_case
 
 pytestmark = pytest.mark.level0
@@ -24,6 +26,10 @@ pytestmark = pytest.mark.level0
 
 def reference(name):
     return json.loads(Path(__file__).with_name(name).read_text(encoding="utf-8"))
+
+
+def test_surface17_calibration_selectors_match_python():
+    assert SURFACE17_REFERENCE.read_text(encoding="utf-8") == reference_source()
 
 
 def test_parameterized_system_factory_fixture_matches_python():

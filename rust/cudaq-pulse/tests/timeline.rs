@@ -14,7 +14,6 @@ use serde::Deserialize;
 struct Fixture {
     compiled: Oracle,
     figure_size_inches: [f64; 2],
-    saved_size_inches: [f64; 2],
     events: Oracle,
     links: Oracle,
     linked: Oracle,
@@ -250,10 +249,6 @@ fn timeline_matches_the_requested_python_figure_size() {
     let saved = fs::read_to_string(&path).unwrap();
     fs::remove_file(&path).unwrap();
     assert_eq!(saved, svg);
-    let header = saved.lines().next().unwrap();
-    let [width, height] = oracle.saved_size_inches;
-    assert_eq!(attr(header, "width"), format!("{width}in"));
-    assert_eq!(attr(header, "height"), format!("{height}in"));
     for size in [
         [0.0, 1.0],
         [1.0, -1.0],

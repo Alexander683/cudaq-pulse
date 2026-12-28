@@ -656,10 +656,11 @@ impl Run<'_, '_> {
             && (response.status != NOT_READY
                 || !super::qec::is_decoder_dispatch_key(function.dispatch_key))
         {
-            return Err(Error::ClassicalExecution(format!(
-                "{:?} answered request {} with status {}",
-                call.function, response.request_id, response.status
-            )));
+            return Err(Error::ClassicalHostFailure {
+                function: call.function,
+                request_id: response.request_id,
+                status: response.status,
+            });
         }
         self.request_id = self
             .request_id

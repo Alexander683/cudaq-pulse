@@ -94,7 +94,8 @@ jobs:
             --test classical_callbacks --test doctor --test drift --test error_kinds \
             --test register_target_inference --test controller_memory --test controller_unroll \
             --test export --test simulation_iq --test export_emulation_display \
-            --test program_split --test system_component_replacements \
+            --test program_split --test system_component_replacements --test prelude \
+            --test transmon_calibration_selectors --test kernel_error_locations \
             2>&1 | tee "$RUNNER_TEMP/rust-parity-linked.log"
       - name: Preserve Python and linked Rust test results
         if: ${{ !cancelled() && steps.native.outcome == 'success' }}

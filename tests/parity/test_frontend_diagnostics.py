@@ -186,6 +186,16 @@ def inferred_system_missing(_system):
     with_no_handles.lower()
 
 
+def inferred_system_mismatch(system):
+    @pulse.kernel
+    def with_two_systems(first: pulse.Qudit, second: pulse.Qudit):
+        drive(get_drive_line(first), square(40, 0.2))
+        drive(get_drive_line(second), square(40, 0.2))
+
+    other = pulse.quantum_system(system.name, layout=[2, 0, 1])
+    with_two_systems.lower(system.qudits[0], other.qudits[0])
+
+
 def unknown_system_name(system):
     pulse.quantum_system("transmon_17")
 
@@ -261,6 +271,7 @@ def simulate_cpu_only_model(_system):
         lookup_omitted_qudit,
         system_data_type,
         inferred_system_missing,
+        inferred_system_mismatch,
         unknown_system_name,
         record_negative_duration,
         record_empty_envelope,
@@ -317,6 +328,28 @@ def test_unconfigured_process_system_diagnostic(monkeypatch):
     assert str(error) == expected["message"]
     assert error.location is expected["location"]
     assert list(error.problems) == expected["problems"]
+
+
+@pytest.mark.parametrize(
+    "expected", EXPECTED["emulation_host_failures"], ids=lambda case: str(case["status"])
+)
+def test_emulation_host_failure_diagnostic(expected):
+    from cudaq_pulse.classical import emulation
+
+    from tests.classical.test_emulation import _Status, decode, feedback
+
+    system = pulse.quantum_system("transmon_surface17")
+    lowered = pulse.compile(feedback).lower(system.qudits[0])
+    inner = emulation.InProcess(lowered.classical, {"decode": decode.implementation})
+    channel = _Status(inner, {"decode__1"}, expected["status"])
+
+    with pytest.raises(pulse.ExecutionError) as raised:
+        emulation.emulate(lowered, channel=channel, service_time="none", seed=1)
+
+    error = raised.value
+    assert type(error).__name__ == expected["kind"]
+    assert getattr(error, "code", None) is None
+    assert str(error) == expected["exact_message"]
 
 
 @pytest.mark.level0
