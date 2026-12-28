@@ -389,6 +389,11 @@ counted_functions! {
         flags: u32,
         out: *mut cqp_detail_table,
     ) -> cqp_status;
+    pub fn cqp_module_controller_detail(
+        module: cqp_module,
+        controller_index: i64,
+        out: *mut cqp_buffer,
+    ) -> cqp_status;
     pub fn cqp_module_timing(module: cqp_module, out: *mut cqp_timing_table) -> cqp_status;
     pub fn cqp_module_classical_report(
         module: cqp_module,

@@ -2,11 +2,20 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use cudaq_pulse::{
-    CompileOptions, DetailEvent, Target, compile,
+    CompileOptions, DetailEvent, PulseKind, Target, compile,
     export::{ExportOptions, Waveform},
     kernel,
 };
 use serde_json::Value;
+
+fn mixed_clock_target() -> Target {
+    let corpus: Value =
+        serde_json::from_str(include_str!("../../../tests/parity/controller_v1_abi.json")).unwrap();
+    Target::from_json(
+        corpus["validation_programs"]["validation--mixed-clocks"]["target"].to_string(),
+    )
+    .unwrap()
+}
 
 #[test]
 fn selected_detail_uses_exported_controller_cycles_and_global_line_indices() {
@@ -21,12 +30,7 @@ fn selected_detail_uses_exported_controller_cycles_and_global_line_indices() {
         wait(&mut second, 16)?;
     }
 
-    let corpus: Value =
-        serde_json::from_str(include_str!("../../../tests/parity/controller_v1_abi.json")).unwrap();
-    let target = Target::from_json(
-        corpus["validation_programs"]["validation--mixed-clocks"]["target"].to_string(),
-    )
-    .unwrap();
+    let target = mixed_clock_target();
     let program = compile(
         &two_controllers(&target).unwrap(),
         &CompileOptions::default(),
@@ -87,4 +91,63 @@ fn selected_detail_uses_exported_controller_cycles_and_global_line_indices() {
         }
     }
     assert!(program.detail_for_controller(2).is_err());
+}
+
+#[test]
+fn selected_detail_keeps_probe_windows_and_scales_their_weights() {
+    #[kernel]
+    fn probed_part() {
+        let a = qudit(0)?;
+        let b = qudit(1)?;
+        let mut d = drive_line(&a)?;
+        let mut r = readout_line(&b)?;
+        drive(&mut d, square(16, 0.1)?)?;
+        sync(&mut d, &mut r)?;
+        let signal = probe(&mut r, square(32, 0.05)?)?;
+        let weights = square_complex(8, 1.0, 0.0)?;
+        acquire(signal, weights, 4, &[[0.0, 0.0, 0.002], [1.0, 0.0, 0.0]])?;
+    }
+
+    let target = mixed_clock_target();
+    let program = compile(&probed_part(&target).unwrap(), &CompileOptions::default())
+        .unwrap()
+        .lower(&[])
+        .unwrap();
+    let whole = program.detail().unwrap();
+    let fast = program.detail_for_controller(0).unwrap();
+    let slow = program.detail_for_controller(1).unwrap();
+    assert_eq!(fast.clock_ghz, 1.0);
+    assert_eq!(slow.clock_ghz, 0.5);
+    assert!(fast.acquisitions.is_empty());
+    let [probe] = slow.pulses.as_slice() else {
+        panic!("unexpected pulses: {:?}", slow.pulses);
+    };
+    assert_eq!(probe.kind, PulseKind::Probe);
+    assert_eq!(probe.index, whole.pulses[1].index);
+    assert_eq!(probe.line, Some(1));
+    assert_eq!(probe.start_cycles, Some(8));
+    assert_eq!(probe.duration_cycles, Some(16));
+    assert_eq!(
+        slow.controller_lines()
+            .map(|(index, line, frequency)| (index, line.role.as_str(), frequency))
+            .collect::<Vec<_>>(),
+        [(1, "readout", Some(target.readout_frequencies_hz()[1]))]
+    );
+
+    let [window] = slow.acquisitions.as_slice() else {
+        panic!("unexpected acquisitions: {:?}", slow.acquisitions);
+    };
+    assert_eq!(window.probe, 0);
+    assert_eq!(window.index, 0);
+    assert_eq!(window.offset_cycles, Some(2));
+    assert_eq!(window.window_start_cycles, Some(10));
+    assert_eq!(window.window_cycles, Some(4));
+    assert_eq!(window.levels, [[0.0, 0.0, 0.002], [1.0, 0.0, 0.0]]);
+    let weights = slow.waveform(window.weights).unwrap();
+    let wire = serde_json::from_value::<Waveform>(serde_json::json!({
+        "shape": "square",
+        "params": {"duration": 4.0, "amplitude": 1.0, "amplitude_imag": 0.0}
+    }))
+    .unwrap();
+    assert_eq!(weights, &wire);
 }

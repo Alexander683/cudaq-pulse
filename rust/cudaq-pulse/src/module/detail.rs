@@ -6,7 +6,7 @@ use std::{collections::BTreeMap, mem, sync::Arc};
 use cudaq_pulse_sys as sys;
 use serde::Deserialize;
 
-use super::{Buffer, Module, TableStrings, check_status};
+use super::{Buffer, Module, TableStrings, check_status, controller_selector};
 use crate::{
     Error,
     export::{ExportOptions, Expression, Scalar, Waveform},
@@ -72,10 +72,10 @@ impl Detail {
                 .iter()
                 .enumerate()
                 .map(|(index, line)| {
-                    let frequencies = if line.role == "drive" {
-                        options.drive_frequencies_hz
-                    } else {
-                        options.readout_frequencies_hz
+                    let frequencies = match line.role.as_str() {
+                        "drive" => options.drive_frequencies_hz,
+                        "readout" => options.readout_frequencies_hz,
+                        _ => &[],
                     };
                     let frequency = line
                         .qudit
@@ -94,10 +94,18 @@ impl Detail {
         let part: DetailPart = serde_json::from_slice(bytes)
             .map_err(|_| Error::InvalidExport("invalid controller detail export"))?;
         self.clock_ghz = part.clock_ghz;
+        let all_lines = self.selected_lines.take();
         self.selected_lines = Some(Arc::new(
             part.lines
                 .into_iter()
-                .map(|line| (line.line, line.native_frequency_hz))
+                .map(|line| {
+                    let frequency = all_lines
+                        .as_ref()
+                        .and_then(|frequencies| frequencies.get(&line.line))
+                        .copied()
+                        .flatten();
+                    (line.line, frequency)
+                })
                 .collect(),
         ));
         let events: BTreeMap<_, _> = part
@@ -122,8 +130,6 @@ impl Detail {
                     let mut pulse = original_pulses[old_index].clone();
                     pulse.start_cycles = event.start_cycles;
                     pulse.duration_cycles = event.duration_cycles;
-                    pulse.frequency_hz = event.frequency_hz;
-                    pulse.phase_rad = event.phase_rad;
                     pulse.waveform = event.waveform.clone().map(|waveform| {
                         let index = self.waveforms.len();
                         self.waveforms.push(Some(waveform));
@@ -141,8 +147,6 @@ impl Detail {
                 }
                 DetailRecord::ToneChange(mut change) => {
                     change.start_cycles = event.start_cycles;
-                    change.frequency_hz = event.frequency_hz;
-                    change.phase_rad = event.phase_rad;
                     DetailRecord::ToneChange(change)
                 }
             });
@@ -163,6 +167,8 @@ impl Detail {
             acquisition.probe = probe;
             acquisition.offset_cycles = window.offset_cycles;
             acquisition.window_cycles = window.window_cycles;
+            acquisition.weights = self.waveforms.len();
+            self.waveforms.push(Some(window.weights.clone()));
             acquisition.window_start_cycles = window
                 .offset_cycles
                 .zip(event.start_cycles)
@@ -183,7 +189,6 @@ struct DetailPart {
 #[derive(Deserialize)]
 struct DetailPartLine {
     line: usize,
-    native_frequency_hz: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -191,8 +196,6 @@ struct DetailPartEvent {
     index: usize,
     start_cycles: Option<i64>,
     duration_cycles: Option<i64>,
-    frequency_hz: Option<f64>,
-    phase_rad: Option<f64>,
     waveform: Option<Waveform>,
     #[serde(default)]
     acquisitions: Vec<DetailPartAcquisition>,
@@ -203,6 +206,7 @@ struct DetailPartAcquisition {
     index: i64,
     offset_cycles: Option<i64>,
     window_cycles: Option<i64>,
+    weights: Waveform,
 }
 
 /// A record in the program's typed controller walk.
@@ -650,6 +654,20 @@ impl Module {
         let storage = Buffer(raw.storage);
         check_status(status)?;
         copy_detail(&raw, &storage)
+    }
+
+    pub(crate) fn controller_detail_part(&self, controller: usize) -> Result<Buffer, Error> {
+        let selector = controller_selector(Some(controller))?;
+        let mut storage = Buffer(sys::cqp_buffer {
+            data: std::ptr::null_mut(),
+            size: 0,
+        });
+        // SAFETY: The module is live and storage is a writable output buffer.
+        let status = unsafe {
+            sys::cqp_module_controller_detail(self.raw.as_ptr(), selector, &mut storage.0)
+        };
+        check_status(status)?;
+        Ok(storage)
     }
 
     pub(crate) fn numbered_readouts(

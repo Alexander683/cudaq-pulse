@@ -475,6 +475,12 @@ CQP_API cqp_status cqp_module_site_tree_with_tones(cqp_module module,
                                                    cqp_site_tone_table *out);
 CQP_API cqp_status cqp_module_detail(cqp_module module, uint32_t flags,
                                      cqp_detail_table *out);
+/* Read the detail projection in a controller's cycles. The JSON includes
+ * global line and event indices, pulse waveforms, and probe windows with
+ * integration weights. Free the returned storage with cqp_buffer_free. */
+CQP_API cqp_status cqp_module_controller_detail(cqp_module module,
+                                                int64_t controller_index,
+                                                cqp_buffer *out);
 CQP_API cqp_status cqp_module_timing(cqp_module module, cqp_timing_table *out);
 /* Read each scheduled classical submit, once per enclosing loop iteration.
  * The depletion span is in ns indexed by physical qudit. A missing entry is

@@ -722,8 +722,12 @@ impl Scheduled {
     /// numbers still identify their positions in the whole program.
     pub fn detail_for_controller(&self, controller: usize) -> Result<crate::Detail, Error> {
         let options = crate::export::ExportOptions::new(self.quantum_system_name(), self.target());
-        let bytes = self.export_v1(&options, Some(controller))?;
-        let detail = self.module.detail()?.select_controller(&bytes)?;
+        let projection = self.module.controller_detail_part(controller)?;
+        let detail = self
+            .module
+            .detail()?
+            .with_native_frequencies(&options)
+            .select_controller(projection.bytes()?)?;
         let detectors = self.target().controller_detectors(controller);
         self.detail_with_acquisition_timing(detail, detectors.as_ref())
     }
