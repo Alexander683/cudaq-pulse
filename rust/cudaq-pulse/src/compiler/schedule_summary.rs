@@ -369,7 +369,7 @@ impl Placement {
                                 )?;
                             }
                         }
-                        "probe" => return Err(UNSUPPORTED),
+                        // Probe waveforms contribute to storage through Detail.
                         _ => {}
                     }
                     events = events.saturating_add(1);

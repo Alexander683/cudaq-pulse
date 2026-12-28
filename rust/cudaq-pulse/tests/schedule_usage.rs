@@ -328,6 +328,41 @@ fn a_long_repeated_round_reports_exact_lane_peaks() {
 }
 
 #[test]
+fn probe_waveforms_preserve_python_schedule_resource_counts() {
+    #[kernel]
+    fn probe_with_readout() -> BuildResult<()> {
+        let mut line = readout_line(&qudit(0)?)?;
+        let signal = probe(&mut line, square(48, 0.05)?)?;
+        acquire(
+            signal,
+            square_complex(16, 1.0, 0.0)?,
+            8,
+            &[[0.0, 0.0, 0.002], [1.0, 0.0, 0.0]],
+        )?;
+        readout(&mut line, square(32, 0.07)?)?;
+        Ok(())
+    }
+
+    let expected: Value =
+        serde_json::from_str(include_str!("../../../tests/parity/schedule_usage.json")).unwrap();
+    let mut source: Value = serde_json::from_slice(CONTROLLER).unwrap();
+    let control = &mut source["control_system"];
+    control["max_concurrent_drives"] = Value::Null;
+    control["readout_latency_cycles"] = json!(0);
+    control["controllers"][0]["limits"]["feedback_latency_cycles"] = json!(0);
+    control["controllers"][0]["limits"]["detectors"] = json!({"0": 4});
+    control["controllers"][0]["limits"]["detector_recovery_cycles"] = json!(7);
+    let target = Target::from_json(source.to_string()).unwrap();
+    let options = CompileOptions {
+        schedule: Schedule::Asap,
+        ..CompileOptions::default()
+    };
+    let report =
+        compile_summary(&probe_with_readout(&target).unwrap(), &options, &[], &[]).unwrap();
+    compare_summary(&report, &expected["probe_with_readout"]);
+}
+
+#[test]
 fn variable_waits_match_the_python_minimum_schedule_and_lane_certainty() {
     #[kernel]
     fn variable_round(delay: &ClassicalFunction, tied: bool) -> BuildResult<()> {

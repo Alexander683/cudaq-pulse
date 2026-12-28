@@ -605,6 +605,49 @@
     "exceeded": [],
     "violation_count": 0
   },
+  "probe_with_readout": {
+    "duration_cycles": 80,
+    "clock_ghz": 2.0,
+    "exact": true,
+    "pulses": 1,
+    "min_feedback_cycles": null,
+    "lanes": {
+      "drive": {
+        "peak": 0,
+        "most": null
+      },
+      "readout": {
+        "peak": 1,
+        "most": null
+      }
+    },
+    "lines": [
+      {
+        "line": 0,
+        "role": "readout",
+        "qudit": 0,
+        "controller": 0,
+        "pulses": 1,
+        "busy_cycles": 32,
+        "idle_cycles": 48,
+        "tones": 1,
+        "waveform_samples": 80
+      }
+    ],
+    "detectors": [
+      {
+        "detector": 4,
+        "controller": 0,
+        "readouts": 1,
+        "busy_cycles": 32,
+        "held_cycles": 39
+      }
+    ],
+    "links": [],
+    "loops": [],
+    "exceeded": [],
+    "violation_count": 0
+  },
   "short_rounds": {
     "duration_cycles": 800,
     "clock_ghz": 2.0,

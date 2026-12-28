@@ -9,7 +9,16 @@ from pathlib import Path
 import cudaq_pulse as pulse
 from cudaq_pulse.summary import summary
 
-from tests.test_schedule_summary import LANES, POLICIES, Q, QS, SMALL, compiled_lines, nested, three_lines
+from tests.test_schedule_summary import (
+    LANES,
+    POLICIES,
+    QS,
+    SMALL,
+    Q,
+    compiled_lines,
+    nested,
+    three_lines,
+)
 
 
 @pulse.kernel(unroll_threshold=0)
@@ -31,6 +40,14 @@ def short_rounds(a):
     for _ in range(100):
         drive(line, square(4, 0.1))
         wait(line, 4)
+
+
+@pulse.kernel
+def probe_with_readout(a):
+    line = get_readout_line(a)
+    signal = probe(line, square(48, 0.05))
+    acquire(signal, 8, square(16, 1.0), ((0.0, 0.0, 0.002), (1.0, 0.0, 0.0)))
+    readout(line, square(32, 0.07))
 
 
 @pulse.kernel(unroll_threshold=0)
@@ -94,8 +111,16 @@ def fixture():
     )
     controller = pulse.Controller(detectors={Q[0].index: 4}, detector_recovery_cycles=7)
     rows["feedback_rounds"] = summary(
-        pulse.compile(feedback_rounds, quantum_system=QS, control_system=controller, schedule="asap"),
+        pulse.compile(
+            feedback_rounds, quantum_system=QS, control_system=controller, schedule="asap"
+        ),
         *Q[:2],
+    )
+    rows["probe_with_readout"] = summary(
+        pulse.compile(
+            probe_with_readout, quantum_system=QS, control_system=controller, schedule="asap"
+        ),
+        Q[0],
     )
     controller = pulse.Controller(min_pulse_cycles=8)
     rows["short_rounds"] = summary(
