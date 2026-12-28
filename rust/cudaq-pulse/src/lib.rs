@@ -549,6 +549,22 @@ pub enum Error {
         /// Nonzero status reported by the host.
         status: i32,
     },
+    /// A classical service answered a different request than the one sent.
+    ClassicalResponseMismatch {
+        /// Compiled name of the classical function.
+        function: String,
+        /// Identifier of the request sent.
+        request_id: u32,
+        /// Identifier the host placed in the answer.
+        response_id: u32,
+    },
+    /// A decoder returned NOT_READY to a call that has no timeout.
+    DecoderNotReadyWithoutTimeout {
+        /// Compiled name of the decoder function.
+        function: String,
+        /// Identifier of the request answered by the host.
+        request_id: u32,
+    },
     /// The simulation window ended before a measurement the kernel returns.
     MissingReturnMeasurement(i64),
     /// The simulation window ended before an expectation the kernel returns.
@@ -679,6 +695,28 @@ impl fmt::Display for Error {
                  with status {status} (0 means success); see the handler's log",
                 formatting::PythonString(function),
             ),
+            Self::ClassicalResponseMismatch {
+                function,
+                request_id,
+                response_id,
+            } => write!(
+                f,
+                "classical function {} sent request {request_id} and got the answer to request \
+                 {response_id}: a late or repeated answer to an earlier request, or one meant for \
+                 another client; a channel must return the answer to the request it was given",
+                formatting::PythonString(function),
+            ),
+            Self::DecoderNotReadyWithoutTimeout {
+                function,
+                request_id,
+            } => write!(
+                f,
+                "decoder call {} was answered NOT_READY (status {status}) to request {request_id}, \
+                 and the call has no timeout to fall back on; take it with .result(timeout=...) and \
+                 branch on the flag",
+                formatting::PythonString(function),
+                status = classical::emulation::NOT_READY,
+            ),
             Self::MissingReturnMeasurement(number) => write!(
                 f,
                 "result.returned reads measurement {number} of the kernel (its readouts counted from 0 in program order), which this simulation's window ends before: no shot read it; lengthen window_ns, or leave it out to simulate to the end of the program"
@@ -772,6 +810,8 @@ impl Error {
             }
             Self::ClassicalExecution(_)
             | Self::ClassicalHostFailure { .. }
+            | Self::ClassicalResponseMismatch { .. }
+            | Self::DecoderNotReadyWithoutTimeout { .. }
             | Self::MissingReturnMeasurement(_)
             | Self::MissingReturnExpectation(_)
             | Self::ClassicalCallTimeout { .. }

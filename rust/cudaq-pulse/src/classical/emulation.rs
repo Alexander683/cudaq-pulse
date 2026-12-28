@@ -30,7 +30,7 @@ mod udp;
 pub use numpy::NumpyEmulationRandom;
 pub use udp::{UdpChannel, UdpHandler, UdpServer, serve_udp};
 
-const NOT_READY: i32 = 4;
+pub(crate) const NOT_READY: i32 = 4;
 
 /// Channel for the CUDA-Q Realtime host-library interoperation entry point.
 #[derive(Debug)]
@@ -674,10 +674,11 @@ impl Run<'_, '_> {
         let reply = self.channel.call(function, &schema, &request, traces)?;
         let response = Response::decode(&reply.bytes)?;
         if response.request_id != self.request_id {
-            return Err(Error::ClassicalExecution(format!(
-                "{:?} sent request {} and got the answer to request {}",
-                call.function, self.request_id, response.request_id
-            )));
+            return Err(Error::ClassicalResponseMismatch {
+                function: call.function,
+                request_id: self.request_id,
+                response_id: response.request_id,
+            });
         }
         let ready = response.status == 0;
         if !ready
@@ -711,10 +712,10 @@ impl Run<'_, '_> {
         let waited = call.timing.taken_ns.is_some();
         let timeout = call.timing.timeout_ns.is_some();
         if waited && !ready && !timeout {
-            return Err(Error::ClassicalExecution(format!(
-                "decoder call {:?} answered request {} with NOT_READY and has no timeout",
-                call.function, response.request_id
-            )));
+            return Err(Error::DecoderNotReadyWithoutTimeout {
+                function: call.function,
+                request_id: response.request_id,
+            });
         }
         let answer = if ready {
             schema.unpack(Part::Results, response.payload)?

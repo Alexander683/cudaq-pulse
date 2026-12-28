@@ -353,6 +353,46 @@ def test_emulation_host_failure_diagnostic(expected):
 
 
 @pytest.mark.level0
+def test_emulation_response_mismatch_diagnostic():
+    from cudaq_pulse.classical import emulation
+
+    from tests.classical.test_emulation import _Replayed, decode, feedback
+
+    system = pulse.quantum_system("transmon_surface17")
+    lowered = pulse.compile(feedback).lower(system.qudits[0])
+    inner = emulation.InProcess(lowered.classical, {"decode": decode.implementation})
+    channel = _Replayed(inner, 1)
+
+    with pytest.raises(pulse.ExecutionError) as raised:
+        emulation.emulate(lowered, shots_count=2, channel=channel, service_time="none", seed=1)
+
+    expected = EXPECTED["emulation_response_mismatch"]
+    assert type(raised.value).__name__ == expected["kind"]
+    assert getattr(raised.value, "code", None) is None
+    assert str(raised.value) == expected["exact_message"]
+
+
+@pytest.mark.level0
+def test_emulation_decoder_without_timeout_diagnostic():
+    from cudaq_pulse.classical import emulation
+
+    from tests.classical.fake_cudaq_qec import Decoders, answering
+    from tests.classical.test_emulation import _Status, _decoded
+
+    with answering(Decoders(d0=lambda bits: [1])):
+        lowered, inner, name = _decoded(timeout=False)
+        channel = _Status(inner, {name}, 4)
+        with pytest.raises(pulse.ExecutionError) as raised:
+            emulation.emulate(lowered, channel=channel, service_time="none", seed=1)
+
+    expected = EXPECTED["emulation_decoder_without_timeout"]
+    assert type(raised.value).__name__ == expected["kind"]
+    assert getattr(raised.value, "code", None) is None
+    # This kernel enqueues syndromes before polling for an answer.
+    assert str(raised.value) == expected["message_template"].format(request_id=1)
+
+
+@pytest.mark.level0
 def test_unsupported_emulation_interoperation_diagnostics():
     from cudaq_pulse.classical import emulation
 

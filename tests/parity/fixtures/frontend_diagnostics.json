@@ -54,6 +54,14 @@
       "exact_message": "exporting calls as CUDA-Q cc.device_call operations is not available yet; use ScheduledKernel.export_to_emulator(), whose manifest lists every call"
     }
   },
+  "emulation_response_mismatch": {
+    "kind": "ExecutionError",
+    "exact_message": "classical function 'decode__1' sent request 1 and got the answer to request 0: a late or repeated answer to an earlier request, or one meant for another client; a channel must return the answer to the request it was given"
+  },
+  "emulation_decoder_without_timeout": {
+    "kind": "ExecutionError",
+    "message_template": "decoder call 'get_corrections__0_1' was answered NOT_READY (status 4) to request {request_id}, and the call has no timeout to fall back on; take it with .result(timeout=...) and branch on the flag"
+  },
   "calibration_gamma_prior": {
     "kind": "InvalidValueError",
     "code": null,

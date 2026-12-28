@@ -600,36 +600,48 @@ fn blocking_replies_and_discarded_answers_match_python() {
     }
 }
 
-#[test]
-fn failed_host_response_diagnostic_matches_python() {
-    struct FailingChannel(i32);
+struct StubReply {
+    status: i32,
+    response_id: Option<u32>,
+}
 
-    impl Channel for FailingChannel {
-        fn call(
-            &mut self,
-            function: &ManifestFunction,
-            _schema: &Schema,
-            request: &[u8],
-            _history: &[CallTrace],
-        ) -> Result<ChannelReply, Error> {
-            let packet = Request::decode(request, Some(function.dispatch_key))?;
-            Ok(ChannelReply {
-                bytes: Response {
-                    status: self.0,
-                    request_id: packet.request_id,
-                    timestamp: packet.timestamp,
-                    payload: &[],
-                }
-                .encode()?,
-                service_ns: 0.0,
-            })
-        }
+impl Channel for StubReply {
+    fn call(
+        &mut self,
+        function: &ManifestFunction,
+        schema: &Schema,
+        request: &[u8],
+        _history: &[CallTrace],
+    ) -> Result<ChannelReply, Error> {
+        let packet = Request::decode(request, Some(function.dispatch_key))?;
+        let payload = if self.status == 0 {
+            schema.pack(Part::Results, &[Field::U8(&[1])])?
+        } else {
+            Vec::new()
+        };
+        Ok(ChannelReply {
+            bytes: Response {
+                status: self.status,
+                request_id: self.response_id.unwrap_or(packet.request_id),
+                timestamp: packet.timestamp,
+                payload: &payload,
+            }
+            .encode()?,
+            service_ns: 0.0,
+        })
     }
+}
 
-    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+fn diagnostic_fixture() -> serde_json::Value {
+    serde_json::from_str(include_str!(
         "../../../tests/parity/fixtures/frontend_diagnostics.json"
     ))
-    .unwrap();
+    .unwrap()
+}
+
+#[test]
+fn failed_host_response_diagnostic_matches_python() {
+    let fixture = diagnostic_fixture();
     let program = decoded_feed_forward(&oracle().decoder);
     for case in fixture["emulation_host_failures"].as_array().unwrap() {
         assert_eq!(case["kind"], "ExecutionError");
@@ -637,7 +649,10 @@ fn failed_host_response_diagnostic_matches_python() {
         let error = emulate_with(
             &program,
             &EmulationOptions::default(),
-            &mut FailingChannel(status),
+            &mut StubReply {
+                status,
+                response_id: None,
+            },
             &mut NumpyEmulationRandom::from_seed(1),
         )
         .unwrap_err();
@@ -646,6 +661,38 @@ fn failed_host_response_diagnostic_matches_python() {
         assert_eq!(error.error_code(), None);
         assert_eq!(error.to_string(), case["exact_message"]);
     }
+}
+
+#[test]
+fn repeated_host_response_diagnostic_matches_python() {
+    let fixture = diagnostic_fixture();
+    let case = &fixture["emulation_response_mismatch"];
+    assert_eq!(case["kind"], "ExecutionError");
+    let program = decoded_feed_forward(&oracle().decoder);
+    let error = emulate_with(
+        &program,
+        &EmulationOptions {
+            shots_count: 2,
+            ..EmulationOptions::default()
+        },
+        &mut StubReply {
+            status: 0,
+            response_id: Some(0),
+        },
+        &mut NumpyEmulationRandom::from_seed(1),
+    )
+    .unwrap_err();
+    assert!(matches!(
+        error,
+        Error::ClassicalResponseMismatch {
+            request_id: 1,
+            response_id: 0,
+            ..
+        }
+    ));
+    assert_eq!(error.kind(), ErrorKind::Execution);
+    assert_eq!(error.error_code(), None);
+    assert_eq!(error.to_string(), case["exact_message"]);
 }
 
 #[test]
@@ -694,7 +741,21 @@ fn decoder_not_ready_uses_timeout_and_requires_one_for_an_answer() {
         } else {
             let error = result.unwrap_err();
             assert_eq!(error.kind(), ErrorKind::Execution);
-            assert!(error.to_string().contains("NOT_READY and has no timeout"));
+            assert_eq!(error.error_code(), None);
+            assert!(matches!(
+                error,
+                Error::DecoderNotReadyWithoutTimeout { request_id: 0, .. }
+            ));
+            let fixture = diagnostic_fixture();
+            let case = &fixture["emulation_decoder_without_timeout"];
+            assert_eq!(case["kind"], "ExecutionError");
+            assert_eq!(
+                error.to_string(),
+                case["message_template"]
+                    .as_str()
+                    .unwrap()
+                    .replace("{request_id}", "0"),
+            );
         }
     }
 }
