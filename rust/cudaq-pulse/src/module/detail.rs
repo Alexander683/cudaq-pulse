@@ -701,7 +701,7 @@ impl Module {
                 storage.column(raw.starts, raw.count, OPERATION)?,
                 storage.column(raw.present, raw.count, OPERATION)?,
                 storage.column(raw.iterations, raw.count, OPERATION)?,
-                storage.column(raw.integers.data, raw.integers.size, OPERATION)?,
+                storage.column(raw.integers.data, raw.integers.count, OPERATION)?,
             )
         };
         let mut readouts = Vec::new();
@@ -732,8 +732,8 @@ fn copy_detail(raw: &sys::cqp_detail_table, storage: &Buffer) -> Result<Detail, 
             storage.column(raw.waveforms, raw.waveform_count, OPERATION)?,
             storage.column(raw.waveform_nodes, raw.waveform_node_count, OPERATION)?,
             storage.column(raw.acquisitions, raw.acquisition_count, OPERATION)?,
-            storage.column(raw.integers.data, raw.integers.size, OPERATION)?,
-            storage.column(raw.numbers.data, raw.numbers.size, OPERATION)?,
+            storage.column(raw.integers.data, raw.integers.count, OPERATION)?,
+            storage.column(raw.numbers.data, raw.numbers.count, OPERATION)?,
         )
     };
     let lines = lines
