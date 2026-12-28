@@ -386,6 +386,7 @@ impl ControllerDescription {
 }
 
 /// Load an installed name or a `.toml` file and apply its installation wiring.
+#[doc = include_str!("../python_links/controller/load_controller.md")]
 pub fn load_controller(
     description: impl AsRef<OsStr>,
     wiring: ControllerWiring,

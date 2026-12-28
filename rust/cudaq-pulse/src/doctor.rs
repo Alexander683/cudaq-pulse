@@ -198,6 +198,7 @@ fn invalid_args(message: impl std::fmt::Display) -> io::Error {
 /// # Errors
 /// Returns an invalid-input error for invalid options or the error from
 /// writing to `out`.
+#[doc = include_str!("python_links/doctor/run.md")]
 pub fn run(
     args: impl IntoIterator<Item = impl Into<OsString>>,
     out: &mut impl io::Write,
