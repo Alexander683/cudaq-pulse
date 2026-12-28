@@ -347,7 +347,7 @@ pub use compiler::{
 };
 pub use gates::{DragCalibration, DriveCalibration, Gate, GateCalibration, ReadoutCalibration};
 pub use simulation::{
-    Dephasing, SimOptions, SimulationResult, SweepResult, simulate, simulate_sweep,
+    Dephasing, ReadoutMode, SimOptions, SimulationResult, SweepResult, simulate, simulate_sweep,
 };
 pub use target::{LineGrid, LineRole, LineTones, ScheduleSettings, Target, TargetError};
 pub use units::{MS, NS, RoundDirection, S, Time, US, UnitError};

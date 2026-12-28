@@ -13,6 +13,7 @@ from cudaq_pulse import _target
 from cudaq_pulse.ops import expectation  # noqa: F401 - resolved by the kernel tracer
 from cudaq_pulse.quantum_systems import (
     Coupling,
+    DispersiveReadout,
     MicrowaveDrive,
     PhysicalQudit,
     ResidualZZ,
@@ -244,6 +245,46 @@ def alternate_dynamics_oracle():
     return models, results
 
 
+@pulse.kernel
+def readout_pair(first, second):
+    readout(get_readout_line(first), square(32, 0.05))
+    readout(get_readout_line(second), square(32, 0.05))
+
+
+def modeled_readout_oracle():
+    dispersive = pulse.quantum_system(
+        name="simulation-readout-model",
+        clock_ghz=2.0,
+        qudits={
+            carrier: PhysicalQudit(
+                carrier,
+                4.0e9 + carrier * 1.0e8,
+                0.0,
+                0.0,
+                readout=DispersiveReadout(
+                    frequency_hz=6.0e9 + carrier * 1.0e8,
+                    confusion=[[0.0, 1.0], [1.0, 0.0]],
+                ),
+            )
+            for carrier in range(2)
+        },
+        model=TransmonModel(levels={0: 2, 1: 2}),
+    )
+    fluorescence = atom_array(1)
+    pair = readout_pair.lower(dispersive.qudits[0], dispersive.qudits[1])
+    single = delayed_readout.lower(fluorescence.qudits[0])
+    options = dict(initial_state=[0, 0, 0, 1], dt_ns=0.05)
+    return {"dispersive": dispersive, "fluorescence": fluorescence}, {
+        "modeled_dispersive": pulse.simulate(pair, readout="model", **options),
+        "modeled_custom_assignment": pulse.simulate(
+            pair, readout={dispersive.qudits[0]: [[1, 0], [0, 1]]}, **options
+        ),
+        "modeled_fluorescence": pulse.simulate(
+            single, readout="model", initial_state=[0, 1], dt_ns=0.05
+        ),
+    }
+
+
 def target_dynamics_oracle():
     def hardware(frames, override=False, spectator=True):
         t1 = [0.0, 0.12, 0.06] if override else [0.08, 0.052, 0.06]
@@ -334,6 +375,7 @@ def target_dynamics_oracle():
     )
     transition_systems, transition_results = transition_dynamics_oracle()
     alternate_systems, alternate_results = alternate_dynamics_oracle()
+    readout_systems, readout_results = modeled_readout_oracle()
     qubit_state = [math.sqrt(0.4), 1j * math.sqrt(0.6)]
     pair_state = [0.5, 0.5j, -0.5, 0.5j]
     results = {
@@ -371,6 +413,7 @@ def target_dynamics_oracle():
     )
     results.update(transition_results)
     results.update(alternate_results)
+    results.update(readout_results)
     missing_echo = {}
     for name, system in (
         ("dressed", dressed),
@@ -397,6 +440,7 @@ def target_dynamics_oracle():
             "moved": moved.as_dict(),
             **{name: system.as_dict() for name, system in transition_systems.items()},
             **{name: system.as_dict() for name, system in alternate_systems.items()},
+            **{name: system.as_dict() for name, system in readout_systems.items()},
         },
         "cases": {
             name: {"qudits": list(result.qudits), "options": option_case(result)}

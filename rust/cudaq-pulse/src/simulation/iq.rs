@@ -6,7 +6,7 @@ use std::{f64::consts::TAU, ops::Range};
 use crate::{
     Detail, Error, Pulse, PulseKind, Scheduled,
     export::{Waveform, sample_waveform},
-    system::{DispersiveReadout, Frequency, PhysicalQudit},
+    system::{Frequency, PhysicalQudit, pair_text},
 };
 
 use super::{Complex64, CpuProgramOptions, Measurement, SimulationResult, ensemble::Sampler};
@@ -24,14 +24,17 @@ pub use relaxation::{IqRelaxation, IqTransition, IqTransitionRelaxation};
 pub use result::IqTrace;
 pub(super) use result::{IqResult, IqSources};
 
-pub(crate) struct SystemReceiver<'a> {
-    qudit: &'a PhysicalQudit,
-    readout: &'a DispersiveReadout,
+#[derive(Clone, Debug)]
+pub(crate) struct SystemReceiver {
+    qudit: i64,
+    resonator: IqResonator,
+    receiver: IqReceiver<'static>,
     amplifiers: Vec<IqAmplifier>,
+    transitions: Vec<IqTransition>,
 }
 
-impl<'a> SystemReceiver<'a> {
-    pub(crate) fn from_qudit(qudit: &'a PhysicalQudit) -> Option<Self> {
+impl SystemReceiver {
+    pub(crate) fn from_qudit(qudit: &PhysicalQudit) -> Option<Self> {
         let readout = qudit.readout.as_ref()?;
         let amplifiers = readout
             .amplifiers()
@@ -40,31 +43,26 @@ impl<'a> SystemReceiver<'a> {
                 noise_temperature_k: stage.noise_temperature_k,
             })
             .collect();
+        let transitions = qudit
+            .t1_us
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(pair, time)| {
+                let [from, to] = pair_text(pair)?;
+                Some(IqTransition {
+                    from: usize::try_from(from).ok()?,
+                    to: usize::try_from(to).ok()?,
+                    t1_ns: time.as_f64()? * 1.0e3,
+                })
+            })
+            .collect();
         Some(Self {
-            qudit,
-            readout,
-            amplifiers,
-        })
-    }
-
-    pub(crate) fn iq_model(&self, options: &CpuProgramOptions<'_>) -> Option<IqCallbackModel<'_>> {
-        let readout = self.readout;
-        let index = self.qudit.index as usize;
-        let relaxation = options.t1_ns.get(index).copied().map(|t1_ns| IqRelaxation {
-            t1_ns,
-            thermal_population: options
-                .thermal_populations
-                .get(index)
-                .copied()
-                .unwrap_or_default(),
-            during_window: false,
-        });
-        Some(IqCallbackModel {
-            qudit: self.qudit.index,
+            qudit: qudit.index,
             resonator: IqResonator {
                 dispersive_shift_hz: readout.dispersive_shift_hz()?,
                 linewidth_hz: readout.linewidth_hz()?,
-                photons_at_unit_amplitude: self.qudit.readout_unit_photons()?,
+                photons_at_unit_amplitude: qudit.readout_unit_photons()?,
                 efficiency: readout.efficiency().unwrap_or(0.5),
             },
             receiver: IqReceiver {
@@ -75,11 +73,51 @@ impl<'a> SystemReceiver<'a> {
                 phase_rad: readout.phase_rad(),
                 delay_ns: readout.delay_ns(),
                 loss_db: readout.loss_db(),
-                amplifiers: &self.amplifiers,
-                relaxation,
                 ..Default::default()
             },
+            amplifiers,
+            transitions,
         })
+    }
+
+    pub(crate) fn iq_model(
+        &self,
+        options: &CpuProgramOptions<'_>,
+        during_window: bool,
+    ) -> IqCallbackModel<'_> {
+        let index = self.qudit as usize;
+        let transition_relaxation = (!self.transitions.is_empty()
+            && options
+                .collapse_operators
+                .iter()
+                .any(|operator| operator.carrier == self.qudit))
+        .then_some(IqTransitionRelaxation {
+            transitions: &self.transitions,
+            during_window,
+        });
+        let relaxation = if transition_relaxation.is_none() {
+            options.t1_ns.get(index).copied().map(|t1_ns| IqRelaxation {
+                t1_ns,
+                thermal_population: options
+                    .thermal_populations
+                    .get(index)
+                    .copied()
+                    .unwrap_or_default(),
+                during_window,
+            })
+        } else {
+            None
+        };
+        IqCallbackModel {
+            qudit: self.qudit,
+            resonator: self.resonator,
+            receiver: IqReceiver {
+                amplifiers: &self.amplifiers,
+                relaxation,
+                transition_relaxation,
+                ..self.receiver
+            },
+        }
     }
 }
 

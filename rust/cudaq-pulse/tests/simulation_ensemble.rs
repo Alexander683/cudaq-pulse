@@ -908,6 +908,113 @@ fn bare_simulation_target_dynamics_matches_python() {
 }
 
 #[test]
+fn target_readout_assignments_match_python() {
+    use cudaq_pulse::{ReadoutMode, system::QuantumSystem};
+
+    let fixture: TargetDynamicsFixture = serde_json::from_str(include_str!(
+        "../../../tests/parity/simulation_target_dynamics.json"
+    ))
+    .unwrap();
+    let target = |name: &str| {
+        QuantumSystem::from_dict(&fixture.systems[name])
+            .unwrap()
+            .target()
+            .unwrap()
+    };
+    #[kernel]
+    fn readout_pair() -> BuildResult<()> {
+        let a = qudit(0)?;
+        let b = qudit(1)?;
+        let mut first = readout_line(&a)?;
+        let mut second = readout_line(&b)?;
+        readout(&mut first, square(32, 0.05)?)?;
+        readout(&mut second, square(32, 0.05)?)?;
+        Ok(())
+    }
+    #[kernel]
+    fn readout_atom() -> BuildResult<()> {
+        let atom = qudit(0)?;
+        let mut line = readout_line(&atom)?;
+        wait(&mut line, 32)?;
+        readout(&mut line, square(32, 0.05)?)?;
+        Ok(())
+    }
+    let compile_options = CompileOptions::default();
+    let pair = compile(
+        &readout_pair(&target("dispersive")).unwrap(),
+        &compile_options,
+    )
+    .unwrap()
+    .lower(&[])
+    .unwrap();
+    let atom = compile(
+        &readout_atom(&target("fluorescence")).unwrap(),
+        &compile_options,
+    )
+    .unwrap()
+    .lower(&[])
+    .unwrap();
+    let ground = Complex64::default();
+    let excited = Complex64::new(1.0, 0.0);
+    let pair_state = [ground, ground, ground, excited];
+    let atom_state = [ground, excited];
+    let assignments = [ReadoutAssignment {
+        qudit: 0,
+        probabilities: &[&[1.0, 0.0], &[0.0, 1.0]],
+    }];
+    for (name, program, state, overrides) in [
+        ("modeled_dispersive", &pair, pair_state.as_slice(), &[][..]),
+        (
+            "modeled_custom_assignment",
+            &pair,
+            pair_state.as_slice(),
+            assignments.as_slice(),
+        ),
+        (
+            "modeled_fluorescence",
+            &atom,
+            atom_state.as_slice(),
+            &[][..],
+        ),
+    ] {
+        let result = simulate(
+            program,
+            &SimOptions {
+                initial_state_vector: Some(state),
+                dt_ns: Some(0.05),
+                readout: ReadoutMode::Model,
+                readout_assignments: overrides,
+                ..SimOptions::default()
+            },
+        )
+        .unwrap_or_else(|error| panic!("{name}: {error}"));
+        let expected = &fixture.cases[name];
+        assert_eq!(result.qudits, expected.qudits, "{name}");
+        check_simulation_options(&result, &expected.options);
+    }
+    let sampled = simulate(
+        &pair,
+        &SimOptions {
+            initial_state_vector: Some(&pair_state),
+            shots_count: Some(3),
+            seed: Some(17),
+            dt_ns: Some(0.05),
+            readout: ReadoutMode::Model,
+            ..SimOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        sampled.records.as_deref(),
+        Some(&[vec![0, 0], vec![0, 0], vec![0, 0]][..])
+    );
+    assert_eq!(
+        sampled.true_records(),
+        Some(&[vec![1, 1], vec![1, 1], vec![1, 1]][..])
+    );
+}
+
+#[test]
 fn alternate_system_interactions_match_python() {
     use cudaq_pulse::system::QuantumSystem;
 

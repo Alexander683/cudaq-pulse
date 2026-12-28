@@ -56,6 +56,18 @@ pub enum SimulationBackend<'a> {
     Gpu(&'a GpuRuntime),
 }
 
+/// Assignment and in-window IQ relaxation used for simulated readouts.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ReadoutMode {
+    /// Report the measured level.
+    #[default]
+    Ideal,
+    /// Apply the target's assignment errors.
+    Model,
+    /// Apply assignment errors and include level changes during IQ integration.
+    ModelWithDecay,
+}
+
 /// A carrier's probability of reporting each outcome for a given true level.
 #[derive(Clone, Copy, Debug)]
 pub struct ReadoutAssignment<'a> {
@@ -92,7 +104,9 @@ pub struct SimOptions<'a> {
     pub backend: SimulationBackend<'a>,
     /// Row-major operator matrices by the expectation number recorded by the builder.
     pub expectations: &'a [(i64, &'a [Complex64])],
-    /// Assignment errors applied after projection, by physical carrier.
+    /// Assignment and IQ relaxation model for readout.
+    pub readout: ReadoutMode,
+    /// Explicit assignment errors by physical carrier, applied after projection.
     pub readout_assignments: &'a [ReadoutAssignment<'a>],
     /// Callbacks for bounded classical calls at distinct submit sites on CPU.
     /// A bounded reply-driven wait can move pulses that have yet to start.

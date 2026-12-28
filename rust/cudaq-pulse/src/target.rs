@@ -1001,6 +1001,13 @@ impl Target {
             })
     }
 
+    pub(crate) fn simulation_readout(
+        &self,
+        carrier: i64,
+    ) -> Option<&crate::simulation::SystemReadout> {
+        self.shot_hardware.as_ref()?.simulation_readout(carrier)
+    }
+
     pub(crate) fn set_shot_system(&mut self, system: &crate::system::QuantumSystem) {
         let hardware = self.shot_hardware.get_or_insert_with(Default::default);
         Arc::make_mut(hardware).set_system(system);

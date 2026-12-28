@@ -4,7 +4,9 @@
 use super::DriftedSystem;
 use crate::{
     Error, Scheduled,
-    simulation::{CpuProgramOptions, SimOptions, SimulationResult, SystemReceiver, simulate},
+    simulation::{
+        CpuProgramOptions, ReadoutMode, SimOptions, SimulationResult, SystemReceiver, simulate,
+    },
     system::{PhysicalQudit, derive_spectrum, target::linear_drive_scale},
 };
 
@@ -98,7 +100,7 @@ impl DriftedSystem<'_> {
         }
         let models: Vec<_> = receivers
             .iter()
-            .filter_map(|source| source.iq_model(&program))
+            .map(|source| source.iq_model(&program, options.readout == ReadoutMode::ModelWithDecay))
             .collect();
         let iq_callbacks = if options.iq_callbacks.is_empty() {
             models.as_slice()

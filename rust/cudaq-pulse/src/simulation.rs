@@ -25,6 +25,7 @@ mod gate_frames;
 mod gate_result;
 mod iq;
 mod qubit_gate;
+mod readout_model;
 mod transition_decay;
 mod two_qubit_gate;
 
@@ -42,8 +43,8 @@ pub(crate) use ensemble::Sampler;
 
 pub use ensemble::{
     Branch, BranchCoverage, CallRecord, CallbackIqSample, CallbackIqShot, Dephasing,
-    ExpectationStatistics, ExpectationWeight, Measurement, ReadoutAssignment, SimOptions,
-    SimulationBackend, SimulationResult, SweepResult, simulate, simulate_sweep,
+    ExpectationStatistics, ExpectationWeight, Measurement, ReadoutAssignment, ReadoutMode,
+    SimOptions, SimulationBackend, SimulationResult, SweepResult, simulate, simulate_sweep,
 };
 pub use gate_frames::gate_reference_turns;
 pub use gate_result::{
@@ -56,6 +57,7 @@ pub use iq::{
     IqTransitionRelaxation, IqWindow, ReadoutIq, SquareIq, SquareIqModel,
 };
 pub use qubit_gate::{QubitGateMetrics, qubit_gate_metrics};
+pub(crate) use readout_model::SystemReadout;
 pub use two_qubit_gate::{TwoQubitGateMetrics, two_qubit_gate_metrics};
 
 /// A complex-valued element of a density matrix or operator.

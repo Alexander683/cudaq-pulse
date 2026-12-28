@@ -16,6 +16,7 @@ use super::Scheduled;
 use crate::{
     Error, EventKind, EventTable, Time, TimingBreak,
     controller::Shot,
+    simulation::SystemReadout,
     system::QuantumSystem,
     target::{SimulationCarrierDefaults, SimulationInteractions, SimulationTransitionDecay},
     units::limit_denominator,
@@ -78,6 +79,7 @@ struct RelaxationQudit {
     t1_us: f64,
     simulation: SimulationCarrierDefaults,
     transition_decay: Option<SimulationTransitionDecay>,
+    readout: Option<SystemReadout>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -152,6 +154,7 @@ impl ShotHardware {
                                 ramsey: qudit.t2_star_us.clone(),
                                 echo: qudit.t2_echo_us.clone(),
                             }),
+                        readout: SystemReadout::from_qudit(qudit),
                     },
                 )
             })
@@ -171,6 +174,10 @@ impl ShotHardware {
 
     pub(crate) fn has_relaxation(&self) -> bool {
         !self.relaxation.is_empty()
+    }
+
+    pub(crate) fn simulation_readout(&self, carrier: i64) -> Option<&SystemReadout> {
+        self.relaxation.get(&carrier)?.readout.as_ref()
     }
 
     fn reset_time(&self, reset: &ShotReset, qudits: BTreeSet<i64>) -> Result<BigRational, Error> {

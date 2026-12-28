@@ -4,8 +4,8 @@
 use std::collections::BTreeSet;
 
 use super::{
-    CpuProgramOptions, Dephasing, SimOptions, SystemReceiver, alternate_system, ensemble::invalid,
-    transition_decay,
+    CpuProgramOptions, Dephasing, SimOptions, alternate_system, ensemble::invalid,
+    readout_model::with_readouts, transition_decay,
 };
 use crate::{
     Error, LineRole, Scheduled, Target,
@@ -24,7 +24,7 @@ pub(super) fn with_simulation_options<T>(
     let infer_modes = options.program.modes.is_empty();
     let system = options.quantum_system;
     if system.is_none() && !infer_modes && !options.program.level_counts.is_empty() {
-        return run(program, options);
+        return with_readouts(program.target(), options, |options| run(program, options));
     }
     let scheduled_carriers = if infer_modes || system.is_some() {
         program.simulation_carriers()?
@@ -191,33 +191,14 @@ pub(super) fn with_simulation_options<T>(
         two_photon_couplings: inferred_or(&two_photon, explicit.two_photon_couplings),
         ..*explicit
     };
-    let receivers: Vec<_> = system
-        .filter(|_| {
-            options.iq_callbacks.is_empty()
-                && (options.iq
-                    || !options.handlers.is_empty()
-                    || !options.handlers_with_history.is_empty())
-        })
-        .into_iter()
-        .flat_map(|system| {
-            modes
-                .iter()
-                .filter_map(move |&carrier| system.qudit(carrier))
-        })
-        .filter_map(SystemReceiver::from_qudit)
-        .collect();
-    let iq_callbacks: Vec<_> = receivers
-        .iter()
-        .filter_map(|receiver| receiver.iq_model(&settings))
-        .collect();
-    run(
-        alternate_program.as_ref().unwrap_or(program),
+    with_readouts(
+        target,
         &SimOptions {
             program: settings,
-            iq_callbacks: inferred_or(&iq_callbacks, options.iq_callbacks),
             quantum_system: None,
             ..*options
         },
+        |resolved| run(alternate_program.as_ref().unwrap_or(program), resolved),
     )
 }
 
