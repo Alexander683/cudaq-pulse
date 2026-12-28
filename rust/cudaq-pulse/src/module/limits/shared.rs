@@ -7,8 +7,9 @@ use serde_json::Value;
 
 use super::{ControllerLimitReport, Module, WaveformMemoryScope};
 use crate::{
-    Error, LineRole, Pulse,
+    Error, Pulse,
     compiler::waveform_samples,
+    export::LineRole,
     system::{ControllerConfiguration, controller_ratio},
     target::line_carriers,
 };
