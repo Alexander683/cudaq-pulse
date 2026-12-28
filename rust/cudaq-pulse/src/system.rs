@@ -444,6 +444,38 @@ impl DispersiveReadout {
     }
 }
 
+/// The readout modality configured for a physical qudit.
+#[doc = include_str!("python_links/system/Readout.md")]
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum Readout<'a> {
+    /// A dispersive receiver with a readout resonator.
+    Dispersive(&'a DispersiveReadout),
+    /// Fluorescence imaging with assignment errors.
+    Fluorescence(&'a FluorescenceReadout),
+}
+
+impl Readout<'_> {
+    /// The default readout frequency, preserving absolute and offset values.
+    /// An absent frequency lets the readout line use the qudit's frequency.
+    #[doc = include_str!("python_links/system/Readout/frequency.md")]
+    pub fn frequency(self) -> Option<Frequency> {
+        match self {
+            Self::Dispersive(readout) => readout.frequency,
+            Self::Fluorescence(_) => None,
+        }
+    }
+}
+
+impl fmt::Display for Readout<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Dispersive(readout) => readout.fmt(f),
+            Self::Fluorescence(readout) => readout.fmt(f),
+        }
+    }
+}
+
 /// A calibrated pulse for a gate on a qudit or coupling.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Calibration {
@@ -516,6 +548,15 @@ pub struct PhysicalQudit {
 }
 
 impl PhysicalQudit {
+    /// Borrow the configured readout component, regardless of its modality.
+    #[doc = include_str!("python_links/system/PhysicalQudit/readout.md")]
+    pub fn readout(&self) -> Option<Readout<'_>> {
+        if let Some(readout) = &self.fluorescence_readout {
+            return Some(Readout::Fluorescence(readout));
+        }
+        self.readout.as_ref().map(Readout::Dispersive)
+    }
+
     /// Time to wait between readouts, in nanoseconds.
     /// When no delay is supplied, a resonator's linewidth determines the time
     /// for its photon population to fall to one percent.

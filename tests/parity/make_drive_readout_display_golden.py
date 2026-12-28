@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 
 import cudaq_pulse as pulse
-from cudaq_pulse.quantum_systems import Amplifier
+from cudaq_pulse.quantum_systems import Amplifier, Offset
 
 
 def fixture(name, frequency, drive, readout):
@@ -27,6 +27,11 @@ def fixture(name, frequency, drive, readout):
     }
     qudit = pulse.QuantumSystem.from_dict(data).physical_qudits[0]
     receiver = qudit.readout
+    frequency = readout.get("frequency_hz")
+    if isinstance(frequency, dict):
+        assert receiver.frequency_hz == Offset(frequency["offset_hz"])
+    else:
+        assert receiver.frequency_hz == frequency
     amplifiers = []
     for amplifier in receiver.amplifiers:
         gain_db = float(amplifier.gain_db)
@@ -66,6 +71,8 @@ def fixture(name, frequency, drive, readout):
 
 
 def run():
+    system = pulse.QuantumSystem.load(Path(__file__).with_name("systems") / "neutral-atom.json")
+    assert system.physical_qudits[0].readout.frequency_hz is None
     cases = [
         fixture("defaults", 5e9, {"kind": "drive"}, {}),
         fixture(
