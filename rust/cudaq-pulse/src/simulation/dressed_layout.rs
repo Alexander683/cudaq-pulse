@@ -7,6 +7,7 @@ use crate::formatting::PythonGeneral;
 
 /// The simulated subset cannot exactly match its whole-system dressed frequencies.
 #[derive(Clone, Debug, PartialEq)]
+#[doc = include_str!("../python_links/simulation/DressedLayoutWarning.md")]
 pub struct DressedLayoutWarning(String);
 
 impl fmt::Display for DressedLayoutWarning {

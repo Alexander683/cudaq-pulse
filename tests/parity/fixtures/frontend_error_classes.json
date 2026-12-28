@@ -150,7 +150,13 @@
     ]
   },
   "cudaq_pulse._errors._DressedLayoutWarning": {
-    "status": "pending"
+    "status": "done",
+    "rust": [
+      {
+        "path": "cudaq_pulse::simulation::DressedLayoutWarning",
+        "test": "rust/cudaq-pulse/tests/simulation_ensemble.rs::a_dressed_layout_warning_matches_python_when_neighbors_are_omitted"
+      }
+    ]
   },
   "cudaq_pulse._errors._SpecializationWarning": {
     "status": "done",

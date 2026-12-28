@@ -626,7 +626,7 @@ tracking_issue = "https://github.com/NVIDIA/cudaq-pulse/issues/1367"
 "cudaq_pulse._errors.UpgradeNotice" = { status = "pending" }
 "cudaq_pulse._errors._CallTimeoutError" = { status = "done", rust = "cudaq_pulse::Error::ClassicalCallTimeout", test = "rust/cudaq-pulse/tests/udp_timeout.rs::a_udp_timeout_matches_the_python_execution_error", milestone = "M16" }
 "cudaq_pulse._errors._CoarseStepWarning" = { status = "done", rust = "cudaq_pulse::simulation::CoarseStepWarning", test = "rust/cudaq-pulse/tests/coarse_step_warnings.rs::explicit_neutral_atom_coarse_step_warning_matches_python", milestone = "M16" }
-"cudaq_pulse._errors._DressedLayoutWarning" = { status = "pending" }
+"cudaq_pulse._errors._DressedLayoutWarning" = { status = "done", rust = "cudaq_pulse::simulation::DressedLayoutWarning", test = "rust/cudaq-pulse/tests/simulation_ensemble.rs::a_dressed_layout_warning_matches_python_when_neighbors_are_omitted", milestone = "M16" }
 "cudaq_pulse._errors._SpecializationWarning" = { status = "done", rust = "cudaq_pulse::SpecializationWarning", test = "rust/cudaq-pulse/src/kernel_macro_corpus.rs::explicit_specialization_warning_matches_python_text_and_reports_its_rust_location", milestone = "M16" }
 # The wait-only fill takes Python's caught empty-fill path and retains the same window report.
 # Hosted comparison: https://github.com/NVIDIA/cudaq-pulse/actions/runs/52216387809/job/161471863524
