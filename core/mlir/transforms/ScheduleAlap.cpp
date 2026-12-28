@@ -4458,9 +4458,14 @@ private:
   /// submissions.
   using LinkKey = std::tuple<int64_t, int64_t, int64_t>;
   LinkKey linkOf(mlir::Operation *submit) {
-    return {classical::intAttr(submit, "classical.device"),
-            classical::intAttr(submit, classical::kInstanceAttr, -1),
-            timelineOf(submit)};
+    mlir::DictionaryAttr attributes = submit->getRawDictionaryAttrs();
+    int64_t timeline = timelineOf(submit);
+    if (attributes.empty())
+      return {0, -1, timeline};
+    auto device = attributes.getAs<mlir::IntegerAttr>("classical.device");
+    auto instance = attributes.getAs<mlir::IntegerAttr>(classical::kInstanceAttr);
+    return {device ? device.getInt() : 0, instance ? instance.getInt() : -1,
+            timeline};
   }
 
   /// Whether a submission keeps an order of its own on its link
