@@ -1,10 +1,19 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import DecoderHealth from "./DecoderHealth";
 import { rpc } from "./rpc";
 
 vi.mock("./rpc", () => ({ rpc: vi.fn(), scopedUrl: (path: string) => path }));
+const runtime = vi.hoisted(() => ({ browser: false }));
+vi.mock("./runtimeMode", () => ({ get browserRuntime() { return runtime.browser; } }));
+beforeEach(() => {
+  runtime.browser = false;
+  vi.mocked(rpc).mockReset();
+});
 
 function open(route = "/qec", starter?: string) {
   render(<MemoryRouter initialEntries={[route]} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
@@ -13,6 +22,116 @@ function open(route = "/qec", starter?: string) {
 }
 
 describe("Decoder health workspace", () => {
+  it("links a selected browser point's retained shots to its captured readout mapping", async () => {
+    runtime.browser = true;
+    const code = {
+      version: 1, name: "Recorded phase checks", qubits: 2, memory_basis: "X",
+      checks: [{ id: "X01", basis: "X", support: [0, 1] }], logical: { X: [0], Z: [0, 1] },
+    };
+    const bindings = [0, 1].map(round => ({ readout: 0, qudit: 2, iteration: [round] }));
+    const run = {
+      id: "recorded-shots", status: "succeeded", action: "run",
+      recipe: { routine: { options: { qec_readouts: {
+        version: 1, code, rounds: bindings.map(binding => ({ X01: binding })),
+      } } } },
+      execution: { mode: "simulator" }, results: [{ index: 0 }, { index: 1 }],
+    };
+    vi.mocked(rpc).mockImplementation(async (method, params) => {
+      if (method === "list_runs") return [run] as never;
+      if (method === "get_run") return run as never;
+      if (method === "get_point") return {
+        index: params?.index, artifacts: params?.index === 1 ? { shot_records: {} } : {},
+      } as never;
+      if (method === "read_artifact") return { encoding: "utf-8", text: JSON.stringify({
+        measurements: bindings.map((binding, index) => ({ ...binding, start_ns: index * 2, end_ns: index * 2 + 1 })),
+        records: [[0, 1], [1, 1], [-1, 0]],
+      }) } as never;
+      throw new Error(method);
+    });
+    open("/qec?run=recorded-shots&point=1");
+    expect(await screen.findByText("Recorded phase checks · 2 complete binary shots · 1 skipped or nonbinary")).toBeInTheDocument();
+    const cells = () => within(screen.getByRole("table", { name: "Recorded QEC detector changes" }))
+      .getAllByRole("cell").map(cell => cell.textContent);
+    expect(cells()).toEqual(["0", "1", "1", "1"]);
+    expect(rpc).toHaveBeenCalledWith("read_artifact", { id: run.id, name: "shot_records", index: 1 });
+    fireEvent.change(screen.getByRole("spinbutton", { name: "Recorded shot" }), { target: { value: "3" } });
+    expect(cells()).toEqual(["Skipped", "0", "—", "1"]);
+
+    fireEvent.change(screen.getByRole("combobox", { name: "Point" }), { target: { value: "0" } });
+    expect(await screen.findByText("This point has no retained shot records.")).toBeInTheDocument();
+    expect(screen.queryByRole("table", { name: "Recorded QEC detector changes" })).not.toBeInTheDocument();
+    expect(rpc).not.toHaveBeenCalledWith("read_artifact", { id: run.id, name: "shot_records", index: 0 });
+  });
+
+  it("authors explicit mappings and saves only against the loaded working recipe revision", async () => {
+    runtime.browser = true;
+    const code = {
+      version: 1, name: "Phase checks", qubits: 2, memory_basis: "X",
+      checks: [{ id: "X01", basis: "X", support: [0, 1] }], logical: { X: [0], Z: [0, 1] },
+    };
+    const path = "experiments/mapping.lab.json";
+    const source = "routines/mapping.mlir";
+    const recipe = {
+      name: "Phase memory", target: "device", shots: 16, axes: [],
+      routine: { kind: "mlir", source, entry: "main", options: { clock_ghz: 1 } },
+    };
+    const run = {
+      id: "mapping-run", status: "succeeded", action: "run", recipe, recipe_path: path, source_revision: "source",
+      execution: { mode: "simulator" }, results: [{ index: 0 }],
+    };
+    const identities = [0, 1].map(readout => ({ readout, qudit: 2, iteration: [] }));
+    let revision = "initial";
+    vi.mocked(rpc).mockImplementation(async (method, params) => {
+      if (method === "list_runs") return [run] as never;
+      if (method === "get_run") return run as never;
+      if (method === "get_point") return { index: 0, artifacts: { shot_records: {} } } as never;
+      if (method === "read_file") return (params?.path === source
+        ? { revision: "source" } : { text: JSON.stringify(code) }) as never;
+      if (method === "read_recipe") return {
+        path, revision, recipe: { ...recipe, name: revision === "initial" ? recipe.name : "Renamed phase memory" },
+      } as never;
+      if (method === "read_artifact") return { encoding: "utf-8", text: JSON.stringify({
+        measurements: identities.map((identity, index) => ({ ...identity, start_ns: index * 2, end_ns: index * 2 + 1 })),
+      }) } as never;
+      if (method === "write_recipe") {
+        if (params?.revision !== revision) throw Object.assign(new Error("The experiment changed."), { code: "conflict" });
+        return { path, revision: "mapped", recipe: params.recipe } as never;
+      }
+      throw new Error(method);
+    });
+
+    open("/qec?run=mapping-run&point=0");
+    fireEvent.click(await screen.findByText("Map recorded readouts"));
+    const round1 = await screen.findByRole("combobox", { name: "Round 1, check X01 readout" });
+    expect(round1).toHaveValue("");
+    const save = screen.getByRole("button", { name: "Save readout mapping" });
+    expect(save).toBeDisabled();
+    fireEvent.change(round1, { target: { value: "0" } });
+    fireEvent.change(screen.getByRole("combobox", { name: "Mapping round" }), { target: { value: "1" } });
+    const round2 = screen.getByRole("combobox", { name: "Round 2, check X01 readout" });
+    expect(round2).toHaveValue("");
+    expect(within(round2).getByRole("option", { name: /Readout 0/ })).toBeDisabled();
+    fireEvent.change(round2, { target: { value: "1" } });
+    revision = "new";
+    fireEvent.click(save);
+    expect(await screen.findByRole("alert")).toHaveTextContent("The experiment changed.");
+    fireEvent.click(screen.getByRole("button", { name: "Reload working experiment" }));
+    await screen.findByText("Phase checks · Renamed phase memory");
+    expect(round2).toHaveValue("1");
+    fireEvent.click(save);
+    expect(await screen.findByRole("link", { name: "Open saved experiment in Run" }))
+      .toHaveAttribute("href", "/run?recipe=experiments%2Fmapping.lab.json");
+    expect(rpc).toHaveBeenCalledWith("write_recipe", {
+      path, revision: "new", recipe: {
+        ...recipe, name: "Renamed phase memory", routine: { ...recipe.routine, options: {
+          ...recipe.routine.options, qec_readouts: { version: 1, code, rounds: identities.map(identity => ({ X01: identity })) },
+        } },
+      },
+    });
+    expect(screen.queryByRole("table", { name: "Recorded QEC detector changes" })).not.toBeInTheDocument();
+    expect(rpc).not.toHaveBeenCalledWith("submit", expect.anything());
+  });
+
   it("opens the requested recorded point, shows diagnostics, and clears them when changing points", async () => {
     const run = {
       id: "recorded-decoder-run", action: "run", status: "succeeded",

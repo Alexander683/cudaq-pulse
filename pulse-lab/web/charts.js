@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 export function formatValue(value, digits = 7) {
   if (value === undefined || value === null) return "—";
   if (typeof value === "number") return Number(value.toPrecision(digits)).toString();
@@ -438,7 +441,7 @@ function eventMark(kind) {
   return "pulse";
 }
 
-export function showTimeline(container, events, selected, onSelect) {
+export function showTimeline(container, events, selected, onSelect, options = {}) {
   if (!events.length) {
     const empty = element("div", "empty");
     empty.append(element("p", "", "Compile a routine or select a scheduled result."));
@@ -452,7 +455,7 @@ export function showTimeline(container, events, selected, onSelect) {
   const timed = events.filter(event => event.timed !== false);
   const untimed = events.filter(event => event.timed === false);
   const duration = timed.reduce((end, event) => Math.max(end, event.start + event.duration), 0);
-  const total = duration || 1;
+  const total = Math.max(duration, options.extent ?? 0) || 1;
   const unit = events[0].unit;
   const active = events.find(event => event.index === selected);
   const percent = time => Math.max(0, Math.min(100, time / total * 100));
@@ -528,6 +531,7 @@ export function showTimeline(container, events, selected, onSelect) {
       button.style.setProperty("--event-span", `${Math.max(0, end - start)}%`);
       button.style.setProperty("--event-tier", tier);
       track.append(button);
+      options.decorate?.(event, button, track, total, tier);
     });
     track.style.setProperty("--lane-tiers", tiers.length);
     row.append(track);

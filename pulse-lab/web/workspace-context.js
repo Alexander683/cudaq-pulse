@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 const workspaceId = new URLSearchParams(window.location.search).get("workspace");
 
 export function rpcBody(method, params) {

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 // Surface-17 transmon D1. The target clock is 2 GHz (0.5 ns per cycle).
 // Use the tutorial's 32 ns Gaussian with an 8 ns sigma.
 module @rabi attributes {pulse.param_names = ["amplitude", "detuning_hz"]} {

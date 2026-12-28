@@ -37,7 +37,9 @@ const AppShell = () => {
   const navigate = useNavigate();
   const compilerActive = pathname === "/";
   const [compilerOpened, setCompilerOpened] = useState(compilerActive);
-  const { workspace, entries, loading, error, refresh } = usePulseWorkspace();
+  const routeParams = new URLSearchParams(search);
+  const sharedLink = browserRuntime ? routeParams.get("share") ?? undefined : undefined;
+  const { workspace, entries, loading, error, refresh } = usePulseWorkspace(sharedLink);
   const theme = useExperimentStore((state) => state.theme);
   const fontScale = useExperimentStore((state) => state.fontScale);
   const setFontScale = useExperimentStore((state) => state.setFontScale);
@@ -53,7 +55,6 @@ const AppShell = () => {
   const [recipeRevision, setRecipeRevision] = useState(0);
   const [workspaceDialogOpen, setWorkspaceDialogOpen] = useState(false);
   const starter = entries.find(entry => entry.root === workspace?.root)?.starter;
-  const routeParams = new URLSearchParams(search);
   const proposalId = new URLSearchParams(search).get("proposal") ?? undefined;
   const workspaceReady = Boolean(workspace);
   const connectionLabel = error ? "Workspace unavailable" : workspace ? (browserRuntime ? "Browser CPU" : "Connected") : loading ? "Connecting" : "No workspace open";
@@ -68,7 +69,7 @@ const AppShell = () => {
     if (compilerActive) setCompilerOpened(true);
   }, [compilerActive]);
   useEffect(() => {
-    if (browserRuntime || !workspaceReady || !proposalId) return;
+    if (!workspaceReady || !proposalId) return;
     setAssistantMounted(true);
     setSettingsOpen(false);
     setCopilotOpen(true);
@@ -151,14 +152,14 @@ const AppShell = () => {
           <div className="flex min-w-0 items-center gap-3">
             {theme === "nvidia-retro" ? (
               <img
-                src={import.meta.env.BASE_URL + "nvidia-retro-logo.png"}
+                src={import.meta.env.BASE_URL + "nvidia-retro-logo.jpg"}
                 alt=""
                 aria-hidden="true"
                 className="h-10 sm:h-12"
               />
             ) : theme === "nvidia-light" ? (
               <img
-                src={import.meta.env.BASE_URL + "nvidia-modern-logo.png"}
+                src={import.meta.env.BASE_URL + "nvidia-modern-logo.jpg"}
                 alt=""
                 aria-hidden="true"
                 className="h-9 sm:h-10"
@@ -166,7 +167,7 @@ const AppShell = () => {
               />
             ) : (
               <img
-                src={import.meta.env.BASE_URL + "nvidia-modern-logo.png"}
+                src={import.meta.env.BASE_URL + "nvidia-modern-logo.jpg"}
                 alt=""
                 aria-hidden="true"
                 className="h-9 sm:h-10"
@@ -212,8 +213,13 @@ const AppShell = () => {
           </div>
         </div>
       </header>
-      {workspace ? <LayoutFrame toolbarAction={browserRuntime ? undefined : assistantControl} inspector={browserRuntime ? undefined : assistantPanel}
+      {workspace ? <LayoutFrame toolbarAction={assistantControl} inspector={assistantPanel}
+        detectorSimulation={!routeParams.has("run") && !routeParams.has("point")}
         detectorExamples={Boolean(starter && !routeParams.has("run") && !routeParams.has("point"))}>
+        {routeParams.has("share") && workspace.share_error && <p role="alert"
+          className="mx-3 my-2 break-words rounded border border-[var(--border)] p-2 text-xs text-[var(--danger)]">
+          Could not open the shared experiment. {workspace.share_error}
+        </p>}
         <Suspense
           fallback={
             <div className="space-y-4 p-6 animate-pulse">
@@ -231,10 +237,12 @@ const AppShell = () => {
           <Routes>
             <Route path="/" element={null} />
             <Route path="/run" element={deviceAnchors.has(hash) ? <LegacyRoute to="/device" />
-              : <RunWorkspace toolchain={toolchain} recipeRevision={recipeRevision} />} />
+              : <RunWorkspace key={sharedLink} toolchain={toolchain} recipeRevision={recipeRevision} />} />
             <Route path="/device" element={<DeviceWorkspace workspace={workspace} recipeRevision={recipeRevision} refreshWorkspace={refresh} />} />
-            <Route path="/calibration" element={<CalibrationWorkspace workspace={workspace} toolchain={toolchain} recipeRevision={recipeRevision} />} />
-            <Route path="/qec" element={<DecoderHealth starter={starter} />} />
+            <Route path="/calibration" element={<CalibrationWorkspace workspace={workspace} toolchain={toolchain}
+              recipeRevision={recipeRevision} onRecipeSaved={() => setRecipeRevision(revision => revision + 1)} />} />
+            <Route path="/qec" element={<DecoderHealth starter={starter} workspaceRevision={recipeRevision}
+              onInterpreterSettings={() => toolchain.openSettings("qec_python")} />} />
             {browserRuntime && <Route path="/artifact" element={<BrowserArtifact />} />}
             {/* Legacy redirects */}
             <Route path="/compiler" element={<LegacyRoute to="/" />} />

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 export const partKinds = ["Reference", "Sequencer", "DAC", "ADC", "Tones", "Memory", "Discriminator",
   "DigitalLink", "FineDelay", "Output", "Input", "Stage", "Cable", "Attenuator", "Amplifier"] as const;
 export type PartKind = typeof partKinds[number];
@@ -112,6 +115,27 @@ export function exampleComposition(): Composition {
     ],
     wires: [{ id: "feedback", source: "readout-in", target: "sequencer", via: "digital-link" }],
     measurements: [],
+  };
+}
+
+export function sharedReadoutExample(first: number, second: number): Composition {
+  const example = exampleComposition();
+  const parts = example.parts.map(part => part.id === "probe-out"
+    ? { ...part, fields: { ...part.fields, memory: "probe-memory" } }
+    : part);
+  return {
+    ...example,
+    parts: [...parts,
+      { id: "probe-memory", kind: "Memory", fields: { samples: 65536 } },
+      { id: "return-cable", kind: "Cable", fields: { delay_ns: 4 } },
+    ],
+    lines: [...example.lines.map(line => ({ ...line, carrier: first })),
+      ...example.lines.map(line => ({
+        ...line, id: `${line.id}-2`, carrier: second,
+        stages: line.kind === "return" ? ["return-cable"] : line.stages,
+      })),
+    ],
+    wires: [],
   };
 }
 

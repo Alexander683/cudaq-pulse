@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 import { coordinates, formatValue, metricKeys, plannedConditions, scheduleEvents, showFit, showSweep, showTimeline } from "./charts.js";
 import { installVisualEditor } from "./visual.js";
 import { waveformViewer } from "./waveforms.js";

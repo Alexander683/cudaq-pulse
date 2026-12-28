@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Persist visual programs and link generated source to captured revisions."""
 
 from __future__ import annotations
@@ -5,7 +8,7 @@ from __future__ import annotations
 import difflib
 from pathlib import PurePosixPath
 
-from .workspace import WorkspaceError, content_revision, format_json, json_object
+from .workspace import WorkspaceError, content_revision, format_json, json_object, mapping
 
 
 VISUAL_EXTENSION = ".pulse.json"
@@ -91,6 +94,27 @@ class VisualWorkspace:
 
         return generate_visual(language, validate_visual_document(program), target_options=target_options)
 
+    def _target_context(self, language, path, recipe_path):
+        if language != "mlir" or recipe_path is None:
+            return {}, None
+        from .visual_execution import calibrated_options
+
+        recipe = self.workspace.read_recipe(recipe_path)
+        routine = recipe["recipe"].get("routine")
+        if not isinstance(routine, dict) or routine.get("kind") != "visual" or routine.get("source") != path:
+            raise WorkspaceError("Select an experiment registered against this visual graph.")
+        options = dict(mapping(routine.get("options", {}), "Visual routine options"))
+        options.pop("language", None)
+        options.pop("visual_observations", None)
+        profile_path = options.get("target_profile")
+        profile = self.workspace.read_file(profile_path) if profile_path is not None else None
+        revision = content_revision((recipe["revision"] + (profile["revision"] if profile else "")).encode("ascii"))
+        return calibrated_options(options, profile["text"].encode("utf-8") if profile else None), revision
+
+    def preview(self, language, program, *, target_options=None, graph_path=None, recipe_path=None):
+        settings, _ = self._target_context(language, graph_path, recipe_path)
+        return self.generate(language, program, target_options={**settings, **(target_options or {})})
+
     def _read_optional(self, path):
         try:
             return self.workspace.read_file(path)
@@ -99,11 +123,12 @@ class VisualWorkspace:
                 raise
             return None
 
-    def diff(self, path, revision, language, source=None):
+    def diff(self, path, revision, language, source=None, recipe_path=None):
         saved = self.read(path)
         if saved["revision"] != revision:
             raise WorkspaceError("The visual program changed. Reload it before generating source.", "conflict")
-        emitted = self.generate(language, saved["program"])
+        settings, target_revision = self._target_context(language, path, recipe_path)
+        emitted = self.generate(language, saved["program"], target_options=settings)
         destination = source or emitted["suggested_path"]
         extension = {"python": ".py", "rust": ".rs", "mlir": ".mlir"}.get(language)
         if extension is None or not isinstance(destination, str) or not destination.endswith(extension):
@@ -119,11 +144,15 @@ class VisualWorkspace:
                 pass
         return {**emitted, "path": destination, "visual_path": path, "visual_revision": revision,
                 "current_revision": current["revision"] if current else None, "linked": linked,
+                **({"target_revision": target_revision} if target_revision else {}),
                 "diff": unified_diff(destination, current["text"] if current else "", emitted["text"])}
 
-    def materialize(self, path, revision, language, source=None, source_revision=None):
+    def materialize(self, path, revision, language, source=None, source_revision=None,
+                    recipe_path=None, target_revision=None):
         with self.workspace.lock:
-            emitted = self.diff(path, revision, language, source)
+            emitted = self.diff(path, revision, language, source, recipe_path)
+            if emitted.get("target_revision") != target_revision:
+                raise WorkspaceError("The experiment or target profile changed. Review the generated source again.", "conflict")
             destination = emitted["path"]
             if source_revision != emitted["current_revision"]:
                 raise WorkspaceError("The source exists or changed. Review the source diff before replacing it.", "conflict")

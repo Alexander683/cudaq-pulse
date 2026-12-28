@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 export type AxisValue = number | boolean | string;
 export type Coordinates = Record<string, AxisValue>;
 export type AxisKind = "float" | "integer" | "boolean" | "string";

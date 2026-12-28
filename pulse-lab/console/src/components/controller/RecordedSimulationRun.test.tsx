@@ -1,8 +1,11 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 import { fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, expect, it, vi } from "vitest";
 import { rpc } from "../../pulse/rpc";
-import type { RecordedRun } from "./recordedTypes";
+import type { RecordedPoint, RecordedRun } from "./recordedTypes";
 import RecordedSimulationRun from "./RecordedSimulationRun";
 
 vi.mock("../../pulse/rpc", () => ({ rpc: vi.fn() }));
@@ -12,10 +15,10 @@ const run: RecordedRun = {
   execution: { mode: "simulator", backend: "simulator" },
 };
 
-function open(record: RecordedRun, refresh = vi.fn()) {
+function open(record: RecordedRun, refresh = vi.fn(), point?: RecordedPoint) {
   render(<MemoryRouter initialEntries={["/run?recipe=experiments/working.lab.json&run=captured&point=2#measurements"]}
     future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
-    <RecordedSimulationRun run={record} disabled={false} refresh={refresh} />
+    <RecordedSimulationRun run={record} point={point} disabled={false} refresh={refresh} />
   </MemoryRouter>);
 }
 
@@ -45,4 +48,17 @@ it("links a reproduction to its captured source run", () => {
   open({ ...run, id: "reproduced", reproduced_from: run.id });
   expect(screen.getByRole("link", { name: "Inspect source run captured" }))
     .toHaveAttribute("href", "/run?run=captured&recipe=experiments%2Fworking.lab.json#program");
+});
+
+it("requests a browser motion capture for the inspected compile point", async () => {
+  vi.mocked(rpc).mockRejectedValue(new Error("The captured source changed."));
+  open({ ...run, action: "compile" }, vi.fn(), {
+    index: 2, schedule: { motion_events: [{ line: 0 }] }, artifacts: { scheduled_mlir: { size: 100 } },
+  });
+  const download = screen.getByRole("button", { name: "Download browser motion capture" });
+  expect(download).toHaveAccessibleDescription(/compile-only/);
+  expect(screen.queryByRole("button", { name: "Reproduce simulation" })).not.toBeInTheDocument();
+  fireEvent.click(download);
+  expect(rpc).toHaveBeenCalledWith("export_browser_run", { id: run.id, input_revision: run.input_revision, index: 2 });
+  expect(await screen.findByRole("alert")).toHaveTextContent("The captured source changed.");
 });

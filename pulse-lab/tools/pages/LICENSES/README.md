@@ -9,11 +9,6 @@ The [npm inventory](../npm/index.json) lists the installed production dependency
 
 ## Notices supplied from upstream sources
 
-- [React Three Fiber 8.18.0](react-three-fiber-8.18.0-LICENSE.txt). [Upstream license](https://github.com/pmndrs/react-three-fiber/blob/v8.18.0/LICENSE)
-- [Draco 1.5.7](draco3d-1.5.7-LICENSE.txt). [Upstream license](https://github.com/google/draco/blob/1.5.7/LICENSE)
 - [Victory Vendor 36.9.2](victory-vendor-36.9.2-LICENSE.txt). The npm notice directory also includes its vendored D3 and internmap licenses. [Upstream license](https://github.com/FormidableLabs/victory/blob/v36.9.2/LICENSE.txt)
-- [MediaPipe project license](MediaPipe-LICENSE.txt). The npm package declares Apache-2.0 and omits a license file. The supplemental copy comes from the MediaPipe v0.10.18 source tag. [Upstream license](https://github.com/google-ai-edge/mediapipe/blob/v0.10.18/LICENSE)
-
-The locked maath, react-katex, and stats-gl packages declare MIT in their manifests and omit license files. Their version-specific copyright notices still need confirmation before a public release.
 
 Public redistribution of the inherited NVQ Console source and NVIDIA brand assets requires its own approval and license disposition.

@@ -22,6 +22,7 @@ const KNOWN = {
   schedule: { label: "Schedule JSON", language: "json" },
   controller: { label: "Controller JSON", language: "json" },
   compile_target: { label: "Compile target JSON", language: "json" },
+  python_symbolic_sweep: { label: "Python sweep capture", language: "json" },
 } as const;
 const TRACE = "@trace";
 
@@ -46,6 +47,41 @@ type OutputPanelProps = {
   onSaveMlir: (text: string, run: Run, point?: number) => void;
 };
 const action = "rounded border border-[var(--border)] px-1.5 py-0.5 text-[10px] text-[var(--muted)] hover:text-[var(--text)] hover:bg-[var(--border)] disabled:opacity-50";
+
+function BrowserPythonPoint({ runId, inputRevision, index, sweepAvailable }: {
+  runId: string; inputRevision: string; index: number; sweepAvailable: boolean;
+}) {
+  const [pending, setPending] = useState<"point" | "sweep">();
+  const [error, setError] = useState("");
+
+  async function download(sweep: boolean) {
+    if (pending) return;
+    setError("");
+    setPending(sweep ? "sweep" : "point");
+    try {
+      const bundle = await rpc("export_browser_run", {
+        id: runId, input_revision: inputRevision, index, ...(sweep && { sweep: true }),
+      });
+      const url = URL.createObjectURL(new Blob([JSON.stringify(bundle)], { type: "application/json" }));
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `pulse-python-${runId.slice(0, 12)}-${sweep ? "sweep" : `point-${index + 1}`}.json`;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (reason) { setError(describeError(reason)); }
+    finally { setPending(undefined); }
+  }
+
+  return <>
+    <button type="button" className={action} disabled={Boolean(pending)} onClick={() => void download(false)}>
+      {pending === "point" ? "Preparing browser point…" : `Download Python browser point ${index + 1}`}
+    </button>
+    {sweepAvailable && <button type="button" className={action} disabled={Boolean(pending)} onClick={() => void download(true)}>
+      {pending === "sweep" ? "Preparing browser sweep…" : "Download Python browser sweep"}
+    </button>}
+    {error && <span role="alert" className="text-[var(--danger)]">{error}</span>}
+  </>;
+}
 
 function mapLocation(path: string | undefined, line: unknown, run: Run): SourceLocation | undefined {
   if (!path || !Number.isSafeInteger(line) || Number(line) < 1) return;
@@ -120,6 +156,9 @@ const OutputPanel = ({ result, busy, error, source, revision, recipeRevision, sa
   const [selectedLine, setSelectedLine] = useState(1);
   const [copyState, setCopyState] = useState("");
   const run = result?.run;
+  const routine = run?.recipe?.routine;
+  const python = routine?.kind === "python" || (routine?.kind === "visual" && routine.options?.language === "python");
+  const browserPoint = result?.pointIndex ?? run?.point_index;
   const choices = useMemo<Choice[]>(() => {
     if (!run) return [];
     const names = Object.keys(run.artifacts ?? {});
@@ -267,6 +306,11 @@ const OutputPanel = ({ result, busy, error, source, revision, recipeRevision, sa
           <button type="button" className={action} onClick={() => onSaveMlir(artifact.text, run, result?.pointIndex)}>
             Save MLIR source
           </button>
+        )}
+        {!browserRuntime && python && run.action === "compile" && run.execution?.mode === "simulator" && run.status === "succeeded" && run.input_revision &&
+          browserPoint !== undefined && run.artifacts?.scheduled_mlir && !run.schedule?.motion_events?.length && !run.schedule?.truncated && (
+          <BrowserPythonPoint key={`${run.id}:${browserPoint}`} runId={run.id} inputRevision={run.input_revision} index={browserPoint}
+            sweepAvailable={Boolean(run.artifacts.python_symbolic_sweep)} />
         )}
         {visible[selectedLine - 1]?.source && <button className={action} onClick={() => onOpen(selectedLine)}>Source line</button>}
         {run.schedule && <button type="button" className={action} onClick={() => onController(run, result?.pointIndex)}>Inspect recorded run</button>}

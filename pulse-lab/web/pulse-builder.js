@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 import { installVisualEditor } from "./visual.js";
 import { rpcBody } from "./workspace-context.js";
 
@@ -64,12 +67,18 @@ async function refresh() {
 }
 
 async function graphFor(source) {
-  if (source?.endsWith(".pulse.json") && files.some(item => item.path === source)) return {path: source};
+  if (source?.endsWith(".pulse.json")) {
+    if (!files.some(item => item.path === source)) await refresh();
+    return files.some(item => item.path === source) ? {path: source} : null;
+  }
   if (!source || !/\.(py|rs|mlir)$/i.test(source)) return null;
   try {
     const file = await rpc("read_file", {path: source + ".pulsemap.json"});
     const link = JSON.parse(file.text);
-    if (link.source === source && files.some(item => item.path === link.path)) return link;
+    if (link.source === source) {
+      if (!files.some(item => item.path === link.path)) await refresh();
+      if (files.some(item => item.path === link.path)) return link;
+    }
   } catch { /* Handwritten source has no visual mapping. */ }
   return null;
 }
@@ -87,11 +96,11 @@ const builder = installVisualEditor(root, {
   rpc, status, refresh, files: () => files, recipes: () => recipes, activeProgram: () => active,
   languages: browserRuntime ? ["mlir"] : undefined,
   graphRoutines: () => visualExecution,
-  visualContext: browserRuntime ? path => {
+  visualContext: path => {
     const matching = recipes.filter(item => item.kind === "visual" && item.source === path);
     const recipe = matching.find(item => item.path === selectedRecipe) ?? (matching.length === 1 ? matching[0] : null);
     return recipe ? {recipe_path: recipe.path} : {};
-  } : undefined,
+  },
   openSource: path => tell("open-source", path),
   registerRoutine: (path, metadata) => tell("register", {
     path,
@@ -137,6 +146,8 @@ async function selectSource(source, recording) {
       showContext(undefined);
       return;
     }
+    if (selectedRecipe && !recipes.some(item => item.path === selectedRecipe)) await refresh();
+    if (generation !== sourceRequest) return;
     const linked = await graphFor(source);
     if (generation !== sourceRequest) return;
     const next = linked?.path ?? (builder.snapshot ? workingPath : null);
@@ -157,6 +168,7 @@ window.addEventListener("message", async event => {
     pendingRpc.get(request)(event.data);
     pendingRpc.delete(request);
   } else if (action === "context") {
+    const recipeChanged = recipe !== selectedRecipe;
     selectedRecipe = recipe;
     document.documentElement.dataset.theme = theme === "nvidia-light" || theme === "nvidia-retro" ? "light" : "dark";
     document.documentElement.dataset.appearance = theme ?? "nvidia";
@@ -172,7 +184,7 @@ window.addEventListener("message", async event => {
       recording?.operation !== desiredRecording?.operation || recording?.point !== desiredRecording?.point;
     desiredSource = source;
     desiredRecording = recording;
-    if (initialized && selectionChanged) await selectSource(source, recording);
+    if (initialized && (selectionChanged || recipeChanged)) await selectSource(source, recording);
   }
 });
 

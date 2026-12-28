@@ -1,4 +1,7 @@
-type Basis = "X" | "Z";
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+export type Basis = "X" | "Z";
 type Coordinate = readonly [x: number, y: number];
 type Bit = 0 | 1;
 
@@ -10,6 +13,8 @@ export type DetectorRound = InputRound & { number: number; rows: DetectorRow[] }
 export type StarterFixture = {
   name: string; experiment: string; code: string; description: string; source: string;
   qubits: Coordinate[]; checks: Stabilizer[]; rounds: DetectorRound[];
+  logical: Record<Basis, readonly number[]>;
+  memoryBasis: Basis;
 };
 
 const repository = "https://github.com/NVIDIA/cudaq-qec/blob/3e2180bc13a0ccb4db1ccb06d345a554a2aa5c38/";
@@ -72,6 +77,7 @@ const fixtures: Record<string, StarterFixture> = {
     description: "A bit flip on the center data qubit changes the neighboring Z-check outcomes.",
     source: `${repository}libs/qec/python/tests/test_surface_code.py#L52-L109`,
     qubits: surfaceQubits, checks: surfaceChecks,
+    logical: { X: [0, 1, 2], Z: [0, 3, 6] }, memoryBasis: "Z",
   }, [
     { label: "Reference outcomes" }, { label: "Data fault · X on q4", fault: { kind: "data", qubit: 4, pauli: "X" } },
     { label: "Readout fault · Z0 outcome flips", fault: { kind: "measurement", check: "Z0" } }, { label: "Readout recovers" },
@@ -81,15 +87,17 @@ const fixtures: Record<string, StarterFixture> = {
     description: "A phase flip changes the X checks whose four-qubit support includes the affected atom.",
     source: `${repository}libs/qec/lib/codes/steane.cpp#L29-L34`,
     qubits: [[20, 43], [40, 43], [60, 43], [80, 43], [30, 61], [50, 61], [70, 61]], checks: steaneChecks,
+    logical: { X: [0, 1, 2, 3, 4, 5, 6], Z: [0, 1, 2, 3, 4, 5, 6] }, memoryBasis: "X",
   }, [
     { label: "Reference outcomes" }, { label: "Data fault · Z on q5", fault: { kind: "data", qubit: 5, pauli: "Z" } },
     { label: "Readout fault · X0 outcome flips", fault: { kind: "measurement", check: "X0" } }, { label: "Readout recovers" },
   ]),
   "cat-qubits": makeFixture({
     name: "Cat Qubits", experiment: "X-basis repetition checks", code: 'get_code("repetition", distance=3)',
-    description: "The stock code supplies adjacent ZZ checks. This example uses the same neighbors in the X basis to illustrate how a logical phase flip on the middle cat qubit changes both parities.",
+    description: "The stock code supplies adjacent ZZ checks. This example uses the same neighbors in the X basis. A phase fault on the middle cat qubit changes both parities.",
     source: `${repository}libs/qec/lib/codes/repetition.cpp#L37-L48`,
     qubits: [[17, 63], [50, 63], [83, 63]], checks: repetitionChecks,
+    logical: { X: [0], Z: [0, 1, 2] }, memoryBasis: "X",
   }, [
     { label: "Reference outcomes" }, { label: "Data fault · Z on q1", fault: { kind: "data", qubit: 1, pauli: "Z" } },
     { label: "Readout fault · X0 outcome flips", fault: { kind: "measurement", check: "X0" } }, { label: "Readout recovers" },
@@ -100,6 +108,8 @@ export function starterDetectorFixture(starter: string | undefined) {
   const key = starter === "transmon-rabi" ? "transmons" : starter ?? "";
   return Object.prototype.hasOwnProperty.call(fixtures, key) ? fixtures[key] : undefined;
 }
+
+export const detectorCodeOptions = Object.entries(fixtures);
 
 export function detectorSupport(check: Stabilizer) {
   return check.support.map(qubit => `${check.basis}${qubit}`).join(" · ");

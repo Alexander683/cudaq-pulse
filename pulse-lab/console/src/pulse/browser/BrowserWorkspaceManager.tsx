@@ -1,12 +1,18 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 import { useState, type FormEvent } from "react";
 import Panel from "../../components/common/Panel";
 import { rpc } from "../rpc";
 import { labRoot } from "../runtimeMode";
 import { type WorkspaceEntry, workspaceUrl } from "../Workspace";
+import WorkspaceDownload from "../WorkspaceDownload";
+import { workspaceBundleFromFile, type WorkspaceBundle } from "../workspaceTransfer";
 
-type Mode = "blank" | "folder" | "bundle";
+type Mode = "blank" | "folder" | "bundle" | "workspace";
 type ProjectFile = { path: string; text: string };
-type Source = { kind: "folder"; files: ProjectFile[]; skipped: number } | { kind: "bundle"; payload: string; name: string };
+type Source = { kind: "folder"; files: ProjectFile[]; skipped: number } | { kind: "bundle"; payload: string; name: string } |
+  { kind: "workspace"; bundle: WorkspaceBundle };
 type Management = { id: string; kind: "rename"; name: string } | { id: string; kind: "delete" };
 
 const field = "min-w-0 rounded-md border border-[var(--border)] bg-[var(--bg)] px-2 py-1.5 text-xs text-[var(--text)] disabled:opacity-50";
@@ -22,7 +28,7 @@ async function projectFiles(picked: File[]) {
     if (!path.length || file.size > 2 * 1024 * 1024 || path.some(name => name.startsWith(".")) ||
         path.slice(0, -1).some(name => generatedDirectories.has(name))) continue;
     try {
-      const text = new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer());
+      const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(await file.arrayBuffer());
       if (!text.includes("\0")) files.push({ path: path.join("/"), text });
     } catch { /* Binary files remain in the selected local folder. */ }
   }
@@ -59,6 +65,10 @@ export default function BrowserWorkspaceManager({ entries, currentRoot, onChange
         if (!accepted.length) throw new Error("The folder contains no supported UTF-8 project files.");
         setName(current => current || files[0].webkitRelativePath.split("/")[0]);
         setSource({ kind: "folder", files: accepted, skipped: files.length - accepted.length });
+      } else if (mode === "workspace") {
+        const bundle = await workspaceBundleFromFile(files[0]);
+        setName(current => current || bundle.name);
+        setSource({ kind: "workspace", bundle });
       } else {
         const file = files[0];
         if (file.size > 5 * 1024 * 1024) throw new Error("Choose a Pulse Lab bundle under 5 MiB.");
@@ -79,6 +89,7 @@ export default function BrowserWorkspaceManager({ entries, currentRoot, onChange
       const entry = await rpc<WorkspaceEntry & { default_recipe?: string }>("create_browser_workspace", {
         mode, name, files: source?.kind === "folder" ? source.files : undefined,
         payload: source?.kind === "bundle" ? source.payload : undefined,
+        bundle: source?.kind === "workspace" ? source.bundle : undefined,
       });
       window.location.assign(workspaceUrl(entry.id, entry.default_recipe ? "/run" : "/"));
     } catch (cause) { setCreationError(messageOf(cause)); }
@@ -115,11 +126,12 @@ export default function BrowserWorkspaceManager({ entries, currentRoot, onChange
           <select className={field} value={mode} onChange={event => selectMode(event.target.value as Mode)} disabled={blocked}>
             <option value="blank">Blank project</option>
             <option value="folder">Local project folder</option>
+            <option value="workspace">Pulse Lab workspace bundle</option>
             <option value="bundle">Pulse Lab experiment bundle</option>
           </select>
         </label>
         {mode !== "blank" && <label className="grid min-w-0 gap-1">
-          {mode === "folder" ? "Project folder" : "Experiment bundle"}
+          {mode === "folder" ? "Project folder" : mode === "workspace" ? "Workspace bundle" : "Experiment bundle"}
           <input key={mode} className={field} type="file" disabled={blocked}
             {...(mode === "folder" ? { webkitdirectory: "", multiple: true } : { accept: ".json,application/json" })}
             onChange={event => { void choose(Array.from(event.currentTarget.files ?? [])); }} />
@@ -129,6 +141,9 @@ export default function BrowserWorkspaceManager({ entries, currentRoot, onChange
           {source.skipped > 0 && ` ${source.skipped.toLocaleString()} hidden, generated, binary, or oversized files skipped.`}
         </p>}
         {source?.kind === "bundle" && <p role="status" className="break-all text-[var(--muted)]">{source.name} selected.</p>}
+        {source?.kind === "workspace" && <p role="status" className="break-words text-[var(--muted)]">
+          {source.bundle.name} · {source.bundle.files.length.toLocaleString()} saved files
+        </p>}
         {creationError && <p role="alert" className="break-words text-[var(--danger)]">{creationError}</p>}
         <button type="submit" className={primary} disabled={blocked || !name.trim() || (mode !== "blank" && source?.kind !== mode)}>
           {mode === "blank" ? "Create project" : "Import project"}
@@ -147,6 +162,7 @@ export default function BrowserWorkspaceManager({ entries, currentRoot, onChange
               </div> : <a href={workspaceUrl(project.id)} className="break-words text-sm font-semibold hover:text-[var(--accent)]"
                 aria-disabled={blocked || undefined} onClick={event => { if (blocked) event.preventDefault(); }}>{project.name}</a>}
               <div className="flex flex-wrap gap-2">
+                <WorkspaceDownload project={project} className={action} disabled={blocked} />
                 <button type="button" className={action} aria-label={`Rename ${project.name}`} disabled={blocked}
                   onClick={() => { setManagement({ id: project.id, kind: "rename", name: project.name }); setManagementError(""); }}>Rename</button>
                 <button type="button" className={action} aria-label={`Delete ${project.name}`} disabled={blocked}
@@ -170,6 +186,9 @@ export default function BrowserWorkspaceManager({ entries, currentRoot, onChange
             </form>}
           </li>)}
         </ul>}
+      {projects.length > 0 && <p className="mt-3 text-xs text-[var(--muted)]">
+        Open a downloaded workspace in the local Lab to run its Python and Rust sources.
+      </p>}
     </Panel>
   </div>;
 }

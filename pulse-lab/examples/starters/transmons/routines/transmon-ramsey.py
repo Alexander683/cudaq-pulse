@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Sweep the second rotation's phase after a 60 ns Ramsey wait."""
 
 import cudaq_pulse as pulse

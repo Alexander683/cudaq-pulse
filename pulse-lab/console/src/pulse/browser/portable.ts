@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 import type { Recipe } from "../../components/sweeps/sweepData";
 
 export interface PortableExperiment {
@@ -5,6 +8,7 @@ export interface PortableExperiment {
   recipe: Recipe;
   source: string;
   target?: string;
+  electronics?: string;
 }
 
 export function portableExperiment(value: unknown): PortableExperiment {
@@ -13,7 +17,9 @@ export function portableExperiment(value: unknown): PortableExperiment {
   if (!document || document.format !== "cudaq-pulse.lab.experiment/1" ||
       typeof document.source !== "string" || (routine?.kind !== "mlir" && (routine?.kind !== "visual" || routine.options?.language !== "mlir")) ||
       !document.recipe?.name?.trim() || (document.recipe.backend && document.recipe.backend !== "simulator") ||
-      (document.target !== undefined && typeof document.target !== "string")) {
+      (document.target !== undefined && typeof document.target !== "string") ||
+      (document.electronics !== undefined && typeof document.electronics !== "string") ||
+      (routine.options?.control_composition !== undefined && document.electronics === undefined)) {
     throw new Error("Choose a Pulse Lab bundle containing a visual or Pulse MLIR program and its simulation recipe.");
   }
   return document as PortableExperiment;

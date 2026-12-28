@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Connect a project's Python environment and CUDA-Q Pulse routines to Lab."""
 
 import ast
@@ -15,6 +18,8 @@ from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 from pulselab.observations import simulation_observations
+from pulselab.python_sweep import ARTIFACT as SYMBOLIC_SWEEP, eligible_device, eligible_schedule, lower_and_capture
+from pulselab.workspace import TEXT_LIMIT
 
 
 MAX_DISPLAY_EVENTS = 20_000
@@ -124,7 +129,7 @@ def routine_source_hints(root, routine):
             for name, lines in calls.items() if len(lines) == 1}
 
 
-def motion_events(program, clock, source_hints):
+def motion_rows(program, clock, source_hints):
     """Read scheduled moves and move-line waits omitted by the pulse-event API."""
     if not getattr(program._module, "moves", False):
         return
@@ -132,19 +137,21 @@ def motion_events(program, clock, source_hints):
     moving_lines = {index: row[1] for index, row in enumerate(lines) if row[0] == "move"}
     identifiers = itertools.count()
 
-    def walk(segment, loops=(), arms=()):
+    def walk(segment, parents=()):
         for node in segment:
             operation = node[0]
             if operation == "for":
-                yield from walk(node[2], (*loops, node[1]), arms)
+                yield from walk(node[2], (*parents, ("loop", node[1])))
                 continue
             if operation == "if":
-                yield from walk(node[1], loops, (*arms, "then"))
-                yield from walk(node[2], loops, (*arms, "else"))
+                yield from walk(node[1], (*parents, ("branch", "then")))
+                yield from walk(node[2], (*parents, ("branch", "else")))
                 continue
             if operation not in {"move", "wait"} or node[2] not in moving_lines:
                 continue
             number, line, start, length, shifts = node[1], node[2], node[4], node[5], node[6]
+            loops = tuple(value for kind, value in parents if kind == "loop")
+            arms = tuple(value for kind, value in parents if kind == "branch")
             event = {"id": f"motion-{next(identifiers)}", "operation": operation,
                      "channel": f"move.{moving_lines[line]}", "line": line, "qudit": None,
                      "start_cycles": start, "duration_cycles": length,
@@ -157,7 +164,15 @@ def motion_events(program, clock, source_hints):
                                   for qudit, start_site, end_site in zip(*node[8:11], strict=True)]
             if operation in source_hints:
                 event["source"] = source_hints[operation]
-            yield event
+            motion = None
+            if operation == "move" and 0 not in loops:
+                line = moving_lines[line]
+                offsets = iter(shifts)
+                context = [{"kind": kind, "trips": value, "shift_cycles": next(offsets, None)} if kind == "loop"
+                           else {"kind": kind, "arm": value} for kind, value in parents]
+                motion = {**event, "kind": "move", "line": line, "context": context,
+                          "channel": f"motion line {line}" if line is not None else "motion"}
+            yield event, motion
 
     yield from walk(nodes)
 
@@ -201,12 +216,15 @@ def scheduled(program, source_hints):
             timed["source"] = source_hints[event.kind]
         events.append(timed)
     available = MAX_DISPLAY_EVENTS - len(events)
-    supplemental = itertools.chain(motion_events(program, clock, source_hints), acquisition_events(program, clock, source_hints))
+    supplemental = itertools.chain(motion_rows(program, clock, source_hints),
+                                   ((row, None) for row in acquisition_events(program, clock, source_hints)))
     windows = list(itertools.islice(supplemental, available + 1))
-    events.extend(windows[:available])
+    events.extend(row for row, _ in windows[:available])
+    motion = [move for _, move in windows[:available] if move is not None]
     duration = float(program.duration)
     return {"clock_ghz": clock, "duration_cycles": round(duration * clock), "duration_ns": duration,
-            "events": events, "truncated": len(program.schedule) > MAX_DISPLAY_EVENTS or len(windows) > available}
+            "events": events, "motion_events": motion,
+            "truncated": len(program.schedule) > MAX_DISPLAY_EVENTS or len(windows) > available}
 
 
 def write_artifacts(program, schedule, directory, options):
@@ -229,7 +247,11 @@ def write_artifacts(program, schedule, directory, options):
     for level in options.get("ir_levels", ["pulse"]):
         if level not in {"pulse", "qop", "cudm", "llvm"}:
             raise ValueError(f"Unknown IR level {level!r}")
-        write("scheduled_mlir" if level == "pulse" else level, "mlir", lambda: program.mlir(level))
+        write(
+            "scheduled_mlir" if level == "pulse" else level,
+            "mlir",
+            lambda level=level: program.mlir(level),
+        )
     if options.get("controller_export", True):
         controller = dict(options.get("controller", {}))
         if options.get("sample_rate_ghz") is not None:
@@ -361,23 +383,43 @@ def run(request):
     action = request["action"]
     if action not in {"compile", "run"}:
         raise ValueError(f"Unknown Python operation: {action}")
+    sweep_axes = [axis["name"] for axis in request.get("recipe", {}).get("axes", [])]
+    capture_sweep = False
+    system_file = options.get("system_file")
+    if (action == "compile" and sweep_axes and isinstance(system_file, str) and system_file.endswith(".json")
+            and not request.get("visual_source") and not options.get("system_factory")
+            and not options.get("control_composition")):
+        profile = json.loads(_contained(root, system_file).read_text(encoding="utf-8"))
+        capture_sweep = eligible_device(profile)
     results = []
     warnings = []
     source_hints = routine_source_hints(root, routine)
     for index, point in enumerate(request.get("points", [request["point"]])):
         keyword = dict(options.get("kwargs", {})) | point
-        program = entry.lower(*positional, **keyword)
+        if capture_sweep:
+            program, symbolic = lower_and_capture(entry, positional, keyword, sweep_axes)
+        else:
+            program, symbolic = entry.lower(*positional, **keyword), None
         schedule = scheduled(program, source_hints)
         result = {"point": point, "schedule": schedule, "metrics": {}}
         keep_artifacts = index == 0 or options.get("artifacts_per_point", False)
         if keep_artifacts:
-            result["artifacts"], diagnostics = write_artifacts(program, schedule, directory / f"point-{index:05d}", options)
+            point_directory = directory / f"point-{index:05d}"
+            result["artifacts"], diagnostics = write_artifacts(program, schedule, point_directory, options)
+            if symbolic is not None and eligible_schedule(schedule):
+                encoded = json.dumps(symbolic, ensure_ascii=False, allow_nan=False).encode("utf-8")
+                if len(encoded) <= TEXT_LIMIT:
+                    artifact = point_directory / f"{SYMBOLIC_SWEEP}.json"
+                    artifact.write_bytes(encoded)
+                    result["artifacts"][SYMBOLIC_SWEEP] = str(Path(point_directory.name) / artifact.name)
             warnings.extend(diagnostics)
         if action == "run":
             simulation = pulse.simulate(program, **sim_options)
             qudits = tuple(simulation.qudits)
             qudit = metric_qudit if metric_qudit is not None else qudits[0] if qudits else None
+            result["simulation_modes"] = [int(carrier) for carrier in qudits]
             if qudit is not None:
+                result["population_qudit"] = int(qudit)
                 result["metrics"]["population"] = float(simulation.level_population(metric_level, qudit))
             result["metrics"]["simulated_duration_ns"] = float(simulation.times_ns[1] - simulation.times_ns[0])
             if observations:

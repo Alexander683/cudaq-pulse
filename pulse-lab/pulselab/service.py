@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Shared API used by the local app, CLI and MCP bridge."""
 
 import base64
@@ -11,14 +14,16 @@ import uuid
 from pathlib import Path
 from urllib.parse import urlencode
 
+from . import rust_recorder
 from .agent import Proposals
 from .analysis import Calibrations, analyze_run
 from .authoring import generate_routine
+from .qec_sdk_worker import STOCK_CODES, validate_decoder_report
 from .runner import RunManager
 from .toolchain import check_hardware_command, check_toolchain, python_command, worker_environment
 from .visual_execution import lower_visual
 from .visual_workspace import VisualWorkspace
-from .workspace import PROJECT_FILE, TEXT_LIMIT, Workspace, format_json, json_object, mapping, string
+from .workspace import ADAPTER_NAME, PROJECT_FILE, TEXT_LIMIT, Workspace, format_json, json_object, mapping, resolved_points, string
 
 
 APP_DIR = Path(__file__).resolve().parents[1]
@@ -39,6 +44,7 @@ class Service:
         self.state.mkdir(parents=True, exist_ok=True)
         self.lock = threading.RLock()
         self.hardware_tickets = {}
+        self.recorders = rust_recorder.RecorderBuilder()
         self.runs = RunManager(self.workspace, self.state / "runs", native_worker=APP_DIR / "native" / "worker.py")
         self.visuals = VisualWorkspace(self.workspace, self.runs)
         self.proposals = Proposals(self.workspace, self.runs, self.state / "proposals")
@@ -55,15 +61,21 @@ class Service:
             "create_recipe": self.create_recipe,
             "validate": self.validate,
             "toolchain_readiness": self.toolchain_readiness,
+            "check_qec_decoder": self.check_qec_decoder,
             "preview_control_composition": self.preview_control_composition,
             "attach_control_composition": self.attach_control_composition,
             "capabilities": self.capabilities,
             "submit": self.submit,
             "reproduce_run": self.reproduce_run,
             "export_browser_run": self.export_browser_run,
+            "export_iq_recording": lambda id, index, input_revision: self.runs.iq_recording(id, index, input_revision),
             "compile_source": self.compile_source,
+            "rust_recorder_status": lambda: rust_recorder.status(self.workspace),
+            "install_rust_recorder_example": lambda: rust_recorder.install_example(self.workspace),
+            "build_rust_recorder": self.build_rust_recorder,
             "hardware_preflight": self.hardware_preflight,
             "hardware_adapters": self.hardware_adapters,
+            "create_hardware_adapter_script": self.create_hardware_adapter_script,
             "save_hardware_adapter": self.save_hardware_adapter,
             "check_hardware_adapter": self.check_hardware_adapter,
             "select_hardware_adapter": self.select_hardware_adapter,
@@ -79,7 +91,7 @@ class Service:
             "list_visuals": self.visuals.list,
             "read_visual": self.visuals.read,
             "save_visual": self.visuals.save,
-            "generate_visual": self.visuals.generate,
+            "generate_visual": self.visuals.preview,
             "visual_diff": self.visuals.diff,
             "materialize_visual": self.visuals.materialize,
             "read_run_visual": self.visuals.read_run,
@@ -108,13 +120,54 @@ class Service:
             inspect.signature(action).bind(**params)
         except TypeError as exc:
             raise ApiError(str(exc), "invalid_params") from exc
+        if method == "build_rust_recorder":
+            return action(**params)
         with self.lock:
             return action(**params)
+
+    def build_rust_recorder(self, source, source_revision, target, target_revision):
+        with self.lock:
+            inputs = rust_recorder.snapshot(self.workspace, source, source_revision, target, target_revision)
+        return self.recorders.build(*inputs)
 
     def validate(self, path=None, recipe=None):
         if recipe is None and path is None:
             raise ApiError("Provide a recipe path or recipe object")
         return self.workspace.validate(recipe if recipe is not None else path)
+
+    def check_qec_decoder(self, code, basis):
+        if not isinstance(code, str) or code not in STOCK_CODES or basis not in ("X", "Z"):
+            raise ApiError("Choose a stock QEC code and an X or Z memory basis.")
+        profile = self.workspace._read_config().get("environment", {})
+        python = python_command(profile, self.workspace.root, interpreter="qec_python")
+        environment = worker_environment(profile)
+        environment["PYTHONPATH"] = os.pathsep.join(
+            [str(APP_DIR), *filter(None, [environment.get("PYTHONPATH")])],
+        )
+        try:
+            process = subprocess.run(
+                [python, "-m", "pulselab.qec_sdk_worker"],
+                cwd=APP_DIR, env=environment, input=json_bytes({"code": code, "basis": basis}),
+                capture_output=True, timeout=20, check=True,
+            )
+        except subprocess.TimeoutExpired as error:
+            raise ApiError("The selected Python did not finish the CUDA-Q QEC decoder check.", "qec_sdk_timeout") from error
+        except OSError as error:
+            raise ApiError("Could not start the selected Python. Check the CUDA-Q QEC interpreter in Project environment.", "qec_sdk_failed") from error
+        except subprocess.CalledProcessError as error:
+            raise ApiError("The selected Python could not run the CUDA-Q QEC decoder check.", "qec_sdk_failed") from error
+        try:
+            response = json.loads(process.stdout)
+        except (UnicodeDecodeError, ValueError) as error:
+            raise ApiError("The selected Python returned an invalid QEC result.", "qec_sdk_failed") from error
+        if not isinstance(response, dict):
+            raise ApiError("The selected Python returned an invalid QEC result.", "qec_sdk_failed")
+        if isinstance(response.get("error"), str) and isinstance(response.get("code"), str):
+            raise ApiError(response["error"], response["code"])
+        try:
+            return validate_decoder_report(response.get("result"), code)
+        except ValueError as error:
+            raise ApiError(f"The selected Python returned an invalid QEC result. {error}", "qec_sdk_failed") from error
 
     def preview_control_composition(self, document, recipe_path=None):
         recipe = self.workspace.read_recipe(recipe_path)["recipe"] if recipe_path is not None else None
@@ -161,7 +214,7 @@ class Service:
             raise ApiError(response["error"], "composition_invalid")
         return response["result"]
 
-    def attach_control_composition(self, path, revision, composition):
+    def attach_control_composition(self, path, revision, composition, composition_revision=None):
         revision = string(revision, "Recipe revision")
         if not string(composition, "Electronics composition path").endswith(".electronics.json"):
             raise ApiError("Choose a saved .electronics.json composition.")
@@ -169,6 +222,8 @@ class Service:
         if saved["revision"] != revision:
             raise ApiError("The experiment changed. Reload it before attaching a composition.", "conflict")
         record = self.workspace.read_file(composition)
+        if composition_revision is not None and composition_revision != record["revision"]:
+            raise ApiError("The saved composition changed. Reopen it before attaching.", "conflict")
         document = json_object(record["text"], "Electronics composition")
         recipe = saved["recipe"]
         routine = recipe["routine"]
@@ -215,6 +270,13 @@ class Service:
         return {"revision": revision, "adapters": adapters,
                 "python": python_command(config.get("environment", {}), self.workspace.root)}
 
+    def create_hardware_adapter_script(self, name):
+        name = string(name, "Hardware adapter name")
+        if not ADAPTER_NAME.fullmatch(name):
+            raise ApiError("Hardware adapter names must start with a letter and use letters, digits, underscores or hyphens.")
+        template = APP_DIR / "examples" / "hardware-adapter.py"
+        return self.workspace.create_file(f"adapters/{name}.py", template.read_text(encoding="utf-8"))
+
     def save_hardware_adapter(self, name, revision, adapter, replace=False):
         name = string(name, "Hardware adapter name")
         string(revision, "Project revision")
@@ -257,9 +319,23 @@ class Service:
             raise ApiError("Too many pending hardware preflights. Wait for older previews to expire.")
         token = uuid.uuid4().hex
         expires = 120
+        recipe = preflight["recipe"]
+        points = resolved_points(recipe)
+        request_preview = {
+            "format": "cudaq-pulse.lab.adapter-request-preview/1",
+            "input_revision": preflight["input_revision"],
+            "point_count": len(points),
+            "request": {
+                "version": 1, "action": "run", "backend": recipe["backend"], "target": recipe["target"],
+                "shots": recipe.get("shots", 1), "calibration": recipe.get("calibration"),
+                "routine": preflight.get("lowered_routine", recipe["routine"]),
+                "point": points[0], "points": points[:3],
+            },
+            "runtime_fields": ["project_root", "artifacts_dir", "progress_path", "partial_results_path", "environment", "recipe"],
+        }
         self.hardware_tickets[token] = {"path": path, "revision": revision, "input_revision": preflight["input_revision"],
                                         "expires": now + expires}
-        return {**preflight, "approval": token, "expires_in_seconds": expires}
+        return {**preflight, "approval": token, "expires_in_seconds": expires, "request_preview": request_preview}
 
     def submit(self, path, action="run", revision=None, point_index=None, approval=None):
         if approval is None:
@@ -274,8 +350,8 @@ class Service:
     def reproduce_run(self, id, input_revision):
         return self.runs.reproduce(id, input_revision)
 
-    def export_browser_run(self, id, input_revision, index=None):
-        return self.runs.browser_bundle(id, input_revision, index)
+    def export_browser_run(self, id, input_revision, index=None, sweep=False):
+        return self.runs.browser_bundle(id, input_revision, index, sweep=sweep)
 
     def compile_source(self, path, revision, source, source_revision, text, point_index=None):
         if not isinstance(revision, str) or not revision:
@@ -310,7 +386,7 @@ class Service:
         kinds = [operation["kind"] for operation in self.visuals.catalog()["operations"]]
         return {
             "api_version": 1,
-            "compiler_explorer": {"source_drafts": True},
+            "compiler_explorer": {"source_drafts": True, "rust_recorder_build": True},
             "routine_adapters": {
                 "visual": {"execution": "saved graph lowered with the selected project compiler", "visual_authoring": kinds,
                            "source_editing": True, "lowerings": ["rust", "python"]},

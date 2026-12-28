@@ -1,8 +1,13 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 import { useEffect, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import { rpc } from "../../pulse/rpc";
 import { browserRuntime } from "../../pulse/runtimeMode";
 import type { Workspace } from "../../pulse/Workspace";
 import Panel from "../common/Panel";
+import { formatValue, record, requestedControllerPartition, scalar, sharedOutput } from "../controller/recordedTypes";
 import type { RecipeFile } from "../sweeps/sweepData";
 import ControlWiringCanvas from "./ControlWiringCanvas";
 import type { WiringSelection } from "./controlWiring";
@@ -12,7 +17,7 @@ import {
 } from "./ControlCompositionFields";
 import {
   blankComposition, compositionExtension, createPart, defaultCompositionPath, exampleComposition,
-  lineLabels, nextId, parseComposition, renamePart,
+  lineLabels, nextId, parseComposition, renamePart, sharedReadoutExample,
   type Composition, type CompositionPreview, type PartKind,
 } from "./controlComposition";
 
@@ -63,9 +68,74 @@ function Connections({ document }: { document: Composition }) {
   </ul>;
 }
 
-function DerivedSystem({ preview }: { preview: CompositionPreview }) {
+function RackControllers({ controllers, experiment }: { controllers: unknown[]; experiment: RecipeFile | null }) {
+  const options = experiment?.recipe.routine.options;
+  const requested = requestedControllerPartition(options);
+  let selection = requested === undefined ? "Automatic" : `Controller ${requested}`;
+  if (options?.controller_export === false) selection = "Disabled";
+  else if (record(options?.controller).version === 2) selection = "v2 · Single controller required";
+  return <div className="space-y-2 border-y border-[var(--border)] py-2">
+    <ul aria-label="Controller sample rates" className="grid max-w-2xl gap-x-4 gap-y-1 sm:grid-cols-2">
+      {controllers.map((value, index) => {
+        const controller = record(value);
+        const model = typeof controller.model === "string" ? controller.model.trim() : "";
+        const rate = scalar(controller.sample_rate_ghz ?? controller.clock_ghz);
+        return <li className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-xs" key={index}>
+          <span className="min-w-0 break-words">Controller {index}{model && ` · ${model}`}</span>
+          <span className="shrink-0 font-mono text-[var(--muted)]">
+            {rate === undefined ? "Unreported" : `${formatValue(rate)} GSa/s`}
+          </span>
+        </li>;
+      })}
+    </ul>
+    {experiment && <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-xs">
+      <dl className="flex flex-wrap gap-x-2">
+        <dt className="text-[var(--muted)]">Controller export</dt>
+        <dd>{selection}</dd>
+      </dl>
+      <Link className="text-[var(--accent)] underline underline-offset-2" to={{
+        pathname: "/", search: new URLSearchParams({ recipe: experiment.path, edit: "experiment" }).toString(),
+      }}>Edit in Compiler</Link>
+    </div>}
+  </div>;
+}
+
+function DerivedOutputs({ controllers, role }: { controllers: unknown[]; role: "drive" | "readout" }) {
+  const outputs = controllers.flatMap((value, controller) => {
+    const lines = record(value)[`${role}_lines`];
+    if (!Array.isArray(lines)) return [];
+    return lines.flatMap((value, index) => {
+      const line = record(value);
+      const output = sharedOutput(line);
+      if (!output) return [];
+      const fallback = role === "drive" ? "Drive line" : "Readout line";
+      const name = typeof line.name === "string" && line.name.trim() ? line.name.trim() : `${fallback} ${index}`;
+      const returned = line.return_delay_ns;
+      const delays = role === "readout" ? output.qudits.flatMap(qudit => {
+        const ns = scalar(returned) ?? scalar(record(returned)[qudit]);
+        return ns === undefined ? [] : [`q${qudit} · ${ns} ns`];
+      }) : [];
+      return [{ ...output, controller, index, name, delays }];
+    });
+  });
+  if (!outputs.length) return null;
+  return <div className="space-y-1 border-y border-[var(--border)] py-2 text-xs">
+    <h4 className="font-semibold">Shared {role} outputs</h4>
+    <ul aria-label={`Derived shared ${role} outputs`} className="space-y-1">
+      {outputs.map(output => <li className="flex min-w-0 flex-wrap items-baseline gap-x-3" key={`${output.controller}:${output.index}`}>
+        <span className="min-w-0 break-words">Controller {output.controller} · {output.name}</span>
+        <span className="min-w-0 break-words font-mono">{output.qudits.map(qudit => `q${qudit}`).join(", ")}</span>
+        <span className="text-[var(--muted)]">Up to {output.toneCapacity} {output.toneCapacity === 1 ? "tone" : "tones"} at once</span>
+        {output.delays.length > 0 && <span className="basis-full text-[var(--muted)]">Return delays · {output.delays.join(", ")}</span>}
+      </li>)}
+    </ul>
+  </div>;
+}
+
+function DerivedSystem({ preview, experiment }: { preview: CompositionPreview; experiment: RecipeFile | null }) {
   const [copyStatus, setCopyStatus] = useState("");
-  const controllerCount = preview.control_system.controllers?.length;
+  const controllers = preview.control_system.controllers;
+  const controllerCount = controllers?.length;
   const device = preview.device;
   return <div className="min-w-0 space-y-3 rounded-md border border-[var(--border)] bg-[var(--bg)] p-3">
     <div className="flex flex-wrap items-baseline justify-between gap-2">
@@ -74,6 +144,11 @@ function DerivedSystem({ preview }: { preview: CompositionPreview }) {
     </div>
     {controllerCount !== undefined && <p className={controlMuted}>{controllerCount} {controllerCount === 1 ? "controller" : "controllers"}
       {preview.control_system.reference_clock_ghz !== undefined && ` · Shared reference ${preview.control_system.reference_clock_ghz} GHz`}</p>}
+    {controllers && controllers.length > 1 && <RackControllers controllers={controllers} experiment={experiment} />}
+    {controllers && <>
+      <DerivedOutputs controllers={controllers} role="drive" />
+      <DerivedOutputs controllers={controllers} role="readout" />
+    </>}
     <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words text-xs" aria-label="Timing derivation">{preview.explanation}</pre>
     <details className="space-y-2">
       <summary className="cursor-pointer text-xs font-medium">Wiring graph and control system JSON</summary>
@@ -81,7 +156,7 @@ function DerivedSystem({ preview }: { preview: CompositionPreview }) {
       <pre className="max-h-72 overflow-auto text-xs" aria-label="Control system JSON">{JSON.stringify(preview.control_system, null, 2)}</pre>
     </details>
     {preview.mlir && <details className="space-y-2">
-      <summary className="cursor-pointer text-xs font-medium">Pulse MLIR</summary>
+      <summary className="cursor-pointer text-xs font-medium">{browserRuntime ? "Checked Pulse MLIR" : "Pulse MLIR"}</summary>
       {navigator.clipboard && <div className="flex items-center gap-2">
         <button type="button" className={controlButton} onClick={() => {
           void navigator.clipboard.writeText(preview.mlir ?? "").then(() => setCopyStatus("Copied Pulse MLIR."),
@@ -118,7 +193,11 @@ export default function ControlComposer({ workspace, experiment, onAttached, dev
   const kind = experiment?.recipe.routine.kind;
   const adapter = kind === "visual" ? options?.language : kind;
   const rustNeedsSystem = !browserRuntime && adapter === "rust" && !(typeof options?.system_file === "string" && options.system_file.trim());
-  const eligible = !browserRuntime && (adapter === "rust" ? !rustNeedsSystem : adapter === "python" && options?.mode !== "protocol");
+  const browserBackend = experiment?.recipe.backend ?? "simulator";
+  const eligible = browserRuntime
+    ? browserBackend === "simulator" && !options?.concrete &&
+      (kind === "mlir" || (kind === "visual" && adapter === "mlir" && options?.place_qudits !== false))
+    : adapter === "rust" ? !rustNeedsSystem : adapter === "python" && options?.mode !== "protocol";
   const contents = JSON.stringify(document);
   const destination = path.trim();
   const isSaved = saved?.path === destination && saved.contents === contents;
@@ -198,14 +277,16 @@ export default function ControlComposer({ workspace, experiment, onAttached, dev
     });
   }
 
-  function useExample() {
+  function useExample(shared = false) {
     if (dirty && !window.confirm("Load the example and discard this draft?")) return;
-    const sample = exampleComposition();
-    if (carriers.length) sample.lines = sample.lines.map(line => ({ ...line, carrier: carriers[0] }));
+    const first = carriers[0] ?? 0;
+    const second = carriers[1] ?? (first === 0 ? 1 : 0);
+    const sample = shared ? sharedReadoutExample(first, second) : exampleComposition();
+    if (!shared && first !== 0) sample.lines = sample.lines.map(line => ({ ...line, carrier: first }));
     edit(sample);
     setSaved(undefined);
     setChosen("");
-    setPath("devices/one-carrier-feedback.electronics.json");
+    setPath(shared ? "devices/shared-readout.electronics.json" : "devices/one-carrier-feedback.electronics.json");
     setPreview(undefined);
     setSheet("parts");
     setSelection(undefined);
@@ -254,7 +335,7 @@ export default function ControlComposer({ workspace, experiment, onAttached, dev
     if (!eligible || !experiment || !isSaved) return;
     void work("attach", async () => {
       const updated = await rpc<RecipeFile>("attach_control_composition", {
-        path: experiment.path, revision: experiment.revision, composition: destination,
+        path: experiment.path, revision: experiment.revision, composition: destination, composition_revision: saved?.revision,
       });
       setPreview(current => current?.scope === scope && current.contents === contents
         ? { ...current, attachedScope: recipeScope(updated) } : current);
@@ -303,7 +384,8 @@ export default function ControlComposer({ workspace, experiment, onAttached, dev
       {filesError && <p className="text-xs text-[var(--danger)]" role="alert">{filesError}</p>}
       <div className="flex flex-wrap gap-2">
         <button type="button" className={controlButton} onClick={startBlank}>New blank composition</button>
-        <button type="button" className={controlButton} onClick={useExample}>Load one-carrier feedback example</button>
+        <button type="button" className={controlButton} onClick={() => useExample()}>Load one-carrier feedback example</button>
+        <button type="button" className={controlButton} onClick={() => useExample(true)}>Load shared readout example</button>
         <label className={`${controlButton} cursor-pointer focus-within:outline`}>
           Import electronics file
           <input type="file" accept=".json,application/json" className="sr-only" onChange={event => {
@@ -385,13 +467,15 @@ export default function ControlComposer({ workspace, experiment, onAttached, dev
             spellCheck={false} onChange={event => { setPath(event.target.value); setNotice(""); }} />
         </Field>
         <button type="button" className={controlButton} disabled={isSaved || !destination} onClick={save}>Save composition</button>
-        {browserRuntime ? <a className={controlButton}
+        {browserRuntime && <a className={controlButton}
           href={`data:application/json;charset=utf-8,${encodeURIComponent(JSON.stringify(document, null, 2) + "\n")}`}
-          download={destination.split("/").pop() || "control.electronics.json"}>Download composition</a>
-          : <button type="button" className={controlPrimary} disabled={!document.lines.length} onClick={validate}>Derive control system</button>}
+          download={destination.split("/").pop() || "control.electronics.json"}>Download composition</a>}
+        <button type="button" className={controlPrimary} disabled={!document.lines.length} onClick={validate}>Derive control system</button>
         {eligible && attached !== destination && <button type="button" className={controlButton} disabled={!isSaved} onClick={attach}>Attach to experiment</button>}
       </div>
-      {browserRuntime && <p className={controlMuted}>Open the downloaded composition in local Pulse Lab to derive the control system and generate Pulse MLIR.</p>}
+      {browserRuntime && experiment && !eligible && <p className={controlMuted}>
+        Choose a browser simulator experiment with a visual Pulse graph or Pulse MLIR that still needs scheduling to attach this composition.
+      </p>}
       {rustNeedsSystem && <p className={controlMuted}>Select a quantum system file for this Rust experiment to attach a composition.</p>}
       {attached && attached === destination && !notice && <p className={controlMuted}>Attached to {experiment?.recipe.name}.</p>}
       {pending && <p className={controlMuted} role="status">{
@@ -399,7 +483,7 @@ export default function ControlComposer({ workspace, experiment, onAttached, dev
       }</p>}
       {notice && <p role="status" className="break-words text-xs text-[var(--accent)]">{notice}</p>}
       {error && <p role="alert" className="whitespace-pre-wrap break-words text-xs text-[var(--danger)]">{error}</p>}
-      {result && <DerivedSystem preview={result} />}
+      {result && <DerivedSystem preview={result} experiment={eligible ? experiment : null} />}
     </fieldset>
   </Panel>;
 }

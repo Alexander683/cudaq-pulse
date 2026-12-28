@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Exercise project selection, run isolation, and the fixed-project CLI default."""
 
 import json
@@ -8,7 +11,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from pulselab.service import ApiError
-from pulselab.workspace import WorkspaceError
+from pulselab.workspace import WorkspaceError, content_revision
 from pulselab.workspace_registry import WorkspaceRegistry
 
 WORKER = """
@@ -59,6 +62,52 @@ class WorkspaceRegistryTest(unittest.TestCase):
         self.assertEqual(item, reopened)
         self.assertEqual(profile.read_bytes(), saved)
         self.assertEqual(json.loads(saved), {"version": 1, "name": "oscillators", "environment": {}})
+
+    def test_workspace_transfer_preserves_sources_and_uses_the_local_toolchain(self):
+        registry = self.registry()
+        known = self.open(registry, "Configured")
+        root = Path(known["root"])
+        profile = root / "pulse-lab.json"
+        profile.write_text(json.dumps({
+            "version": 1, "name": "Configured", "default_recipe": "sweep.lab.json",
+            "environment": {"python": "./bin/python", "variables": {"LOCAL_TOOLCHAIN": "configured"}},
+        }), encoding="utf-8")
+        (root / "sweep.lab.json").write_text("{}", encoding="utf-8")
+        (root / "routines").mkdir()
+        (root / "routines/pulse.py").write_bytes(b"\xef\xbb\xbfVALUE = 42\r\n")
+        (root / "routines/pulse.mlir.pulsemap.json").write_bytes(b"{}\n")
+        (root / "routines/compiled.mlirbc").write_bytes(b"\xff")
+        transfer = registry.call("export_workspace_bundle", {"id": known["id"]}, None)
+        files = {entry["path"]: entry["revision"] for entry in transfer["bundle"]["files"]}
+        self.assertEqual(transfer["omitted"], ["routines/compiled.mlirbc"])
+        self.assertNotIn("pulse-lab.json", files)
+        self.assertIn("routines/pulse.mlir.pulsemap.json", files)
+        self.assertNotIn("LOCAL_TOOLCHAIN", json.dumps(transfer))
+        imported = registry.call("import_workspace_bundle", {
+            "bundle": transfer["bundle"], "parent": str(self.root), "toolchain_workspace": known["id"],
+        }, None)
+        self.assertNotEqual(imported["id"], known["id"])
+        received = Path(imported["root"])
+        self.assertEqual(received.parent, self.root)
+        self.assertEqual(json.loads((received / "pulse-lab.json").read_text())["environment"]["python"], str(root / "bin/python"))
+        self.assertEqual(registry.call("workspace", None, imported["id"])["default_recipe"], "sweep.lab.json")
+        for path, revision in files.items():
+            self.assertEqual(content_revision((received / path).read_bytes()), revision)
+        self.assertEqual(registry.call("list_runs", None, imported["id"]), [])
+
+    def test_workspace_transfer_rejects_unsafe_paths_and_conflicting_revisions(self):
+        registry = self.registry()
+        bundle = {"format": "cudaq-pulse.lab.workspace/1", "name": "Untrusted", "files": []}
+        text = "saved\n"
+        valid = {"path": "pulse.py", "text": text, "revision": content_revision(text.encode())}
+        for files in ([{**valid, "path": "../pulse.py"}], [{**valid, "path": "PULSE-LAB.JSON"}],
+                      [valid, {**valid, "path": "PULSE.py"}], [valid, {**valid, "path": "pulse.py/code.py"}],
+                      [{**valid, "text": "changed"}]):
+            with self.subTest(files=files), self.assertRaises(WorkspaceError):
+                registry.call("import_workspace_bundle", {"bundle": {**bundle, "files": files}}, None)
+        self.assertFalse((self.root / "pulse.py").exists())
+        self.assertFalse((self.state / "imports").exists())
+        self.assertEqual(registry.list_workspaces()["workspaces"], [])
 
     def test_isolated_sources_runs_and_artifacts_survive_hub_restart(self):
         registry = self.registry()

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 import type { Connection } from "reactflow";
 import { nextId, type Composition, type Line, type LineKind, type Part, type Wire } from "./controlComposition";
 

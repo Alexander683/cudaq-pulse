@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 import { useEffect, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import type { RecipeFile } from "../components/sweeps/sweepData";

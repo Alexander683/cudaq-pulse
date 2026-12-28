@@ -32,7 +32,7 @@ Open a file from `visuals/` in the Pulse Builder to edit a multi-channel program
 
 To select a named physical readout, choose the CUDA-Q Pulse 0.35 compiler profile in Pulse Builder, then enter the name from the system or target file under **Edit channels**. Rust previews use the public `#[kernel]` syntax and require a crate with `readout_line_named`. The compiler preserves the target's physical line ID and transition.
 
-On the 0.35 profile, add **Simulation observation** to the main pulse sequence to record Number or Parity on a physical carrier. Give each checkpoint its own metric name and set **Shots per point** to 1 for exact CPU simulation. Choose that metric in **Calibration** to plot it against the recipe's parameters. Rust can read carrier dimensions from the system file or the recipe's `level_counts`.
+On the 0.35 profile, add **Expectation** to the main pulse sequence to record Number or Parity on a physical carrier. Give each expectation its own metric name and set **Shots per point** to 1 for exact CPU simulation. Choose that metric in **Calibration** to plot it against the recipe's parameters. Rust can read carrier dimensions from the system file or the recipe's `level_counts`.
 
 The CLI uses the same running service:
 
@@ -46,7 +46,7 @@ python3 -m pulselab visual-emit /path/to/project/visuals/rabi-chevron.pulse.json
 
 ## Pulse Lab console and workspaces
 
-The Pulse Lab browser interface uses the original NVQConsole React app at `df1f8be` in `console/`. Open workspaces use top tabs with a contextual row of section links. On narrow screens, the tabs wrap and the section links are under **Sections**. Choose Compact, Standard, or Large from **Settings → Text size**. The NVIDIA Dark, Light, and Retro themes are available. Compiler Explorer loads offline Monaco when you open the tab. Both split handles support pointer and keyboard resizing. The panes stack in narrow windows, where **View output** jumps to the compiler result.
+The Pulse Lab browser interface uses the original NVQConsole React app at `df1f8be` in `console/`. Open workspaces use top tabs with a contextual row of section links. On narrow screens, the tabs wrap and the section links are under **Sections**. Choose Compact, Standard, or Large from **Settings → Text size**. The NVIDIA Dark, Light, and Retro themes are available. Compiler Explorer loads offline Monaco when you open the tab. Drag the handles or focus one and use the arrow keys to resize workspace files, the editor, and the output. The file tree remembers its width. The panes stack in narrow windows, where **View output** jumps to the compiler result.
 
 Start the project-neutral workspace hub.
 
@@ -64,9 +64,13 @@ Python kernels use the project's Python extension. Rust kernels and compatible P
 - **Run** executes the selected recipe and displays the recorded schedule, readouts, and artifacts. Local Python and Rust CPU runs can retain simulated readout IQ for plotting and download. **Analyze in Calibration** opens a completed run's results.
 - **Calibration** combines sweep setup, results, fits, and revision history with a qubit-by-qubit view of MLIR calibration definitions.
 - **Device** shows topology and control resources. Use it to compose electronics, connect control paths, and configure hardware adapters.
-- **QEC** includes four simulated detector rounds for each starter. Transmons use the rotated surface code, Neutral Atoms use Steane checks, and Cat Qubits adapt the stock repetition check supports to the X basis. Select a check in the diagram to inspect its Pauli support and syndrome change. The tab also opens recorded decoder evidence from native, command, or hardware adapters at specific runs and points.
+- **QEC** runs seeded noisy memory circuits for the rotated surface code, Steane code, and X-basis repetition code. Change CNOT and readout error rates, then inspect detector counts by check and round and logical flips before and after the local single-fault decoder. The starter examples show individual fault paths and link to the CUDA-Q QEC check definitions. The tab also opens recorded decoder evidence from native, command, and hardware adapters at specific runs and points.
 
 Register a Pulse Builder graph as a `visual` routine with the saved `.pulse.json` as its source and `routine.options.language` set to `rust`, `python`, or `mlir`. Select the target and toolchain options for your project. The runner captures the graph, lowers it inside the run snapshot, and records the generated source and node map. **Run** executes and inspects the recipe, and **Calibration** configures and analyzes its sweep. The working project only needs the graph and any declared dependencies. Draft compilation captures the unsaved graph without updating its saved file.
+
+In **Pulse Builder → Timing**, drag an operation to change its start or use its duration handle to resize it. The view snaps to the selected target clock. You can also type a time or use arrow keys for one-cycle adjustments. Timing expressions use their existing graph bindings. The browser can lower sampled waveforms with their explicit clock ratios, captured alternate drive tones, and repeat regions that export their final measurement for feedback.
+
+A visual motion channel binds a move line index. Each move sets the carriers, their source and destination sites, and the move duration. Compile shows the move intervals and retained control flow. Simulating a reachable move requires a transport model, so direct MLIR runs with reachable moves return a diagnostic in both Labs.
 
 To rebuild the frontend, run the following in the project checkout.
 
@@ -100,6 +104,8 @@ Set **Waveform sample rate** in a recipe and open the controller artifact to ins
 
 Edit **Controller format** under **Bindings, sweep axes, and adapter options**. Controller v1 supports partitioned targets through **Controller partition**. Set `"controller": {"controller": 1}` in `routine.options` to select partition 1. Compact controller v2 retains supported loops and is available for eligible single-controller targets. SDK exporters can add target metadata to v2. Run presents the original export and its available waveform samples. A controller export error leaves the scheduled program available for inspection.
 
+**Measurements → Acquisition windows** shows first-round end times and retained loop shifts from the C ABI when a compiled program contains acquisition windows. The downloadable acquisition metadata and physical line places accompany the scheduled program. Controller artifacts retain the bytes from the SDK exporter.
+
 | Source | How it runs |
 | --- | --- |
 | Python kernel | `kind: "python"` calls the registered `@pulse.kernel` using the selected interpreter and its native CUDA-Q Pulse extension. Set `options.qudits`, `options.system`, `options.system_file`, or a captured `options.system_factory` (`module:constructor`) for an in-memory system profile. |
@@ -113,6 +119,41 @@ The v1 worker reads one JSON request on stdin and writes one JSON response on st
 A successful run returns `{"version": 1, "ok": true, "results": [...]}`. Return one result per input point, in the same order, with `point` and numeric `metrics`. Optional per-point `schedule` and `artifacts` feed the inspector. Artifact values are paths relative to `artifacts_dir`. An error uses `{"version": 1, "ok": false, "error": "message"}` and may include diagnostics. For `kind: "command"`, argv supports exact element replacements for `{source}`, `{entry}`, `{project_root}`, and `{artifacts_dir}`. The service invokes a worker only on a run request. Register routines and commands you trust in the selected environment.
 
 **Decoder health** shows recorded decoder calls and named `decoder_`, `decode_`, or `qec_` metrics for the selected point. A command or hardware adapter can register a per-point `decoder_diagnostics` JSON artifact with `version: 1`, optional `decoder` and `status` strings, a `metrics` object of finite numbers, and a `calls` array. Each call uses `function`, with optional `start_ns`, `end_ns`, `latency_ns`, `deadline_ns`, `in_time`, `inputs`, and `answer`. Supply timing in nanoseconds on the same clock. If the artifact omits calls, the view also recognizes explicitly named decoder calls in native branch records. The point inspector labels branch probabilities and uses measured timestamps or reported latency when available.
+
+## Configure detector simulation
+
+To use your own CSS stabilizers in **QEC → Memory simulation**, create `qec/memory.json` in the workspace. Use zero-based data-qubit indices. The logical operators must commute with every check and anticommute with each other. This circuit-level Pauli model uses the selected error rates. Use recorded decoder telemetry to inspect results from an SDK or hardware run.
+
+```json
+{
+  "version": 1,
+  "name": "Three-qubit phase memory",
+  "qubits": 3,
+  "memory_basis": "X",
+  "checks": [
+    { "id": "X01", "basis": "X", "support": [0, 1] },
+    { "id": "X12", "basis": "X", "support": [1, 2] }
+  ],
+  "logical": { "X": [0], "Z": [0, 1, 2] }
+}
+```
+
+The native Lab’s **CUDA-Q QEC SDK check** exercises the stock `single_error_lut` decoder on each detectable single-qubit fault using the selected code’s parity checks. It uses the workspace Python by default. To use a separate environment with CUDA-Q QEC and NumPy, select **QEC Python settings** and set **CUDA-Q QEC interpreter**. The workspace saves the path as `environment.qec_python` in `pulse-lab.json`. Clear the field to return to the workspace Python.
+
+To verify this path on Linux with CPython 3.12, use the official `cudaq-qec-cu13==0.9.1` wheel and the hash-locked CPU dependencies. The environment needs the system OpenMP, GMP, and MPFR libraries.
+
+```sh
+PULSE_QEC_TEST_ENV=$(mktemp -d)
+python3.12 -m venv "$PULSE_QEC_TEST_ENV"
+"$PULSE_QEC_TEST_ENV/bin/python" -m pip install --no-deps --require-hashes -r tools/stock-qec-cu13-py312.txt
+PULSE_QEC_SITE=$("$PULSE_QEC_TEST_ENV/bin/python" -c 'import sysconfig; print(sysconfig.get_path("platlib"))')
+LD_LIBRARY_PATH="$PULSE_QEC_SITE/nvidia/cu13/lib:$PULSE_QEC_SITE/cuquantum/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+  "$PULSE_QEC_TEST_ENV/bin/python" -I -B tools/check-stock-qec-sdk.py
+```
+
+Use **QEC → QEC Python settings** to select `$PULSE_QEC_TEST_ENV/bin/python` for a workspace. The Lab locates the CUDA runtime and stabilizer libraries installed alongside that interpreter's wheels.
+
+Use `--flavor cu12` in an environment with `cudaq-qec-cu12==0.9.1`. The check uses the installed native decoder with GPU devices hidden and emits JSON for both bases of the rotated surface and Steane codes and the Cat X-basis repetition preset. It checks the stock parity supports, detectable faults, and stabilizer-equivalent corrections for degenerate surface-code syndromes.
 
 ## Connect an agent
 
@@ -128,34 +169,70 @@ Open **Assistant** from the top bar to review scoped sweep changes and MCP propo
 
 Agent tools can inspect saved or recorded visual programs, source, schedules, points, and run comparisons. They can prepare visual, source, or recipe changes, apply reviewed revisions, submit compilation and simulation, and propose calibrations. Preparing a change returns a proposal ID that can be opened in the agent panel. Applying a proposal and running the resulting experiment are separate operations. The GUI and MCP clients both use the same revision checks and job records.
 
+The standalone browser Assistant prepares sweep and square or Gaussian pulse edits locally. Review the diff, apply the proposal, then simulate the saved revision. The review is stored with the workspace in the browser.
+
 ## Connect a lab adapter
 
 Add a `hardware_backends` entry in `pulse-lab.json` for a site-owned command adapter. Give it an explicit `command` array, allowed `targets`, `max_points`, and `max_shots` per point. Optional `max_total_shots`, `timeout_seconds`, and `dependencies` refine the profile. Set a recipe's `backend` to `hardware:<adapter-name>`.
 
 The operator preview shows the selected backend, target, point count, and shot budget. The execution ticket is single-use and bound to the exact recipe, source, and adapter profile. Compile uses the routine's compiler adapter. The hardware command receives an approved `run` request and owns controller transport, the instrument reservation, and safe cancellation. Pulse Lab includes no vendor driver and the hardware adapter boundary was exercised with a mock instrument only.
 
-An existing Python integration can register an adapter command using its own virtualenv or installed entry point. The command reads a version 1 request from stdin and returns a JSON object with one result per point in request order. The request includes the captured project, routine, target, ordered points, shots, calibration and artifact directory. Return metrics and relative artifact paths so Pulse Lab can display the results under the same experiment. Resolve instrument credentials in the adapter's environment outside the captured project files. A local lab host can serve the GUI directly from the partner's private checkout.
+An existing Python integration can register an adapter command using its own virtualenv or installed entry point. The command reads a version 1 request from stdin and returns a JSON object with one result per point in request order. The request includes the captured project, routine, target, ordered points, shots, calibration and artifact directory. Under **Review hardware run**, open **Adapter request preview** to see and download an example with the resolved routine and the first three points in adapter units. The worker launches after **Confirm hardware run**. Return metrics and relative artifact paths so Pulse Lab can display the results under the same experiment. Resolve instrument credentials in the adapter's environment outside the captured project files. A local lab host can serve the GUI directly from the partner's private checkout.
+
+From **Device → Hardware adapters**, enter an adapter name and choose **Create Python adapter script**. Save the adapter, then choose **Open Python source** to connect `acquire_point()` to your existing integration in Compiler Explorer. Pulse Lab captures the script with the experiment and runs it with the workspace Python interpreter.
 
 ## Compose control electronics
 
 Open **Device → Control electronics**. Use **+ Add control unit** to select a Pulse constructor and set its fields. A DAC has a sample rate, sample grid and minimum pulse size. Assign converters, tone banks, memories and a reference clock to endpoints by selecting existing parts. A reference to the same part preserves sharing. Route drive, probe and return paths through ordered stages, add feedback wires and enter measured delays in nanoseconds. The one-carrier example is an editable starting point.
 
-**Derive control system** uses the workspace's CUDA-Q Pulse Python package. It shows the signal paths, clock and sample grids, pulse bounds, memory and tone constraints, and the timing calculations behind line and feedback latency. With a compatible experiment selected, **Pulse MLIR** shows the native control-system attributes emitted for its device by compiling an empty kernel. Compile the experiment to inspect the full schedule, waveform program and controller export.
+**Derive control system** shows signal paths, clock and sample grids, pulse bounds, memory and tone constraints, and the timing calculations behind line and feedback latency. The local Lab uses the workspace's CUDA-Q Pulse Python package and compiles an empty kernel to display the selected device's **Pulse MLIR**. Compile the experiment to inspect its full schedule, waveforms and controller export.
 
 Save a `devices/*.electronics.json` file and attach it to a Python or Rust experiment, including a visual program lowered through either frontend. A Rust experiment needs a saved quantum system file for SDK derivation. The recipe records `routine.options.control_composition`. Compilation applies the derived electronics to the selected quantum system and validates its wiring and limits. Each job captures the composition alongside the source and device. A partner adapter can read the captured document and construct the device passed to its existing integration. The site's adapter provides controller transport and instrument access.
 
-In the static browser Lab, design the rack in the same editor, then use **Download composition**. Use **Import electronics file** in the local Lab to open it, derive the SDK control system, and inspect its Pulse MLIR.
+The browser Lab derives the rack with the pinned CUDA-Q Pulse electronics SDK compiled to WebAssembly. **Checked Pulse MLIR** shows the attributes accepted by the browser's C ABI scheduler. Save and attach the rack to a schedulable Pulse Builder or Pulse MLIR experiment. Each simulated QPU workspace has a Pulse Builder companion to its precompiled starter. Device offers a shortcut to the companion when the selected routine is already scheduled. Runs capture the rack revision for replay, and **Share** bundles the rack with the experiment.
+
+The browser scheduler applies the sample grid and rate of each controller. For experiments that use several controllers, set **Controller partition** in the experiment editor to inspect one controller’s export. Compile and simulation still use the full schedule. The expanded controller format samples an envelope when the DAC rate is a whole multiple of the selected controller’s clock. For fractional ratios in a mixed-rate rack, Run retains the unsampled controller instructions and reports why the sampled preview is unavailable.
+
+For an independent shared drive, route multiple carrier drive ports through the same **Output** and set its **Tones** and **Memory**. For shared readout, connect two probes to the same output and route their returns into the same input. **Load shared readout example** opens a wiring draft with both. Device shows each physical group and the readout return delays by carrier. Compile checks tone overlap, distinct frequencies, and shared waveform memory. Fixed repeats use their expanded controller timing, and mutually exclusive branch arms can reuse a tone slot. Run displays the recorded slots and the input window ends for raw acquisitions. Shared lines with runtime timing, raw probes inside runtime control flow, or branches inside retained loops use the host SDK.
+
+## Drive a group of carriers
+
+In Pulse Builder, add a **Broadcast drive** channel and enter its member carrier IDs. Attach a captured system or target profile with the corresponding broadcast line. The optional target line name selects the saved line. The browser and direct Pulse MLIR lowerers can schedule a visual broadcast graph with one physical drive line on one controller and no extra line timing or limits. For targets with more complex wiring, choose the Python or Rust lowering supported by the target. Run shows every addressed carrier on the same recorded drive instruction.
+
+## Use a measured drive response
+
+Select a carrier on the **Calibration** graph for a visual Pulse MLIR experiment and open **Measured Rabi response**. Enter the measured amplitude and rate pairs, review the plot, and save the curve to the experiment. The table starts at zero, amplitudes increase, and rates are nondecreasing in rad/ns. The experiment editor offers the same settings for a physical carrier ID.
+
+Gaussian rotations use the curve to solve the peak for a fixed duration, amplitude ceiling, or automatic duration with a calibrated peak. The rotation must be known at compile time. The compiler emits a Gaussian waveform with the solved parameters. The simulator evolves that waveform using the recipe's Hamiltonian settings.
+
+For bounded classical feedback in a Pulse MLIR simulation, open **Edit experiment → Classical handlers**. Add the callable by name and choose **Look up a reply** to map its scalar inputs to calibrated replies. A missing input produces an explicit diagnostic. The controller timing and hardware implementation of the callable come from the experiment's control system.
 
 ## Move a simulation to the browser
 
+In a browser package built with Python capture, open **Compiler Explorer → Python example**. Use **Compile Python** to capture the editor draft, then **Open Python experiment** to edit or run the generated Pulse MLIR. [Build the browser Python package](tools/pages/README.md)
+
 Open a compatible direct Pulse MLIR simulation or a visual simulation lowered to Pulse MLIR in **Run → Recorded runs**. In its details, use **Download browser experiment**. Import the result as an experiment bundle in the browser workspace picker. The bundle includes the exact captured source, sweep bindings, shot settings, and compatible device data.
 
-For Python or Rust, select a recorded point with **Scheduled MLIR** and use **Download browser point**. The export checks for a supported single-carrier drive and wait schedule and a reproducible CPU simulation configuration. The bundle recreates that selected point using its compiled program.
+Direct Pulse MLIR bundles carry captured exchange, static ZZ, sampled flux tuning, and two-photon coupling settings when they match the browser CPU simulator’s model inputs.
+
+For Python or Rust, select a recorded point with **Scheduled MLIR** and use **Download browser point**. Supported captures include independent multi-carrier pulses, ideal readout, probe acquisition, and built-in feedback. The bundle retains the recorded population carrier and resolved CPU settings. Seeded, supported Rust captures also replay their shot records.
+
+For a Python drive and wait routine, **Compiler Explorer → Download Python browser point** exports the selected compiled point directly. It uses the exact recipe and source captured at compile time, including an editor draft. For measurement routines, download a recorded simulation point from Run history.
+
+For an eligible single-carrier Python transmon sweep, **Download Python browser sweep** captures the symbolic Pulse MLIR emitted by the local SDK before scheduling. Import the bundle via **Share → Open bundle**. The browser specializes and schedules the recorded float grid locally, then runs the CPU simulation. Axis values, units, fixed parameters, and device settings travel with the capture. An axis that changes the Python trace, such as an integer loop count or structural pulse length, uses the compiled-point workflow.
+
+For a local compile with neutral-atom motion, select its recorded point and choose **Download browser motion capture**. Open the bundle in the browser and choose **Compile** to inspect its recorded motion timeline, including the carrier, source and destination sites, and exact cycle range. The bundle is marked compile-only because the CPU model uses stationary sites.
+
+In the local Lab, **Compiler Explorer → Rust recorder** opens the editable example and builds the saved source with a registered offline Rust toolchain. Download its Wasm or a reproducible archive, then use **Import Rust recorder** in the browser to capture an editable Pulse MLIR experiment. [Precompiled Rust recorders](tools/pages/rust-recorder.md)
 
 In **Edit experiment → Simulator interactions** for a Pulse MLIR experiment, configure exchange, static ZZ, two-photon exchange, and sampled flux response. The fields are stored as routine options and captured with the run.
 
+Enable **Record final density matrix** in the simulation section of **Edit experiment** to inspect the complex final state at a sweep point. Run displays real, imaginary, and magnitude views and offers the underlying JSON. This lets a phase or echo sweep distinguish points whose populations are equal.
+
 For calibrated SDK readout on the local Lab, enable **Edit experiment → Simulator readout → Record simulated I/Q samples**. Run records per-shot I/Q for each executed measurement. Open the selected point in Run to inspect its clusters and download `iq-samples.json`. Rust requires a captured system file with a supported dispersive readout model and ideal level assignment.
+
+A seeded Rust I/Q run with fixed envelopes and receiver settings also offers **Download browser I/Q experiment**. Import it through **Share → Open bundle** and run it to regenerate the recorded analog measurements. The original compiled Pulse MLIR and shot seed define the replay. The Measurements view preserves branch-skipped shots.
 
 ## Parity and current coverage
 
-The [visual parity matrix](PARITY.md) lists authored operations, inspectable controller behavior, and executed scenarios separately. The core check uses one real 17 × 9 pulse program through Python, Rust, and the C ABI. The visual program checks also cover multi-channel overlap, retained rounds, complex waveform composition, acquisition windows and discriminators, measurement and external classical feedback, and neutral-atom motion on a compatible target. Imported routines can express frontend-specific operations through their own source. An imported script is not counted as visually authored coverage.
+`python -m tests.check_visual_parity --profile /path/to/pulse-lab.json` compares Python and Rust using the configured SDKs. `tools/check-pinned-native-sdk.py` builds the exact browser-pinned revision for those checks. The visual program checks cover multi-channel overlap, retained rounds, complex waveforms, acquisition windows, measurement and external classical feedback, and scheduled neutral-atom motion. Each frontend can also register routines authored in its own source language. The browser release checks compare the two visual lowerers and replay an edited 17 × 9 Rabi chevron against the pinned native C ABI. [Browser release checks](tools/pages/README.md)

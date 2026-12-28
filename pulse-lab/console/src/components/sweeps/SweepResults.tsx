@@ -1,7 +1,11 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { Link, useLocation } from "react-router-dom";
+import { Link } from "react-router-dom";
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { rpc, scopedUrl } from "../../pulse/rpc";
+import { browserRuntime } from "../../pulse/runtimeMode";
 import Panel from "../common/Panel";
 import RecordedMeasurements from "../controller/RecordedMeasurements";
 import Heatmap from "./Heatmap";
@@ -20,6 +24,7 @@ interface ResultProps {
   run: SweepRun | null;
   runs: SweepRun[];
   experimentMode: boolean;
+  initialPoint?: number;
   onCalibrationChange?: () => void;
 }
 
@@ -137,7 +142,6 @@ function AnalysisPanel({ run, metric, point, slices, onCalibrationChange }: {
   slices: Coordinates;
   onCalibrationChange?: () => void;
 }) {
-  const { search } = useLocation();
   const axes = sweepAxes(run);
   const [axis, setAxis] = useState(axes[0]?.name ?? "");
   const [fit, setFit] = useState<Fit | null>(null);
@@ -152,6 +156,10 @@ function AnalysisPanel({ run, metric, point, slices, onCalibrationChange }: {
   }));
   const coordinates = { id: run.id, axis: axis || undefined, metric, point_index: point?.index, fixed };
   const scope = Object.entries(fit?.fixed ?? fixed);
+  const review = calibration && new URLSearchParams({
+    run: run.id, point: String(calibration.analysis.point_index), revision: calibration.id,
+    ...(run.recipe_path ? { recipe: run.recipe_path } : {}),
+  });
 
   async function work(action: () => Promise<void>) {
     setBusy(true);
@@ -195,8 +203,13 @@ function AnalysisPanel({ run, metric, point, slices, onCalibrationChange }: {
         </div>
         {fit && (
           <>
-            <p className="break-words font-mono">{fit.method === "rabi" ? "π amplitude" : "Peak coordinate"} {formatValue(fit.value)} {fit.unit}
-              {fit.rmse !== undefined && " · RMSE " + formatValue(fit.rmse)}</p>
+            <div className="flex flex-wrap items-center gap-2">
+              <p className="break-words font-mono">{fit.method === "rabi" ? "π amplitude" : "Peak coordinate"} {formatValue(fit.value)} {fit.unit}
+                {fit.rmse !== undefined && " · RMSE " + formatValue(fit.rmse)}</p>
+              {run.results?.some(result => result.index === fit.point_index) && <Link className={button} to={{
+                pathname: "/run", search: new URLSearchParams({ run: run.id, point: String(fit.point_index) }).toString(), hash: "program",
+              }}>Inspect recorded peak</Link>}
+            </div>
             {fit.samples && (
               <div className="h-52 min-w-0" aria-label="Rabi model and observed samples">
                 <ResponsiveContainer width="100%" height="100%" minWidth={0}>
@@ -231,8 +244,8 @@ function AnalysisPanel({ run, metric, point, slices, onCalibrationChange }: {
         {calibration && (
           <div className="flex flex-wrap items-center gap-2 rounded border border-[var(--border)] p-2">
             <span className="min-w-0 break-words">{calibration.parameter} · {calibration.target} · {calibration.status}</span>
-            {calibration.status === "proposed" && (
-              <Link className={button} to={{ pathname: "/calibration", search, hash: "#archive" }}>Review revision</Link>
+            {calibration.status === "proposed" && review && (
+              <Link className={button} to={{ pathname: "/calibration", search: review.toString(), hash: "archive" }}>Review revision</Link>
             )}
           </div>
         )}
@@ -242,13 +255,14 @@ function AnalysisPanel({ run, metric, point, slices, onCalibrationChange }: {
   );
 }
 
-function SweepResults({ run, runs, experimentMode, onCalibrationChange }: ResultProps) {
+function SweepResults({ run, runs, experimentMode, initialPoint, onCalibrationChange }: ResultProps) {
   const axes = sweepAxes(run);
   const points = run?.results ?? [];
   const metrics = getMetrics(points);
   const [chosenMetric, setMetric] = useState("");
-  const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
-  const [slices, setSlices] = useState<Coordinates>({});
+  const linked = points.find(point => point.index === initialPoint);
+  const [selectedIndex, setSelectedIndex] = useState<number | null>(linked?.index ?? null);
+  const [slices, setSlices] = useState<Coordinates>(() => linked ? displayPoint(linked) : {});
   const [comparisonChoice, setCompareChoice] = useState("");
   const [comparison, setComparison] = useState<Comparison | null>(null);
   const [compareError, setCompareError] = useState("");
@@ -385,4 +399,3 @@ function SweepResults({ run, runs, experimentMode, onCalibrationChange }: Result
 }
 
 export default SweepResults;
-import { browserRuntime } from "../../pulse/runtimeMode";

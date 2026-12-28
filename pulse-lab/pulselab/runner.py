@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Durable Lab job records and subprocess workers for registered routines."""
 
 from __future__ import annotations
@@ -18,7 +21,8 @@ import uuid
 from collections import Counter
 from pathlib import Path
 
-from .browser_bundle import export_browser_bundle, export_browser_point
+from .browser_bundle import export_browser_bundle, export_browser_motion_compile, export_browser_point
+from .python_sweep import ARTIFACT as PYTHON_SWEEP_ARTIFACT, export_python_sweep
 from .toolchain import python_command, worker_environment, worker_profile
 from .workspace import (
     CAPTURE_LIMIT,
@@ -222,34 +226,111 @@ class RunManager:
                 shutil.rmtree(directory)
                 raise
 
-    def browser_bundle(self, run_id: str, input_revision: str, index: int | None = None) -> dict:
+    def browser_bundle(self, run_id: str, input_revision: str, index: int | None = None, *, sweep: bool = False) -> dict:
         expected = string(input_revision, "Recorded input revision")
+        if type(sweep) is not bool:
+            raise WorkspaceError("The browser sweep export choice must be true or false.")
         with self._lock:
             directory = self._directory(run_id)
             if directory.is_symlink():
                 raise WorkspaceError("The recorded run directory was modified.", "conflict")
             record = self._record(run_id)
-            if record["action"] != "run" or record.get("execution", {}).get("mode") != "simulator" or record["status"] != "succeeded":
-                raise WorkspaceError("Choose a completed simulation for browser export.", "unsupported_action")
+            is_compile = record["action"] == "compile"
+            if (record["action"] not in ("run", "compile") or record.get("execution", {}).get("mode") != "simulator"
+                    or record["status"] != "succeeded"):
+                raise WorkspaceError("Choose a completed simulation or motion compile for browser export.", "unsupported_action")
             if record.get("input_revision") != expected:
                 raise WorkspaceError("The recorded input revision changed. Reload the run before exporting it.", "conflict")
             captured = read_verified_snapshot(directory / "input", record["files"], expected)
             plan = self._recorded_plan(record, captured)
+            if sweep and not is_compile:
+                raise WorkspaceError("Compile a Python experiment to capture its symbolic sweep.", "unsupported_action")
             if index is None:
-                return export_browser_bundle(plan, captured)
+                if not is_compile:
+                    return export_browser_bundle(plan, captured)
+                index = record["point_index"]
             point = self.point(run_id, index)
-            artifact = self.artifact(run_id, "scheduled_mlir", index=index)
+            if is_compile:
+                schedule = point.get("schedule")
+                motion = schedule.get("motion_events") if isinstance(schedule, dict) else None
+                truncated = not isinstance(schedule, dict) or schedule.get("truncated")
+                has_motion = isinstance(motion, list) and bool(motion)
+                routine = plan.get("lowered_routine", plan["recipe"]["routine"])
+                if truncated or (not has_motion and (routine["kind"] != "python" or motion)):
+                    raise WorkspaceError("Choose a stationary Python compile point or recorded motion for browser export.", "unsupported_action")
+            source = self._browser_artifact_text(run_id, point, "scheduled_mlir", "scheduled Pulse MLIR")
+            if is_compile:
+                if sweep:
+                    if has_motion or PYTHON_SWEEP_ARTIFACT not in point["artifacts"]:
+                        raise WorkspaceError("The Python compile did not capture a portable symbolic sweep. Use the compiled point export.",
+                                             "unsupported_adapter")
+                    symbolic = json_object(self._browser_artifact_text(run_id, point, PYTHON_SWEEP_ARTIFACT, "symbolic Python sweep"),
+                                           "symbolic Python sweep")
+                    return export_python_sweep(plan, captured, point, source, symbolic, record["source_revision"])
+                export = export_browser_motion_compile if has_motion else export_browser_point
+                return export(plan, captured, point, source)
+            iq_inputs = None
+            if "iq_replay_inputs" in point["artifacts"]:
+                iq_inputs = json_object(self._browser_artifact_text(run_id, point, "iq_replay_inputs", "I/Q replay inputs"),
+                                        "recorded I/Q replay inputs")
+            return export_browser_point(plan, captured, point, source, iq_inputs=iq_inputs)
+
+    def _browser_artifact_text(self, run_id, point, name, label):
+        artifact = self.artifact(run_id, name, index=point["index"])
+        with artifact.open("rb") as stream:
+            raw = stream.read(TEXT_LIMIT + 1)
+        if len(raw) > TEXT_LIMIT:
+            raise WorkspaceError(f"Browser {label} can contain at most 2 MiB.", "too_large")
+        if content_revision(raw) != point["artifacts"][name]["revision"]:
+            raise WorkspaceError(f"The recorded {label} was modified.", "conflict")
+        try:
+            return raw.decode("utf-8")
+        except UnicodeDecodeError as error:
+            raise WorkspaceError(f"Browser point export requires UTF-8 {label}.", "invalid_encoding") from error
+
+    def iq_recording(self, run_id: str, index: int, input_revision: str) -> dict:
+        expected = string(input_revision, "Recorded input revision")
+        with self._lock:
+            record = self._record(run_id)
+            if record["status"] != "succeeded" or record["action"] != "run" or record["execution"].get("mode") != "simulator":
+                raise WorkspaceError("Choose a completed SDK simulation point.", "unsupported_action")
+            if record["input_revision"] != expected:
+                raise WorkspaceError("The recorded input revision changed.", "conflict")
+            directory = self._directory(run_id)
+            if directory.is_symlink():
+                raise WorkspaceError("The recorded run directory was modified.", "conflict")
+            captured = read_verified_snapshot(directory / "input", record["files"], expected)
+            plan = self._recorded_plan(record, captured)
+            recipe = plan["recipe"]
+            routine = plan.get("lowered_routine", recipe["routine"])
+            adapter = routine["kind"]
+            if adapter not in ("python", "rust"):
+                raise WorkspaceError("Choose an I/Q recording from a Python or Rust SDK simulation.", "unsupported_adapter")
+            point = self.point(run_id, index)
+            artifact = self.artifact(run_id, "iq_samples", index=index)
             with artifact.open("rb") as stream:
                 raw = stream.read(TEXT_LIMIT + 1)
             if len(raw) > TEXT_LIMIT:
-                raise WorkspaceError("Browser Pulse MLIR source can contain at most 2 MiB.", "too_large")
-            if content_revision(raw) != point["artifacts"]["scheduled_mlir"]["revision"]:
-                raise WorkspaceError("The recorded scheduled Pulse MLIR was modified.", "conflict")
-            try:
-                source = raw.decode("utf-8")
-            except UnicodeDecodeError as error:
-                raise WorkspaceError("Browser point export requires Pulse MLIR text.", "invalid_encoding") from error
-            return export_browser_point(plan, captured, point, source)
+                raise WorkspaceError("Browser I/Q recordings can contain at most 2 MiB of samples.", "too_large")
+            artifact_revision = content_revision(raw)
+            if artifact_revision != point["artifacts"]["iq_samples"]["revision"]:
+                raise WorkspaceError("The recorded I/Q samples were modified.", "conflict")
+            text = raw.decode("utf-8")
+            if json_object(text, "recorded I/Q samples").get("format") != "pulse-lab.readout-iq/1":
+                raise WorkspaceError("Choose a supported SDK I/Q artifact.", "unsupported_adapter")
+            metadata = format_json({
+                "origin": {"id": run_id, "input_revision": expected, "adapter": adapter, "created_at": record["created_at"],
+                           "name": recipe["name"], "target": recipe["target"]},
+                "point": {key: point[key] for key in ("index", "point", "display_point", "metrics")},
+                "artifact_revision": artifact_revision,
+            })
+            if len(metadata.encode("utf-8")) > 128 * 1024:
+                raise WorkspaceError("The I/Q recording metadata exceeds 128 KiB.", "too_large")
+            return {
+                "format": "cudaq-pulse.lab.iq-recording/1",
+                "metadata": {"text": metadata, "revision": content_revision(metadata.encode("utf-8"))},
+                "artifact": {"text": text, "revision": artifact_revision},
+            }
 
     @staticmethod
     def _recorded_plan(record: dict, captured: dict[str, bytes]) -> dict:
@@ -684,7 +765,8 @@ class RunManager:
                 "index": index, "point": resolved[index], "display_point": displayed[index],
                 "metrics": metrics, "schedule": self._annotate_controller(schedule, point_artifacts, artifacts),
                 "artifacts": point_artifacts,
-                **{key: result[key] for key in ("diagnostics", "populations", "branch_count", "record_count", "measurements", "branches") if key in result},
+                **{key: result[key] for key in ("diagnostics", "populations", "branch_count", "record_count", "measurements",
+                                               "branches", "simulation_modes", "population_qudit") if key in result},
             })
         result = {name: response[name] for name in ("schedule", "diagnostics", "capabilities", "runtime") if name in response}
         if "schedule" in result:

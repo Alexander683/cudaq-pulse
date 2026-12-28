@@ -28,7 +28,7 @@ export interface ExperimentSelection {
   selectRun: (id: string) => void;
   refresh: () => void;
 }
-interface HardwarePreflight { approval: string; execution: Execution }
+interface HardwarePreflight { approval: string; execution: Execution; request_preview?: Record<string, unknown> }
 const input = "w-full min-w-0 max-w-full rounded-md border border-[var(--border)] bg-[var(--panel)] px-2 py-1";
 const part = "min-w-0 scroll-mt-24";
 const messageOf = (error: unknown) => error instanceof Error ? error.message : String(error);
@@ -37,6 +37,8 @@ const SweepsTab = ({ mode = "sweeps", embedded = false, onCalibrationChange, ren
   const [params, setSearch] = useSearchParams();
   const chosenRecipe = params.get("recipe");
   const chosenRun = embedded ? params.get("run") : null;
+  const pointParameter = params.get("point");
+  const chosenPoint = chosenRun && pointParameter && /^\d+$/.test(pointParameter) ? Number(pointParameter) : undefined;
   const mergedRun = Boolean(renderInspection);
   const setWorkspaceRecipe = useExperimentStore(state => state.setWorkspaceRecipe);
   const experimentMode = mode === "experiment";
@@ -66,11 +68,12 @@ const SweepsTab = ({ mode = "sweeps", embedded = false, onCalibrationChange, ren
     setBusy(true);
     async function load() {
       try {
-        const [workspace, registered, history] = await Promise.all([
+        const [workspace, registered, allRuns] = await Promise.all([
           rpc<{ root: string; default_recipe?: string }>("workspace"),
           rpc<RecipeSummary[]>("list_recipes"),
           rpc<SweepRun[]>("list_runs"),
         ]);
+        const history = mergedRun ? allRuns : allRuns.filter(item => item.execution?.mode !== "recorded");
         const selected = chosenRun === null ? undefined : history.find(item => item.id === chosenRun);
         const requestedRecipe = chosenRecipe ?? selected?.recipe_path;
         const exact = registered.find(recipe => recipe.path === requestedRecipe);
@@ -276,7 +279,7 @@ const SweepsTab = ({ mode = "sweeps", embedded = false, onCalibrationChange, ren
           {record ? (
             <SweepBuilder key={record.path + record.revision} record={record} run={executionRun} busy={busy || !matchesRequestedRecipe}
               draft={draft} executionOnly={experimentMode}
-              hardwareReview={hardware?.execution ?? null} onChange={rememberAxes}
+              hardwareReview={hardware?.execution ?? null} hardwarePreview={hardware?.request_preview} onChange={rememberAxes}
               onRebase={() => { if (draft) rememberAxes(draft.axes); }} onDiscard={discardDraft}
               experimentPicker={beforeBuilder ? null : picker}
               readiness={toolchain && matchesRequestedRecipe && <ToolchainReadiness path={record.path}
@@ -299,7 +302,8 @@ const SweepsTab = ({ mode = "sweeps", embedded = false, onCalibrationChange, ren
 
         {!renderInspection && <section id={experimentMode ? "schedule" : "heatmap"} className={part}>
           <SectionHeader label={experimentMode ? "Readout" : "Live Heatmap"} title={experimentMode ? "Inspect the selected execution" : "Track sweep response"} />
-          <SweepResults key={run?.id ?? "empty"} run={run} runs={runs} experimentMode={experimentMode}
+          <SweepResults key={`${run?.id ?? "empty"}:${chosenPoint ?? ""}`} run={run} runs={runs} experimentMode={experimentMode}
+            initialPoint={run?.id === chosenRun ? chosenPoint : undefined}
             onCalibrationChange={onCalibrationChange} />
         </section>}
 

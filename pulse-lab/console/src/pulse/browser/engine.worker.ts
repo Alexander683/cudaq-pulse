@@ -1,3 +1,11 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+import { decorateSharedOutputs, type SharedLineMembers } from "./electronics";
+import { carrierPopulation, type PopulationProjection } from "./populationProjection";
+
+type OutputGroup = SharedLineMembers & { owner: number };
+
 interface EmscriptenModule {
   ccall: (name: string, result: "number" | null, argumentTypes: string[], args: Array<string | number>) => number;
   UTF8ToString: (address: number) => string;
@@ -7,10 +15,23 @@ interface EngineModule {
   default: (options: { locateFile: (filename: string) => string }) => Promise<EmscriptenModule>;
 }
 
-interface JobRequest { action: string; points: unknown[]; shots?: number; point_offset?: number }
-interface JobResponse {
+interface JobRequest {
+  action: string;
+  points: unknown[];
+  shots?: number;
+  point_offset?: number;
+  options?: PopulationProjection & { shared_drive_lines?: OutputGroup[]; shared_readout_lines?: OutputGroup[] };
+}
+interface PointResponse {
+  schedule?: { motion_events?: unknown[] };
+  populations?: number[];
+  metrics?: Record<string, unknown>;
+  diagnostics?: Array<{ message: string }>;
+  artifacts?: Record<string, string>;
+}
+interface JobResponse extends PointResponse {
   ok: boolean;
-  results?: Array<{ diagnostics?: Array<{ message: string }> }>;
+  results?: PointResponse[];
   error?: string;
 }
 
@@ -22,21 +43,45 @@ async function openEngine(base: string) {
   return module.default({ locateFile: filename => new URL(filename, entry).href });
 }
 
-function execute(runtime: EmscriptenModule, request: JobRequest): JobResponse {
+async function execute(runtime: EmscriptenModule, request: JobRequest): Promise<JobResponse> {
   const address = runtime.ccall("pulse_engine_run_json", "number", ["string"], [JSON.stringify(request)]);
   if (!address) throw new Error("The Pulse runtime returned no result.");
+  let response: JobResponse;
   try {
-    const response: JobResponse = JSON.parse(runtime.UTF8ToString(address));
-    // The pinned engine can schedule allocated transport but its CPU simulator
-    // does not evolve site occupation. Refuse to publish those populations.
-    if (request.action === "run" && response.results?.some(point =>
-      point.diagnostics?.some(item => item.message === "format /1 does not carry qudit moves"))) {
-      return { ok: false, error: "Browser simulation cannot evolve qudit motion. Inspect scheduled MLIR in Compile or use a motion-capable host integration." };
-    }
-    return response;
+    response = JSON.parse(runtime.UTF8ToString(address));
   } finally {
     runtime.ccall("pulse_engine_free_json", null, ["number"], [address]);
   }
+  // Older engines can schedule moves but do not guard their stationary
+  // simulator. New engines report motion_events even when no move executes.
+  if (request.action === "run" && response.results?.some(point =>
+    !Array.isArray(point.schedule?.motion_events) &&
+      point.diagnostics?.some(item => item.message === "format /1 does not carry qudit moves"))) {
+    return { ok: false, error: "Browser simulation cannot evolve qudit motion. Inspect scheduled MLIR in Compile or use a motion-capable host integration." };
+  }
+  const options = request.options;
+  if (response.ok && request.action === "run" && options?.population_qudit !== undefined) {
+    for (const point of response.results ?? [response]) {
+      point.metrics = { ...point.metrics, population: carrierPopulation(point.populations, options) };
+    }
+  }
+  const { shared_drive_lines: drives, shared_readout_lines: readouts } = request.options ?? {};
+  if (response.ok && (drives?.length || readouts?.length)) {
+    for (const point of response.results ?? [response]) {
+      const artifacts = point.artifacts;
+      if (!artifacts?.controller) continue;
+      const program = JSON.parse(artifacts.controller) as Record<string, unknown>;
+      const owner = program.controller ?? 0;
+      const groupsFor = (groups: OutputGroup[] = []) => groups.filter(group => group.owner === owner)
+        .map(({ qudits, max_concurrent_tones }) => ({ qudits, max_concurrent_tones }));
+      const driveLines = groupsFor(drives);
+      const readoutLines = groupsFor(readouts);
+      if (driveLines.length || readoutLines.length) {
+        artifacts.controller = JSON.stringify(await decorateSharedOutputs(program, driveLines, readoutLines));
+      }
+    }
+  }
+  return response;
 }
 
 self.onmessage = async (message: MessageEvent<{ base: string; request: JobRequest }>) => {
@@ -46,13 +91,13 @@ self.onmessage = async (message: MessageEvent<{ base: string; request: JobReques
     const request = message.data.request;
     const batchSize = 8;
     if (request.points.length <= batchSize) {
-      self.postMessage(execute(runtime, request));
+      self.postMessage(await execute(runtime, request));
       return;
     }
     const results: NonNullable<JobResponse["results"]> = [];
     for (let start = 0; start < request.points.length; start += batchSize) {
       const points = request.points.slice(start, start + batchSize);
-      const part = execute(runtime, { ...request, points, point_offset: (request.point_offset ?? 0) + start });
+      const part = await execute(runtime, { ...request, points, point_offset: (request.point_offset ?? 0) + start });
       if (!part.ok) { self.postMessage(part); return; }
       if (part.results?.length !== points.length) throw new Error("The Pulse runtime returned an incomplete sweep.");
       results.push(...part.results);

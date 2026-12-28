@@ -1,12 +1,17 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 import { useEffect, useState, type FormEvent, type MouseEvent } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import Panel from "../components/common/Panel";
 import { rpc } from "./rpc";
+import { browserRuntime } from "./runtimeMode";
 
-type Recipe = { path: string; name: string };
+type Recipe = { path: string; name: string; kind?: string };
 type Proposal = {
   id: string;
   path: string;
+  experiment_path?: string;
   state: string;
   summary: string;
   diff: string;
@@ -15,9 +20,22 @@ type Proposal = {
   applied_revision?: string;
   preflight?: { point_count?: number; backend?: string; target?: string; check?: string };
 };
+type SavedProposal = Pick<Proposal, "id" | "path" | "state" | "summary">;
 
 const input = "w-full rounded-md border border-[var(--border)] bg-[var(--bg)] p-2 text-xs";
 const button = "rounded-md border border-[var(--border)] px-3 py-2 text-xs font-semibold hover:border-[var(--accent)] disabled:opacity-50";
+const primaryButton = button + " bg-[var(--accent)] text-[var(--on-accent,#101600)]";
+
+function ProposalDiff({ diff }: { diff: string }) {
+  return <pre aria-label="Change diff" className="my-3 max-h-64 overflow-auto rounded border border-[var(--border)] bg-[var(--bg)] px-2 py-1.5 text-[11px]">
+    {diff.trimEnd().split("\n").map((line, index) => (
+      <span key={index} className={line.startsWith("@@") || line.startsWith("+++ ") || line.startsWith("--- ")
+        ? "text-[var(--muted)]" : line.startsWith("+") ? "text-[var(--accent-text,var(--accent))]" : line.startsWith("-") ? "text-[var(--danger)]" : ""}>
+        {line}{"\n"}
+      </span>
+    ))}
+  </pre>;
+}
 
 export default function PulseAssistant({ defaultRecipe, requestedProposal, onApplied, onNavigate }: {
   defaultRecipe?: string;
@@ -32,6 +50,7 @@ export default function PulseAssistant({ defaultRecipe, requestedProposal, onApp
   const [prompt, setPrompt] = useState("");
   const [externalId, setExternalId] = useState("");
   const [proposal, setProposal] = useState<Proposal>();
+  const [savedProposals, setSavedProposals] = useState<SavedProposal[]>([]);
   const [reviewedLink, setReviewedLink] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -40,6 +59,9 @@ export default function PulseAssistant({ defaultRecipe, requestedProposal, onApp
   const point = params.get("point");
   const routeRecipe = params.get("recipe");
   const loadingProposal = Boolean(requestedProposal && reviewedLink !== requestedProposal);
+  const isVisual = recipes.find(entry => entry.path === recipe)?.kind === "visual";
+  const sweepExample = "Set detuning from -5 to 5 with 7 points";
+  const pulseExample = "Set operation pulse amplitude to 0.12";
 
   useEffect(() => {
     let active = true;
@@ -62,7 +84,18 @@ export default function PulseAssistant({ defaultRecipe, requestedProposal, onApp
   }, [defaultRecipe, routeRecipe, run]);
 
   useEffect(() => {
-    if (!requestedProposal) return;
+    if (!browserRuntime) return;
+    let active = true;
+    rpc<SavedProposal[]>("agent_list").then(items => {
+      if (active) setSavedProposals(items);
+    }).catch(cause => {
+      if (active) setError(cause instanceof Error ? cause.message : String(cause));
+    });
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
+    if (!requestedProposal || requestedProposal === reviewedLink) return;
     let active = true;
     setProposal(undefined);
     setError("");
@@ -74,7 +107,7 @@ export default function PulseAssistant({ defaultRecipe, requestedProposal, onApp
       if (active) setReviewedLink(requestedProposal);
     });
     return () => { active = false; };
-  }, [requestedProposal]);
+  }, [requestedProposal, reviewedLink]);
 
   async function act(action: () => Promise<void>) {
     if (busy || loadingProposal) return;
@@ -94,7 +127,16 @@ export default function PulseAssistant({ defaultRecipe, requestedProposal, onApp
       const context = recorded?.recipe_path === recipe && point !== null && /^\d+$/.test(point)
         ? { run_id: run, point_index: Number(point) }
         : {};
-      setProposal(await rpc<Proposal>("agent_propose", { path: recipe, revision: current.revision, prompt, ...context }));
+      const result = await rpc<Proposal>("agent_propose", { path: recipe, revision: current.revision, prompt, ...context });
+      setProposal(result);
+      if (browserRuntime) {
+        const { id, path, state, summary } = result;
+        setSavedProposals(items => [{ id, path, state, summary }, ...items.filter(item => item.id !== id)]);
+        setReviewedLink(id);
+        const query = new URLSearchParams(location.search);
+        query.set("proposal", id);
+        navigate({ pathname: location.pathname, search: query.toString(), hash: location.hash }, { replace: true });
+      }
     });
   }
 
@@ -102,6 +144,9 @@ export default function PulseAssistant({ defaultRecipe, requestedProposal, onApp
     void act(async () => {
       const saved = await rpc<{ revision: string }>("agent_apply", { id: current.id });
       setProposal({ ...current, state: "applied", applied_revision: saved.revision });
+      if (browserRuntime) {
+        setSavedProposals(items => items.map(item => item.id === current.id ? { ...item, state: "applied" } : item));
+      }
       onApplied();
     });
   }
@@ -109,17 +154,17 @@ export default function PulseAssistant({ defaultRecipe, requestedProposal, onApp
   function simulate(current: Proposal) {
     if (!current.applied_revision) return;
     void act(async () => {
-      const result = await rpc<{ id: string }>("submit", {
-        path: current.path, revision: current.applied_revision, action: "run",
-      });
+      const result = browserRuntime
+        ? await rpc<{ id: string }>("agent_simulate", { id: current.id })
+        : await rpc<{ id: string }>("submit", { path: current.path, revision: current.applied_revision, action: "run" });
       onNavigate();
-      navigate({ pathname: "/run", search: new URLSearchParams({ recipe: current.path, run: result.id }).toString() });
+      navigate({ pathname: "/run", search: new URLSearchParams({ recipe: current.experiment_path ?? current.path, run: result.id }).toString() });
     });
   }
 
   const checkpoint = proposal?.preflight;
   const backend = checkpoint?.backend ?? proposal?.recipe?.backend ?? "simulator";
-  const installedRecipe = proposal?.state === "applied" && proposal.recipe;
+  const canSimulate = proposal?.state === "applied" && Boolean(proposal.recipe || (browserRuntime && proposal.visual_program));
 
   function followLink(event: MouseEvent<HTMLAnchorElement>) {
     if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) onNavigate();
@@ -134,11 +179,19 @@ export default function PulseAssistant({ defaultRecipe, requestedProposal, onApp
               {recipes.map(item => <option key={item.path} value={item.path}>{item.name}</option>)}
             </select>
           </label>
-          <label className="block text-xs text-[var(--muted)]">Propose a sweep change
+          <label className="block text-xs text-[var(--muted)]">{browserRuntime ? "Describe a change" : "Propose a sweep change"}
             <textarea className={input} rows={3} maxLength={4000} required value={prompt}
-              onChange={event => setPrompt(event.target.value)} placeholder="Set detuning from -5 to 5 with 7 points" />
+              onChange={event => setPrompt(event.target.value)} placeholder={browserRuntime && isVisual ? pulseExample : sweepExample} />
           </label>
-          <button className={button} disabled={!recipe || busy || loadingProposal}>Prepare proposal</button>
+          {browserRuntime && <details className="text-xs text-[var(--muted)]">
+            <summary className="cursor-pointer">Supported commands</summary>
+            <ul className="mt-2 space-y-2 pl-3">
+              <li>Set a numeric sweep range and point count. <button type="button" className="text-[var(--accent)] underline" onClick={() => setPrompt(sweepExample)}>Use sweep example</button></li>
+              <li>Narrow a sweep around a selected result point or the current midpoint.</li>
+              {isVisual && <li>Edit a square or Gaussian pulse amplitude or duration using its operation ID. <button type="button" className="text-[var(--accent)] underline" onClick={() => setPrompt(pulseExample)}>Use pulse example</button></li>}
+            </ul>
+          </details>}
+          <button className={browserRuntime ? primaryButton : button} disabled={!recipe || busy || loadingProposal}>Prepare proposal</button>
         </form>
       </Panel>
       {error && <p className="text-xs text-rose-400" role="alert">{error}</p>}
@@ -150,15 +203,17 @@ export default function PulseAssistant({ defaultRecipe, requestedProposal, onApp
             {[proposal.path, checkpoint?.target, checkpoint?.backend, checkpoint?.check,
               checkpoint?.point_count !== undefined ? `${checkpoint.point_count} points` : null].filter(Boolean).join(" · ")}
           </p>
-          <pre className="my-3 max-h-64 overflow-auto whitespace-pre-wrap break-all bg-[var(--bg)] p-2 text-[11px]">{proposal.diff}</pre>
+          <ProposalDiff diff={proposal.diff} />
           {proposal.state === "applied" && <p role="status" className="mb-2 text-xs text-[var(--accent)]">Proposal applied</p>}
           <div className="flex flex-wrap items-center gap-2">
-            {proposal.state === "prepared" && <button type="button" className={button} disabled={busy}
+            {proposal.state === "prepared" && <button type="button" className={browserRuntime ? primaryButton : button} disabled={busy}
               onClick={() => apply(proposal)}>Apply reviewed change</button>}
-            {installedRecipe && backend === "simulator" && proposal.applied_revision && (
-              <button type="button" className={button} disabled={busy} onClick={() => simulate(proposal)}>Simulate updated recipe</button>
+            {canSimulate && backend === "simulator" && proposal.applied_revision && (
+              <button type="button" className={browserRuntime ? primaryButton : button} disabled={busy} onClick={() => simulate(proposal)}>
+                {browserRuntime && proposal.visual_program ? "Simulate updated program" : "Simulate updated recipe"}
+              </button>
             )}
-            {installedRecipe && backend.startsWith("hardware:") && (
+            {canSimulate && backend.startsWith("hardware:") && (
               <Link className={button} onClick={followLink} to={{
                 pathname: "/run", search: new URLSearchParams({ recipe: proposal.path }).toString(), hash: "run",
               }}>Open hardware run review</Link>
@@ -175,7 +230,22 @@ export default function PulseAssistant({ defaultRecipe, requestedProposal, onApp
           </div>
         </Panel>
       )}
-      <details className="rounded-md border border-[var(--border)] p-2 text-xs">
+      {browserRuntime ? <details className="rounded-md border border-[var(--border)] p-2 text-xs">
+        <summary className="cursor-pointer">Saved proposals</summary>
+        {savedProposals.length ? <ul className="mt-2 divide-y divide-[var(--border)]">
+          {savedProposals.map(item => {
+            const query = new URLSearchParams(location.search);
+            query.set("proposal", item.id);
+            return <li key={item.id}>
+              <Link className="flex items-start justify-between gap-2 py-2 hover:text-[var(--accent)]"
+                to={{ pathname: location.pathname, hash: location.hash, search: query.toString() }}>
+                <span className="min-w-0 break-words">{item.summary}</span>
+                <span className="shrink-0 text-[var(--muted)]">{item.state === "applied" ? "Applied" : "Prepared"}</span>
+              </Link>
+            </li>;
+          })}
+        </ul> : <p className="mt-2 text-[var(--muted)]">Prepared changes appear here.</p>}
+      </details> : <details className="rounded-md border border-[var(--border)] p-2 text-xs">
         <summary>Review an MCP proposal</summary>
         <form className="mt-2 flex flex-wrap gap-2" onSubmit={event => {
           event.preventDefault();
@@ -185,7 +255,7 @@ export default function PulseAssistant({ defaultRecipe, requestedProposal, onApp
             onChange={event => setExternalId(event.target.value)} />
           <button className={button} disabled={busy || loadingProposal}>Open proposal</button>
         </form>
-      </details>
+      </details>}
     </div>
   );
 }

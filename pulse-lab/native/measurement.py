@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Ideal readout, expectation checkpoints and feedback over the public C ABI."""
 
 from bisect import bisect_right
@@ -139,7 +142,7 @@ def evolve_to(abi, branch, settings, time_ns, dimension, bounded_classical):
     return replace(branch, time_ns=end, density=state)
 
 
-def ensemble(abi, module, settings, duration_ns, first_stop, checkpoints, feedback):
+def ensemble(abi, module, settings, duration_ns, first_stop, checkpoints, feedback, *, final_density=None):
     modes, dimensions, dimension = register(settings)
     groups = groups_by_carrier(modes, dimensions, dimension)
     initial = thermal_density(settings["level_counts"], modes, settings["thermal_populations"])
@@ -152,6 +155,8 @@ def ensemble(abi, module, settings, duration_ns, first_stop, checkpoints, feedba
     seen = {}
     leaves = []
     probabilities = [0.0] * dimension
+    if final_density is not None:
+        final_density[:] = [0j] * (dimension ** 2)
     values = {checkpoint.metric: 0.0 for checkpoint in checkpoints}
     longest = 0.0
     visited = 0
@@ -194,6 +199,9 @@ def ensemble(abi, module, settings, duration_ns, first_stop, checkpoints, feedba
             if stop is None:
                 for index in range(dimension):
                     probabilities[index] += branch.probability * branch.density[index * (dimension + 1)].real
+                if final_density is not None:
+                    for index, entry in enumerate(branch.density):
+                        final_density[index] += branch.probability * complex(entry.real, entry.imaginary)
                 longest = max(longest, branch.time_ns)
                 leaves.append((branch.probability, branch.outcomes, branch.calls))
                 continue

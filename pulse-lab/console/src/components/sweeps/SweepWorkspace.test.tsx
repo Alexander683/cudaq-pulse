@@ -1,7 +1,11 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 import type { ReactNode } from "react";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, expect, it, vi } from "vitest";
+import PulseCalibration from "../../pulse/PulseCalibration";
 import { rpc } from "../../pulse/rpc";
 import SweepResults from "./SweepResults";
 import SweepsTab from "./SweepsTab";
@@ -18,6 +22,14 @@ const recipe: RecipeFile = {
   path: "experiments/real.lab.json",
   revision: "revision",
   recipe: { name: "Real experiment", target: "device", axes: [], routine: { kind: "python", source: "routines/real.py", entry: "run" } },
+};
+const slicedRun: SweepRun = {
+  id: "sweep", status: "succeeded", action: "run", recipe_path: recipe.path, recipe_revision: recipe.revision,
+  recipe: { ...recipe.recipe, axes: [{ name: "amplitude" }, { name: "detuning" }, { name: "bias", label: "Bias" }] },
+  point_count: 4, completed_points: 4,
+  results: [0, 1, 2, 3].map(index => ({
+    index, point: { amplitude: index % 2, detuning: 0, bias: index < 2 ? 0 : 1 }, metrics: { population: index / 4 },
+  })),
 };
 
 function open(path: string, children: ReactNode) {
@@ -89,6 +101,24 @@ it("keeps a pinned inspection and the working recipe independent in Run", async 
   expect(screen.getByRole("combobox", { name: "Recipe to execute" })).toHaveValue(recipe.path);
 });
 
+it("offers Compile for a motion capture and disables Run", async () => {
+  const motion = { ...recipe, recipe: { ...recipe.recipe, routine: {
+    kind: "mlir", source: "routines/motion.mlir", entry: "main", options: { compile_only: true },
+  } } };
+  vi.mocked(rpc).mockImplementation(async method => {
+    if (method === "workspace") return { default_recipe: motion.path } as never;
+    if (method === "list_recipes") return [{ path: motion.path, name: motion.recipe.name }] as never;
+    if (method === "list_runs") return [] as never;
+    if (method === "read_recipe") return motion as never;
+    throw new Error(method);
+  });
+  open("/run", <SweepsTab mode="experiment" embedded renderInspection={() => null} />);
+
+  expect(await screen.findByRole("button", { name: "Compile" })).toBeEnabled();
+  expect(screen.getByRole("button", { name: "Run experiment" })).toBeDisabled();
+  expect(screen.getByText("Compile this motion capture to inspect its schedule.")).toBeInTheDocument();
+});
+
 it("keeps the hardware preview attached to its working recipe when recorded history changes", async () => {
   const hardware = { ...recipe, recipe: { ...recipe.recipe, backend: "hardware:instrument" } };
   const records: SweepRun[] = ["first", "second"].map(id => ({
@@ -101,7 +131,7 @@ it("keeps the hardware preview attached to its working recipe when recorded hist
     if (method === "list_runs") return records as never;
     if (method === "read_recipe") return hardware as never;
     if (method === "get_run") return records.find(item => item.id === params?.id) as never;
-    if (method === "hardware_preflight") return { approval: "preview", execution: {
+    if (method === "hardware_preflight") return { approval: "preview", request_preview: { request: { points: [{ delay: 16 }] } }, execution: {
       mode: "hardware", backend: "instrument", target: "device", point_count: 1, shots: 2, total_shots: 2,
     } } as never;
     throw new Error(method);
@@ -113,6 +143,9 @@ it("keeps the hardware preview attached to its working recipe when recorded hist
 
   fireEvent.click(await screen.findByRole("button", { name: "Review hardware run" }));
   expect(await screen.findByRole("button", { name: "Confirm hardware run" })).toBeEnabled();
+  fireEvent.click(screen.getByText("Adapter request preview"));
+  expect(screen.getByLabelText("Preview of adapter input")).toHaveTextContent('"delay": 16');
+  expect(screen.getByRole("link", { name: "Download preview" })).toHaveAttribute("download", "pulse-lab-adapter-preview.json");
   fireEvent.click(screen.getByRole("button", { name: "Inspect second run" }));
   expect(await screen.findByText("Inspecting second")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Confirm hardware run" })).toBeEnabled();
@@ -121,15 +154,8 @@ it("keeps the hardware preview attached to its working recipe when recorded hist
 });
 
 it("passes the displayed sweep slice to both analysis and proposal without requiring a selected point", async () => {
-  const run: SweepRun = {
-    id: "sweep", status: "succeeded", action: "run", recipe_path: recipe.path, recipe_revision: recipe.revision,
-    recipe: { ...recipe.recipe, axes: [{ name: "amplitude" }, { name: "detuning" }, { name: "bias", label: "Bias" }] },
-    point_count: 4, completed_points: 4,
-    results: [0, 1, 2, 3].map(index => ({
-      index, point: { amplitude: index % 2, detuning: 0, bias: index < 2 ? 0 : 1 }, metrics: { population: index / 4 },
-    })),
-  };
-  const fit = { method: "peak", value: 1, fixed: { bias: 1 } };
+  const run = slicedRun;
+  const fit = { method: "peak", value: 1, point_index: 3, fixed: { bias: 1 } };
   vi.mocked(rpc).mockImplementation(async method => {
     if (method === "analyze_run") return fit as never;
     if (method === "propose_calibration") return { id: "proposal", status: "proposed", parameter: "amplitude", analysis: fit } as never;
@@ -146,4 +172,43 @@ it("passes the displayed sweep slice to both analysis and proposal without requi
   expect(rpc).toHaveBeenCalledWith("analyze_run", expect.objectContaining(scope));
   fireEvent.click(screen.getByRole("button", { name: "Propose calibration" }));
   await waitFor(() => expect(rpc).toHaveBeenCalledWith("propose_calibration", expect.objectContaining({ ...scope, parameter: "amplitude" })));
+});
+
+it("opens the linked sweep slice and pins the saved revision to its recorded peak", async () => {
+  const run = slicedRun;
+  const fit = { method: "peak", value: 1, point_index: 3, fixed: { bias: 1, detuning: 0 } };
+  const revision = { id: "revision-at-peak", status: "proposed", parameter: "amplitude", target: recipe.recipe.target,
+    backend: "simulator", run_id: run.id, analysis: fit };
+  vi.mocked(rpc).mockImplementation(async (method, params) => {
+    if (method === "workspace") return { root: "/lab", default_recipe: recipe.path } as never;
+    if (method === "list_recipes") return [{ path: recipe.path, name: recipe.recipe.name }] as never;
+    if (method === "read_recipe") return recipe as never;
+    if (method === "list_runs") return [run] as never;
+    if (method === "get_run") return run as never;
+    if (method === "get_point") return run.results?.find(point => point.index === params?.index) as never;
+    if (method === "analyze_run") return fit as never;
+    if (method === "propose_calibration") return revision as never;
+    if (method === "list_calibrations") return [revision] as never;
+    throw new Error(method);
+  });
+  open(`/calibration?run=${run.id}&point=2#heatmap`, <><SweepsTab embedded /><PulseCalibration /></>);
+
+  expect(await screen.findByRole("heading", { name: "Point 3" })).toBeInTheDocument();
+  expect(screen.getByRole("combobox", { name: "Bias" })).toHaveValue("1");
+  fireEvent.click(screen.getByRole("button", { name: "Find peak" }));
+  expect(await screen.findByText("Peak coordinate 1")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Propose calibration" }));
+  const review = await screen.findByRole("link", { name: "Review revision" });
+  const href = new URL(review.getAttribute("href")!, "https://lab.local");
+  expect(href.searchParams.get("revision")).toBe(revision.id);
+  expect(href.searchParams.get("run")).toBe(run.id);
+  expect(href.searchParams.get("point")).toBe("3");
+  expect(href.hash).toBe("#archive");
+  fireEvent.click(review);
+
+  expect(await screen.findByRole("heading", { name: "Point 4" })).toBeInTheDocument();
+  expect(screen.getByRole("combobox", { name: "Bias" })).toHaveValue("1");
+  const sourceRun = screen.getByRole("link", { name: "Source run" });
+  expect(sourceRun.closest("li")).toHaveAttribute("aria-current", "true");
+  expect(sourceRun).toHaveAttribute("href", `/run?run=${run.id}&point=3#program`);
 });

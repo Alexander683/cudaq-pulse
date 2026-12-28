@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { describe, expect, it } from "vitest";
-import { browserVisualOperations, generateBrowserVisual } from "./visualMlir";
+import { browserVisualOperations, browserVisualShapes, generateBrowserVisual } from "./visualMlir";
 
 const drive = { id: "drive_q0", kind: "drive", carrier: 0 };
 const readout = { id: "read_q0", kind: "readout", carrier: 0 };
@@ -20,6 +20,50 @@ const chevron = {
   ],
 };
 
+describe("broadcast visual drive", () => {
+  const line = { qudits: [0, 1], broadcast: true, name: "rydberg" };
+  const options = { clock_ghz: 1, drive_frequencies_hz: [5e9, 5e9],
+    control_system: { controllers: [{ limits: { drive_lines: [line] } }] } };
+  const program = { version: 2, name: "global_laser",
+    channels: [{ id: "laser", kind: "broadcast_drive", carriers: [1, 0], line: "rydberg" }],
+    operations: [
+      { id: "frame", kind: "frequency", channel: "laser", hz: 20e6 },
+      { id: "pulse", kind: "square", channel: "laser", duration_ns: 8, amplitude: 0.3 },
+    ] };
+
+  it("uses one allocated line and carries its tone through the waveform", () => {
+    const result = generateBrowserVisual(program, options);
+    expect(result).toMatchObject({ entry: "main", carriers: [0, 1],
+      routine_options: { place_qudits: false, modes: [0, 1] } });
+    expect(result.text).toContain("#pulse.line<drive, qudits = [0, 1]>");
+    expect(result.text).toMatch(/pulse.get_drive_line %carrier_0, %carrier_1 \{frequency_hz = 5\.0+e\+9 : f64\}/);
+    expect(result.text).toContain("pulse.shift_frequency");
+    expect(result.text).toMatch(/pulse.drive [^\n]+ : !pulse.drive_line, !pulse.waveform, !pulse.tone/);
+  });
+
+  it("preserves explicit line frequencies and own-carrier offsets", () => {
+    const explicit = { ...options, drive_frequencies_hz: [5e9, 5.1e9],
+      control_system: { controllers: [{ drive_lines: [{ ...line, frequency_hz: 5.25e9 }] }] } };
+    expect(generateBrowserVisual(program, explicit).text).toMatch(/frequency_hz = 5\.25\d*e\+9 : f64/);
+    expect(generateBrowserVisual(program, { ...options, own_carrier: true }).text).toMatch(/frequency_hz = 0\.0+e\+0 : f64/);
+    expect(() => generateBrowserVisual(program, { ...explicit, own_carrier: true })).toThrow(/absolute carrier frequencies/);
+  });
+
+  it("rejects missing capture and unrepresentable lines or timing", () => {
+    expect(() => generateBrowserVisual(program)).toThrow(/captured target with one controller/);
+    expect(() => generateBrowserVisual(program, { ...options, drive_frequencies_hz: [5e9, 5.1e9] }))
+      .toThrow(/shared carrier frequency or an explicit line frequency/);
+    expect(() => generateBrowserVisual({ ...program, channels: [...program.channels, readout] }, options))
+      .toThrow(/graph's only physical line/);
+    expect(() => generateBrowserVisual(program, { ...options,
+      control_system: { controllers: [{ limits: { drive_lines: [{ ...line, name: "another-line" }] } }] } }))
+      .toThrow(/captured broadcast line.*named rydberg/);
+    expect(() => generateBrowserVisual(program, { ...options,
+      control_system: { controllers: [{ limits: { drive_lines: [{ ...line, delay_ns: 2 }] } }] } }))
+      .toThrow(/captured line delays/);
+  });
+});
+
 describe("browser visual Pulse MLIR", () => {
   it("emits only the referenced parameters and maps their operations to unscheduled source", () => {
     const result = generateBrowserVisual(chevron);
@@ -36,6 +80,25 @@ describe("browser visual Pulse MLIR", () => {
     const span = result.source_map.pulse;
     expect(lines[span.start_line - 1].trim()).toBe("// Pulse Lab: pulse");
     expect(lines[span.end_line - 1]).toContain("pulse.drive");
+  });
+
+  it("authorizes sampled waveforms and keeps the capture rate on whole controller cycles", () => {
+    const capture = { id: "capture", kind: "waveform", shape: "samples", result: "input",
+      samples: [0, 0.1, 0.2, 0.2, 0.1, 0], sample_rate_ghz: 3.75 };
+    const driveCapture = { id: "pulse", kind: "drive_waveform", channel: drive.id, waveform: "input" };
+    const options = { clock_ghz: 2.5 };
+    expect(browserVisualShapes.has("samples")).toBe(true);
+    const program = { ...chevron, operations: [capture, driveCapture] };
+    const output = generateBrowserVisual(program, options);
+    expect(output.text).toContain("pulse.custom_samples");
+    expect(output.text).toContain("rate = array<i64: 3, 2>");
+    expect(output.text).toContain("pulse.drive");
+    const partial = { ...capture, samples: capture.samples.slice(1) };
+    expect(() => generateBrowserVisual({ ...program, operations: [partial, driveCapture] }, options))
+      .toThrow(/capture.*whole number of controller cycles/);
+    const useDefaults = { ...capture, samples: undefined, sample_rate_ghz: undefined };
+    expect(generateBrowserVisual({ ...program, operations: [useDefaults, driveCapture] }, options).text)
+      .toContain("pulse.custom_samples");
   });
 
   it("lowers explicit readouts, conditional waits and retained repeat lanes", () => {
@@ -61,6 +124,49 @@ describe("browser visual Pulse MLIR", () => {
     expect(browserVisualOperations.has("drag_area")).toBe(false);
   });
 
+  it("threads the last readout of a positive repeat into a later branch", () => {
+    const program = { ...chevron, channels: [drive, readout], operations: [
+      { id: "envelope", kind: "waveform", shape: "square", result: "probe", duration_ns: 16 },
+      { id: "rounds", kind: "repeat", count: 3, carry: "inside", result: "last", body: [
+        { id: "read", kind: "measure", channel: readout.id, waveform: "probe", result: "inside" },
+      ] },
+      { id: "correct", kind: "conditional", condition: "last", body: [
+        { id: "pulse", kind: "square", channel: drive.id, duration_ns: 4 },
+      ] },
+    ] };
+    const emitted = generateBrowserVisual(program).text;
+    expect(emitted).toContain("ub.poison : !pulse.measurement");
+    expect(emitted).toMatch(/scf.for .* -> \(!pulse.readout_line, !pulse.tone, !pulse.measurement\)/);
+    expect(emitted).toMatch(/pulse.is_set %lab_v\d+#2 : !pulse.measurement/);
+  });
+
+  it("selects an alternate captured drive tone and keeps the base tone independent", () => {
+    const program = { ...chevron, operations: [
+      { id: "offset", kind: "phase", channel: drive.id, transition: [1, 2], radians: 0.25 },
+      { id: "upper", kind: "square", channel: drive.id, transition: [1, 2], duration_ns: 12 },
+      { id: "base", kind: "square", channel: drive.id, transition: [0, 1], duration_ns: 12 },
+    ] };
+    const options = { line_tones: [{ qudit: 0, is_readout: false, default_transition: [0, 1],
+      tones: [{ transition: [1, 2], frequency_hz: 4.7e9 }] }] };
+    expect(generateBrowserVisual(program, options).text).toContain("pulse.tone");
+    expect(() => generateBrowserVisual(program)).toThrow(/captured tone for \[1, 2\]/);
+  });
+
+  it("allocates the carriers and physical line for a graph containing only moves", () => {
+    const graph = { version: 2, name: "rearrange", channels: [{ id: "tweezers", kind: "move", index: 2 }], operations: [
+      { id: "transfer", kind: "move", channel: "tweezers", duration_ns: 40_000,
+        moves: [{ carrier: 0, from: 0, to: 4 }, { carrier: 1, from: 1, to: 5 }] },
+    ] };
+    const output = generateBrowserVisual(graph, { clock_ghz: 1 });
+    expect(output.entry).toBe("main");
+    expect(output.routine_options.place_qudits).toBe(false);
+    expect(output.carriers).toEqual([0, 1]);
+    expect(output.text).toContain("pulse.get_move_line {line = 2 : i64}");
+    expect(output.text).toContain("from_sites = array<i64: 0, 1>, to_sites = array<i64: 4, 5>");
+    const duplicate = { ...graph.operations[0], moves: [{ carrier: 0, from: 0, to: 5 }, { carrier: 1, from: 1, to: 5 }] };
+    expect(() => generateBrowserVisual({ ...graph, operations: [duplicate] })).toThrow(/distinct carriers, source sites, and destination sites/);
+  });
+
   it("returns named Number and Parity checkpoints as simulation options", () => {
     const result = generateBrowserVisual({ version: 2, name: "storage", channels: [drive], operations: [
       { id: "before", kind: "expectation", operator: "number", metric: "before" },
@@ -83,7 +189,7 @@ describe("browser visual Pulse MLIR", () => {
     ] })).toThrow(/unresolved.*target profile with readout calibration/);
     expect(() => generateBrowserVisual({ ...chevron, operations: [
       { id: "preset", kind: "gaussian_area", channel: drive.id, area_rad: 1.57 },
-    ] })).toThrow(/preset.*supports its visual lowering/);
+    ] })).toThrow(/preset.*explicit linear Rabi rate/);
     expect(() => generateBrowserVisual({ ...chevron, operations: [chevron.operations[0], chevron.operations[0]] }))
       .toThrow(/Operation ID frame is duplicated/);
   });
@@ -118,12 +224,57 @@ describe("captured browser calibrations", () => {
     expect(browserVisualOperations.has("calibrated_gate")).toBe(true);
   });
 
-  it("requires captured rows and refuses a nondefault transition", () => {
+  it("requires both a calibration and a tone for the chosen transition", () => {
     expect(() => generateBrowserVisual(graph)).toThrow(/prepare.*target profile with Y90 calibration/);
     expect(() => generateBrowserVisual({ ...graph, operations: [{ ...graph.operations[0], transition: [1, 2] }] }, options))
-      .toThrow(/prepare.*default \[0, 1\] transition/);
-    expect(() => generateBrowserVisual(graph, { ...options, line_tones: [{ qudit: 0, is_readout: false, default_transition: [1, 2] }] }))
-      .toThrow(/prepare.*one captured default \[0, 1\] tone/);
+      .toThrow(/Carrier 0 needs a captured tone for \[1, 2\]/);
+    expect(() => generateBrowserVisual({ ...graph, operations: [{ ...graph.operations[0], transition: [1, 2] }] }, {
+      ...options, derived_numeric: { line_tones: [{ qudit: 0, is_readout: false, transition: [1, 2], frequency_hz: 4.8e9 }] },
+    })).toThrow(/prepare.*Y90 calibration.*transition \[1, 2\]/);
+  });
+
+  it("preserves a separate calibrated tone through a retained loop and virtual phase shift", () => {
+    const upper = { ...graph.operations[0], id: "upper", transition: [1, 2] };
+    const phase = { ...graph.operations[1], id: "upper_phase", transition: [1, 2] };
+    const lower = { ...graph.operations[0], id: "lower" };
+    const result = generateBrowserVisual({ ...graph, operations: [
+      { id: "rounds", kind: "repeat", count: 2, body: [phase, upper] }, lower,
+    ] }, {
+      ...options,
+      derived_numeric: { line_tones: [{ qudit: 0, is_readout: false, transition: [1, 2], frequency_hz: 4.8e9 }] },
+      gate_calibrations: [...options.gate_calibrations,
+        ...options.gate_calibrations.slice(0, 2).map(row => ({ ...row, transition: [1, 2] })),
+      ],
+    });
+    expect(result.text).toContain("4.80000000000000000e+9");
+    expect(result.text).toMatch(/pulse\.tone [\s\S]*scf\.for [^\n]+ -> \(!pulse\.drive_line, !pulse\.tone, !pulse\.tone\)/);
+    expect(result.text).toMatch(/pulse\.shift_phase [\s\S]*pulse\.drive [\s\S]*scf\.yield [^\n]+ : !pulse\.drive_line, !pulse\.tone, !pulse\.tone/);
+  });
+
+  it("uses captured line order and distinct calibrated readouts on the same carrier", () => {
+    const a = { ...readout, id: "read_01", line: "r01" };
+    const b = { ...readout, id: "read_12", line: "r12" };
+    const program = { ...graph, channels: [a, b], operations: [
+      { id: "read_first", kind: "measure", channel: a.id, result: "first" },
+      { id: "sync", kind: "sync", channels: [a.id, b.id] },
+      { id: "read_second", kind: "measure", channel: b.id, result: "second" },
+    ] };
+    const captured = {
+      ...options,
+      control_system: { controllers: [{ limits: { readout_lines: [
+        { qudit: 0, name: "r12", transition: [1, 2] }, { qudit: 0, name: "r01", transition: [0, 1] },
+      ] } }] },
+      gate_calibrations: [...options.gate_calibrations, { qudit: 0, gate: "readout", transition: [1, 2],
+        pulse: { shape: "readout", duration_ns: 24, amplitude: 0.037 } }],
+    };
+    const result = generateBrowserVisual(program, captured);
+    expect(result.entry).toBe("main");
+    expect(result.routine_options.place_qudits).toBe(false);
+    expect(result.text).toMatch(/pulse.get_readout_line [^\n]+line = 1 : i64, transition = array<i64: 0, 1>/);
+    expect(result.text).toMatch(/pulse.get_readout_line [^\n]+transition = array<i64: 1, 2>/);
+    expect(result.text).toContain("arith.constant 48 : i64");
+    expect(() => generateBrowserVisual(program, options)).toThrow(/captured readout line named r01/);
+    expect(() => generateBrowserVisual({ ...program, channels: [readout, b] }, captured)).toThrow(/name of one captured readout line/);
   });
 });
 

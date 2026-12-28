@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 import { useId, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { rpc } from "../../pulse/rpc";
@@ -29,7 +32,15 @@ export default function RecordedSimulationRun({ run, point, disabled, refresh }:
     (routine?.kind === "visual" || /\.mlir$/i.test(routine?.source ?? ""));
   const portablePoint = point && (language === "python" || language === "rust") && record(point.artifacts).scheduled_mlir
     ? point.index : undefined;
-  const canExport = !browserRuntime && canReproduce && run.status === "succeeded" && (portable || portablePoint !== undefined);
+  const iqReplay = language === "rust" && Boolean(record(point?.artifacts).iq_replay_inputs);
+  const capturedSchedule = record(point?.schedule);
+  const motion = capturedSchedule.motion_events;
+  const motionPoint = run.action === "compile" && run.execution?.mode === "simulator" && inputRevision &&
+    point && !capturedSchedule.truncated && Array.isArray(motion) && motion.length > 0 && record(point.artifacts).scheduled_mlir
+    ? point.index : undefined;
+  const downloadPoint = motionPoint ?? portablePoint;
+  const canExport = !browserRuntime && run.status === "succeeded" &&
+    (motionPoint !== undefined || (canReproduce && (portable || portablePoint !== undefined)));
 
   function openRun(id: string) {
     const params = new URLSearchParams({ run: id });
@@ -45,13 +56,14 @@ export default function RecordedSimulationRun({ run, point, disabled, refresh }:
     try {
       if (action === "download") {
         const bundle = await rpc<PortableExperiment>("export_browser_run", {
-          id: run.id, input_revision: inputRevision, ...(portablePoint !== undefined && { index: portablePoint }),
+          id: run.id, input_revision: inputRevision, ...(downloadPoint !== undefined && { index: downloadPoint }),
         });
         const url = URL.createObjectURL(new Blob([JSON.stringify(bundle)], { type: "application/json" }));
         const link = document.createElement("a");
         link.href = url;
-        const pointSuffix = portablePoint === undefined ? "" : `-point-${portablePoint + 1}`;
-        link.download = `pulse-experiment-${run.id.slice(0, 12)}${pointSuffix}.json`;
+        const pointSuffix = downloadPoint === undefined ? "" : `-point-${downloadPoint + 1}`;
+        const kind = motionPoint === undefined ? "experiment" : "motion";
+        link.download = `pulse-${kind}-${run.id.slice(0, 12)}${pointSuffix}.json`;
         link.click();
         window.setTimeout(() => URL.revokeObjectURL(url), 1000);
         return;
@@ -69,7 +81,7 @@ export default function RecordedSimulationRun({ run, point, disabled, refresh }:
     }
   }
 
-  if (!canReproduce && !run.reproduced_from) return null;
+  if (!canReproduce && !canExport && !run.reproduced_from) return null;
 
   return <div className="space-y-2 border-t border-[var(--border)] pt-3 text-xs">
     {run.reproduced_from && <p className="break-words">
@@ -80,6 +92,9 @@ export default function RecordedSimulationRun({ run, point, disabled, refresh }:
     {canReproduce && <p id={note} className="text-[var(--muted)]">
       Reproduce this simulation with its captured recipe, source, profiles, and point bindings. It uses the available toolchain and dependencies.
     </p>}
+    {canExport && motionPoint !== undefined && <p id={note} className="text-[var(--muted)]">
+      Open this compile-only capture in the browser to inspect the recorded motion schedule.
+    </p>}
     <div className="flex flex-wrap gap-2">
       {(canReproduce || canCancel) && <button type="button" disabled={disabled || Boolean(pending)} aria-describedby={canReproduce ? note : undefined}
         className="rounded border border-[var(--border)] bg-[var(--bg)] px-2 py-1 hover:border-[var(--accent)] disabled:opacity-40"
@@ -87,14 +102,13 @@ export default function RecordedSimulationRun({ run, point, disabled, refresh }:
         {canReproduce ? pending === "reproduce" ? "Starting simulation…" : "Reproduce simulation"
           : pending === "cancel" ? "Cancelling simulation…" : "Cancel reproduced simulation"}
       </button>}
-      {canExport && <button type="button" disabled={disabled || Boolean(pending)}
+      {canExport && <button type="button" disabled={disabled || Boolean(pending)} aria-describedby={motionPoint === undefined ? undefined : note}
         className="rounded border border-[var(--border)] bg-[var(--bg)] px-2 py-1 hover:border-[var(--accent)] disabled:opacity-40"
         onClick={() => void updateRun("download")}>{pending === "download" ? "Preparing download…"
-          : portablePoint === undefined ? "Download browser experiment" : `Download browser point ${portablePoint + 1}`}</button>}
+          : motionPoint !== undefined ? "Download browser motion capture"
+            : iqReplay ? "Download browser I/Q experiment"
+              : portablePoint === undefined ? "Download browser experiment" : `Download browser point ${portablePoint + 1}`}</button>}
     </div>
-    {canExport && record(routine?.options?.controller).version === 2 && <p className="text-[var(--muted)]">
-      Browser replay exports controller JSON v1.
-    </p>}
     {submitted && <p role="status">Reproduction submitted. <Link to={openRun(submitted)}
       className="text-[var(--accent)] underline underline-offset-2">Inspect new run</Link></p>}
     {error && <p role="alert" className="break-words text-[var(--danger)]">{error}</p>}

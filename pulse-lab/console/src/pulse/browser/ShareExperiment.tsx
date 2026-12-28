@@ -1,8 +1,12 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { rpc } from "../rpc";
 import { labRoot } from "../runtimeMode";
 import { encodeShare, type PortableExperiment } from "./portable";
+import RustRecorderImport from "./RustRecorderImport";
 
 const button = "min-h-8 rounded border border-[var(--border)] px-3 text-xs hover:border-[var(--accent)]";
 
@@ -53,9 +57,14 @@ export default function ShareExperiment({ path }: { path?: string }) {
     setPending(true);
     try {
       if (input.size > 5 * 1024 * 1024) throw new Error("Choose a Pulse Lab bundle under 5 MiB.");
-      const imported = await rpc<{ path: string }>("import_browser_experiment", { payload: await input.text() });
+      const imported = await rpc<{ path: string } | { id: string; point: number }>("import_browser_experiment", { payload: await input.text() });
       dialog.current?.close();
-      navigate(`/run?${new URLSearchParams({ recipe: imported.path })}`);
+      if ("id" in imported) {
+        navigate({ pathname: "/run", search: new URLSearchParams({ run: imported.id, point: String(imported.point), view: "measurements" }).toString(),
+          hash: "measurements" });
+      } else {
+        navigate(`/run?${new URLSearchParams({ recipe: imported.path })}`);
+      }
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
     } finally { setPending(false); if (file.current) file.current.value = ""; }
@@ -63,13 +72,14 @@ export default function ShareExperiment({ path }: { path?: string }) {
 
   return <>
     <button type="button" className={button} aria-haspopup="dialog" onClick={() => void open()}>Share</button>
+    <RustRecorderImport />
     <dialog ref={dialog} aria-label="Share experiment"
       className="m-auto w-[calc(100%-2rem)] max-w-lg space-y-4 rounded-lg border border-[var(--border)] bg-[var(--panel)] p-4 text-[var(--text)] backdrop:bg-black/60">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-sm font-semibold">Share experiment</h2>
         <button type="button" className={button} onClick={() => dialog.current?.close()}>Close</button>
       </div>
-      {bundle && <p className="text-xs text-[var(--muted)]">The bundle includes the saved pulse program, recipe and attached device profile.</p>}
+      {bundle && <p className="text-xs text-[var(--muted)]">The bundle includes the saved pulse program, recipe, and any attached device profile or control composition.</p>}
       {url && <label className="grid gap-1 text-xs">
         Link
         <input readOnly value={url} onFocus={event => event.currentTarget.select()}
@@ -83,6 +93,7 @@ export default function ShareExperiment({ path }: { path?: string }) {
         <button type="button" className={button} disabled={pending} onClick={() => file.current?.click()}>Open bundle</button>
         <input ref={file} type="file" accept=".json,application/json" hidden onChange={event => void load(event.target.files?.[0])} />
       </div>
+      <p className="text-xs text-[var(--muted)]">Open an experiment bundle or a recorded I/Q point.</p>
       {pending && <p role="status" className="text-xs">Reading saved experiment…</p>}
       {notice && <p role="status" className="text-xs">{notice}</p>}
       {error && <p role="alert" className="text-xs text-rose-400">{error}</p>}

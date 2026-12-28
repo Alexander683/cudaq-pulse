@@ -1,9 +1,14 @@
-use cudaq_pulse::{Argument, CompileOptions, Error as PulseError, EventKind, IrLevel, Scheduled, SiteKind, SiteLineRole, Target, compile};
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+use cudaq_pulse::{Argument, CompileOptions, Error as PulseError, EventKind, EventLayout, IrLevel, Scheduled, Site, SiteKind, SiteLineRole, Target, compile};
 use cudaq_pulse::export::ExportOptions;
 use cudaq_pulse::simulation::{ClassicalHandler, Complex64, CpuProgramOptions, SimOptions, simulate};
 use cudaq_pulse::system::QuantumSystem;
 #[cfg(feature = "readout-iq")]
 use cudaq_pulse::simulation::{IqCallbackModel, IqReceiver, IqResonator, SimulationResult};
+#[cfg(feature = "readout-iq")]
+use cudaq_pulse::{Module, ReadOptions};
 use cudaq_pulse::wire::Value as WireValue;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, error::Error, fs, io, path::Path};
@@ -94,7 +99,7 @@ fn unique_operation_line(input: &str, calls: &[&str]) -> Option<usize> {
     location
 }
 
-fn schedule_json(program: &Scheduled, clock: f64, source_name: &str, motion_target: bool) -> Result<Value> {
+fn schedule_json(program: &Scheduled, clock: f64, source_name: &str, motion_target: bool, run: bool) -> Result<Value> {
     let table = program.events(128)?;
     let cycles = program.duration_cycles()?;
     let input = include_str!(__SOURCE_PATH__);
@@ -163,10 +168,28 @@ fn schedule_json(program: &Scheduled, clock: f64, source_name: &str, motion_targ
             Err(error) => acquisition_inspection_error = Some(error.to_string()),
         }
     }
-    // The regular event table leaves out physical transfers and move-line waits.
-    // Backend sites report exact first-iteration cycles without expanding loops.
-    if let Some(tree) = motion_target.then(|| program.backend_tree()).transpose()? {
+    // Inspect physical transfers even when the target omits its move-line metadata.
+    // The duration query already rejects a schedule combining moves and retained calls.
+    let mut motion_events = Vec::new();
+    if (motion_target || run) && table.layout != EventLayout::Calls {
+        let tree = program.backend_tree()?;
+        let mut skipped_end = 0;
+        let mut parents: Vec<&Site> = Vec::new();
         for (index, site) in tree.sites.sites.iter().enumerate() {
+            if index < skipped_end { continue; }
+            while parents.last().is_some_and(|parent| index >= parent.subtree_end) {
+                parents.pop();
+            }
+            if matches!(&site.kind, SiteKind::Loop { trips: 0, .. }) {
+                skipped_end = site.subtree_end;
+                continue;
+            }
+            if matches!(&site.kind, SiteKind::Loop { .. } | SiteKind::Branch { .. }) {
+                parents.push(site);
+            }
+            if run && matches!(&site.kind, SiteKind::Move { .. }) {
+                return Err("Rust simulation cannot evolve qudit motion. Use Compile to inspect the scheduled moves.".into());
+            }
             let Some(line_index) = site.line else { continue };
             let Some(line) = tree.sites.lines.get(line_index) else { continue };
             if line.role != SiteLineRole::Move { continue; }
@@ -190,6 +213,18 @@ fn schedule_json(program: &Scheduled, clock: f64, source_name: &str, motion_targ
                 if let Some(line) = unique_operation_line(input, &["move_qudits("]) {
                     row["source"] = json!({"path": source_name, "line": line, "kind":"unique-input-operation"});
                 }
+                let mut shifts = site.shifts.iter().copied();
+                let context: Vec<_> = parents.iter().filter_map(|parent| match &parent.kind {
+                    SiteKind::Loop { trips, .. } => Some(json!({"kind": "loop", "trips": trips, "shift_cycles": shifts.next().flatten()})),
+                    SiteKind::Branch { then_arm, .. } => Some(json!({"kind": "branch", "arm": if index < then_arm.end { "then" } else { "else" }})),
+                    _ => None,
+                }).collect();
+                let mut motion = row.clone();
+                motion["kind"] = json!("move");
+                motion["line"] = json!(line.carrier);
+                motion["channel"] = json!(line.carrier.map_or_else(|| "motion".into(), |line| format!("motion line {line}")));
+                motion["context"] = json!(context);
+                motion_events.push(motion);
             }
             events.push(row);
         }
@@ -199,7 +234,7 @@ fn schedule_json(program: &Scheduled, clock: f64, source_name: &str, motion_targ
     }).collect();
     Ok(json!({
         "clock_ghz": clock, "duration_cycles": cycles, "duration_ns": cycles as f64 / clock,
-        "layout": format!("{:?}", table.layout).to_lowercase(), "events": events,
+        "layout": format!("{:?}", table.layout).to_lowercase(), "events": events, "motion_events": motion_events,
         "root_end": table.root_events().len(), "definitions": definitions, "engine": "CUDA-Q Pulse Rust",
         "acquisition_inspection_error": acquisition_inspection_error,
     }))
@@ -311,6 +346,85 @@ fn readout_iq(result: &SimulationResult, measurements: &Value) -> Result<Value> 
         shots.push(shot);
     }
     Ok(json!({"format": "pulse-lab.readout-iq/1", "measurements": measurements, "shots": shots}))
+}
+
+#[cfg(feature = "readout-iq")]
+fn browser_iq_inputs(
+    program: &Scheduled, result: &SimulationResult, models: &[IqCallbackModel<'_>], measurements: &Value,
+    clock: f64, seed: u64,
+) -> Result<Vec<u8>> {
+    if result.records.as_ref().is_none_or(|records| records.len() < 2) {
+        return Err("Browser I/Q replay requires at least two ideal shots".into());
+    }
+    if result.branches.len() > 2048 {
+        return Err("The I/Q capture exceeds the browser measurement branch limit".into());
+    }
+    if result.branches.iter().any(|path| !path.calls.is_empty() || path.levels != path.true_levels()) {
+        return Err("Browser I/Q replay requires ideal assignment and measurement-only feedback".into());
+    }
+    let text = program.mlir(IrLevel::Pulse)?;
+    let module = Module::read(text.as_bytes(), &ReadOptions { entry: Some("main"), ..ReadOptions::default() })?;
+    let mut signals = vec![None; result.measurements.len()];
+    for branch in &result.branches {
+        let path = result.measurements.iter().zip(&branch.levels).filter(|(_, outcome)| **outcome >= 0)
+            .map(|(measurement, outcome)| {
+                let mut row = vec![measurement.readout];
+                row.extend(&measurement.iteration);
+                row.push(*outcome);
+                row
+            }).collect::<Vec<_>>();
+        let path = path.iter().map(Vec::as_slice).collect::<Vec<_>>();
+        let played = module.readout_signals(&path)?;
+        if played.len() != path.len() {
+            return Err("The captured I/Q signals do not match the executed measurements".into());
+        }
+        for signal in played {
+            let column = result.measurements.iter().position(|measurement| {
+                measurement.readout == signal.readout && measurement.iteration == signal.iteration
+                    && Some(measurement.qudit) == signal.qudit
+            }).ok_or("A captured I/Q signal has no measurement column")?;
+            let saved = signals[column].get_or_insert_with(|| signal.clone());
+            if *saved != signal {
+                return Err("Browser I/Q replay requires a fixed readout waveform and timing on every path".into());
+            }
+        }
+    }
+    let mut windows = Vec::with_capacity(signals.len());
+    for signal in signals {
+        let signal = signal.ok_or("A captured measurement has no I/Q signal")?;
+        let model = models.iter().find(|model| Some(model.qudit) == signal.qudit)
+            .ok_or("A captured measurement has no I/Q model")?;
+        let mode = result.qudits.iter().position(|qudit| *qudit == model.qudit)
+            .ok_or("A captured measurement carrier is outside the simulation register")?;
+        if signal.envelope.len() > 100_000 || signal.weights.len() > 100_000
+            || model.receiver.integration_cycles.is_some_and(|cycles| cycles > 100_000) {
+            return Err("A captured I/Q waveform exceeds the browser cycle limit".into());
+        }
+        let envelope = signal.envelope.iter().map(|value| [value.real, value.imaginary]).collect::<Vec<_>>();
+        let weights = signal.weights.iter().map(|value| [value.real, value.imaginary]).collect::<Vec<_>>();
+        let resonator = model.resonator;
+        let receiver = model.receiver;
+        windows.push(json!({
+            "frequency_hz": signal.frequency_hz, "initial_frequency_hz": signal.initial_frequency_hz,
+            "offset_cycles": signal.offset_cycles, "window_cycles": signal.window_cycles,
+            "envelope": envelope, "weights": weights, "acquisition": signal.acquisition,
+            "levels": result.dims[mode],
+            "calibration": {
+                "dispersive_shift_hz": resonator.dispersive_shift_hz, "linewidth_hz": resonator.linewidth_hz,
+                "photons_at_unit_amplitude": resonator.photons_at_unit_amplitude, "efficiency": resonator.efficiency,
+                "frequency_hz": receiver.resonator_frequency_hz, "phase_rad": receiver.phase_rad,
+                "delay_ns": receiver.delay_ns, "loss_db": receiver.loss_db, "integration_cycles": receiver.integration_cycles,
+            },
+        }));
+    }
+    let data = serde_json::to_vec(&json!({
+        "format": "pulse-lab.iq-replay/1", "clock_ghz": clock, "seed": seed,
+        "measurements": measurements, "windows": windows,
+    }))?;
+    if data.len() > 2 * 1024 * 1024 {
+        return Err("Browser I/Q model exceeds the 2 MiB capture limit".into());
+    }
+    Ok(data)
 }
 
 fn perform(request: &Value) -> Result<Value> {
@@ -529,10 +643,12 @@ fn perform(request: &Value) -> Result<Value> {
         }
         if !named.is_empty() { return Err(format!("unexpected Rust arguments: {:?}", named.keys()).into()); }
         let program = compiled.lower_placed(&arguments, &runtime_carriers)?;
-        let schedule = schedule_json(&program, clock, source_name, motion_target)?;
+        let schedule = schedule_json(&program, clock, source_name, motion_target, run)?;
         let mut row = json!({"point": point, "schedule": schedule});
         #[cfg(feature = "readout-iq")]
         let mut iq = None;
+        #[cfg(feature = "readout-iq")]
+        let mut iq_replay = None;
         if run {
             let result = simulate(&program, &sim_options)?;
             let population = result.level_population(population_qudit, population_level)
@@ -569,6 +685,7 @@ fn perform(request: &Value) -> Result<Value> {
                 #[cfg(feature = "readout-iq")]
                 if !result.measurements.is_empty() {
                     iq = Some(readout_iq(&result, &row["measurements"])?);
+                    iq_replay = Some(browser_iq_inputs(&program, &result, &iq_models, &row["measurements"], clock, seed.unwrap_or(0)));
                 }
                 if let Some(records) = result.records {
                     row["record_count"] = json!(records.len());
@@ -578,7 +695,8 @@ fn perform(request: &Value) -> Result<Value> {
         }
         if let Some(path) = artifact_root {
             let prefix = if run { format!("point-{index:05}") } else { "compile".into() };
-            let (mut files, diagnostics) =
+            #[allow(unused_mut)]
+            let (mut files, mut diagnostics) =
                 write_artifacts(&program, &row["schedule"], &target, target_name, path, &prefix,
                                 sample_rate, controller, controller_version)?;
             files["generic_mlir"] = json!("generic.mlir");
@@ -601,6 +719,15 @@ fn perform(request: &Value) -> Result<Value> {
                 let relative = format!("{prefix}/iq-samples.json");
                 fs::write(path.join(&relative), serde_json::to_vec(&iq)?)?;
                 files["iq_samples"] = json!(relative);
+            }
+            #[cfg(feature = "readout-iq")]
+            if let Some(inputs) = iq_replay {
+                let relative = format!("{prefix}/iq-replay.json");
+                match inputs.and_then(|data| Ok(fs::write(path.join(&relative), data)?)) {
+                    Ok(()) => files["iq_replay_inputs"] = json!(relative),
+                    Err(error) => diagnostics.push(json!({"severity": "warning", "operation": "browser_iq_replay",
+                                                          "message": error.to_string()})),
+                }
             }
             row["artifacts"] = files;
             row["diagnostics"] = json!(diagnostics);

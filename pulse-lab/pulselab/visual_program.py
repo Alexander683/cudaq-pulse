@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Validate a versioned visual pulse graph and lower it to Python or Rust."""
 
 import copy
@@ -7,10 +10,13 @@ import re
 from .authoring import identifier
 from .observations import metric_name
 from .visual_blocks import qualified, rewrite_operations
-from .visual_catalog import GATES, OPERATIONS, SHAPES, TIMED, catalog
+from .visual_catalog import OPERATIONS, SHAPES, TIMED
+from .visual_catalog import GATES as GATES
+from .visual_catalog import catalog as catalog
 
 
 SPECS = {entry["kind"]: entry for entry in OPERATIONS}
+SPECS["play"] = SPECS["drive_waveform"]
 MAX_OPERATIONS = 1000
 MAX_DEPTH = 16
 MAX_CHANNELS = 128
@@ -213,7 +219,7 @@ class Program:
         if not self.operations:
             raise ValueError("Add at least one visual operation")
         if self.observations and self.functions:
-            raise ValueError("Simulation observations cannot be combined with classical calls")
+            raise ValueError("Expectations cannot be combined with classical calls")
         self.exports = self.block_exports(document.get("exports", {}), visible)
 
     def add_carriers(self, carriers):
@@ -588,7 +594,7 @@ class Program:
                 if kind == "expectation":
                     name = metric_name(fields["metric"])
                     if name in self.observations:
-                        raise ValueError(f"Observation metric {name!r} is already used")
+                        raise ValueError(f"Expectation metric {name!r} is already used")
                     self.observations[name] = dict(fields)
                     self.add_carriers([fields["carrier"]])
                 if kind == "leave_if":
@@ -865,9 +871,11 @@ class Source:
         kind = row["kind"]
         line = self.channels.get(row.get("channel"))
         channel = f"&mut {line}" if self.rust else line
-        if kind in SHAPES[:-1] or kind == "play":
-            value = context[row["waveform"]] if kind == "play" else self.variable("envelope")
-            if kind != "play":
+        if kind in SHAPES[:-1] or kind in ("drive_waveform", "play"):
+            if kind in ("drive_waveform", "play"):
+                value = context[row["waveform"]]
+            else:
+                value = self.variable("envelope")
                 self.assign(depth, value, self.wave(row, kind))
             if "transition" in row:
                 tone = self.transition_tone(row)
@@ -1278,7 +1286,7 @@ class Source:
                           "ClassicalType::I64" if kind == "integer" else "ClassicalType::F64"
                           for kind, count in spec["descriptors"]]
                 self.line(depth, f"{symbol}.args = vec![{', '.join(inputs)}];")
-                outputs = {"bit": "Bits(1)", "float": "F64", "integer": "I64"}
+                outputs = {"bit": "Bits(1)", "float": "F64", "integer": "I64"}  # remnant-ok (Rust ClassicalType)
                 if spec["reply"] in outputs:
                     self.line(depth, f"{symbol}.results = vec![ClassicalType::{outputs[spec['reply']]}];")
             else:
@@ -1464,8 +1472,11 @@ def generate_visual(language, program, *, target_options=None):
         compiler = MlirSource(graph, target_options or {})
         options = {"clock_ghz": compiler.clock_ghz, "carriers": list(graph.carriers),
                    "qudit_count": max(graph.carriers) + 1, "modes": list(graph.carriers)}
+        if compiler.allocated:
+            options["place_qudits"] = False
         if (target_options or {}).get("target_profile"):
             options["use_target_profile"] = True
+            options["target_profile"] = target_options["target_profile"]
         else:
             options["level_counts"] = [2] * options["qudit_count"]
     else:
@@ -1481,6 +1492,7 @@ def generate_visual(language, program, *, target_options=None):
     return {"version": 2, "language": language, "program": graph.document(), "text": text,
             "suggested_path": f"routines/{graph.name}.{extension}",
             "parameters": [data for name, data in graph.parameters.items() if name in graph.uses],
-            "entry": "lab_kernel" if language == "rust" else graph.name, "carriers": list(graph.carriers),
+            "entry": "lab_kernel" if language == "rust" else compiler.entry if language == "mlir" else graph.name,
+            "carriers": list(graph.carriers),
             "routine_options": options,
             "source_map": compiler.source_map}

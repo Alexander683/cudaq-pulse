@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """File revisions, experiment validation, and input capture for Pulse Lab."""
 
 from __future__ import annotations
@@ -16,6 +19,7 @@ from pathlib import Path, PurePosixPath
 
 
 PROJECT_FILE = "pulse-lab.json"
+ADAPTER_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,63}")
 TEXT_LIMIT = 2 * 1024 * 1024
 CAPTURE_LIMIT = 128 * 1024 * 1024
 MAX_POINTS = 10_000
@@ -282,7 +286,7 @@ class Workspace:
         integer(config.get("version"), "Project schema version", 1, 1)
         string(config.get("name", self.root.name), "Project name")
         environment = mapping(config.get("environment", {}), "Project environment")
-        for key in ("python", "capi_library", "cargo", "cargo_home", "rust_crate", "cargo_target_dir"):
+        for key in ("python", "qec_python", "capi_library", "cargo", "cargo_home", "rust_crate", "cargo_target_dir"):
             if key in environment:
                 string(environment[key], f"Environment {key}")
         for key, value in mapping(environment.get("variables", {}), "Environment variables").items():
@@ -291,7 +295,7 @@ class Workspace:
                 raise WorkspaceError("Environment variable names cannot contain '='.")
             string(value, f"Environment variable {key}", allow_empty=True)
         for name, raw in mapping(config.get("hardware_backends", {}), "Hardware adapters").items():
-            if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,63}", name):
+            if not isinstance(name, str) or not ADAPTER_NAME.fullmatch(name):
                 raise WorkspaceError("Hardware adapter names must start with a letter and use letters, digits, underscores or hyphens.")
             adapter = mapping(raw, f"Hardware adapter {name}")
             if not strings(adapter.get("command"), f"{name} command"):
@@ -312,18 +316,23 @@ class Workspace:
         environment = dict(config.get("environment", {}))
         if "variables" in environment:
             environment["variables"] = sorted(environment["variables"])
+        hardware_backends = {}
+        for name, adapter in config.get("hardware_backends", {}).items():
+            summary = {key: adapter[key] for key in ("targets", "max_points", "max_shots", "max_total_shots") if key in adapter}
+            command = adapter["command"]
+            source = command[1].removeprefix("./") if len(command) > 1 else ""
+            if source.endswith(".py") and source in adapter.get("dependencies", ()):
+                summary["source"] = source
+            hardware_backends[name] = summary
         return {
             "version": config["version"],
             "name": config.get("name", self.root.name),
             "root": str(self.root),
             "environment": environment,
-            "hardware_backends": {
-                name: {key: adapter[key] for key in ("targets", "max_points", "max_shots", "max_total_shots") if key in adapter}
-                for name, adapter in config.get("hardware_backends", {}).items()
-            },
+            "hardware_backends": hardware_backends,
         }
 
-    def list_files(self) -> list[dict]:
+    def list_files(self, *, include_source_maps: bool = False) -> list[dict]:
         files = []
         for directory, subdirectories, names in os.walk(self.root):
             parent = Path(directory)
@@ -333,7 +342,7 @@ class Workspace:
             )
             for name in sorted(names):
                 path = parent / name
-                if name.startswith(".") or name.endswith(".pulsemap.json") or path.is_symlink() or not path.is_file():
+                if name.startswith(".") or (name.endswith(".pulsemap.json") and not include_source_maps) or path.is_symlink() or not path.is_file():
                     continue
                 files.append({"path": path.relative_to(self.root).as_posix(), "size": path.stat().st_size})
         return files
@@ -420,7 +429,9 @@ class Workspace:
             from .visual_execution import lower_visual
 
             if visual is None:
-                visual = lower_visual(routine, self._read(source, TEXT_LIMIT))
+                profile = self.visual_profile_path(routine)
+                visual = lower_visual(routine, self._read(source, TEXT_LIMIT),
+                                      profile=self._read(profile, TEXT_LIMIT) if profile else None)
         else:
             string(routine.get("entry"), "Routine entry")
         from .observations import simulation_observations
@@ -523,6 +534,13 @@ class Workspace:
     def points(self, recipe: dict) -> list[dict]:
         return resolved_points(self.validate(recipe)["recipe"])
 
+    @staticmethod
+    def visual_profile_path(routine):
+        options = mapping(routine.get("options", {}), "Visual routine options")
+        if options.get("language") == "mlir" and "target_profile" in options:
+            return string(options["target_profile"], "Device target profile")
+        return None
+
     def _capture_inputs(self, recipe_path: str, expected_revision: str | None, source_draft=None) -> tuple[dict, dict[str, bytes]]:
         file = self.read_recipe(recipe_path)
         if expected_revision is not None and expected_revision != file["revision"]:
@@ -545,7 +563,10 @@ class Workspace:
             if source_draft is not None:
                 raw, draft = capture_draft(declared, raw, source_draft)
             captured[source] = raw
-            visual = lower_visual(declared, raw)
+            profile = self.visual_profile_path(declared)
+            if profile and profile not in captured:
+                captured[profile] = self._read(profile, TEXT_LIMIT)
+            visual = lower_visual(declared, raw, profile=captured.get(profile))
         plan = self.validate(recipe, project_config=config, visual=visual)
         routine = plan["recipe"]["routine"]
         source = routine["source"]
@@ -584,7 +605,7 @@ class Workspace:
     def _capture_visual_link(self, source, captured):
         from .visual_workspace import source_link_path
 
-        if not source.endswith((".py", ".rs")):
+        if not source.endswith((".py", ".rs", ".mlir")):
             return None
         link = source_link_path(source)
         try:

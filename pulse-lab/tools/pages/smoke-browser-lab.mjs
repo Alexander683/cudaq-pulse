@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -8,18 +11,54 @@ import { tmpdir } from "node:os";
 import { extname, join, resolve, sep } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
-assert(process.argv[2], "Usage: node smoke-browser-lab.mjs <packaged lab directory>");
+assert(process.argv[2] && process.argv.slice(3).every(arg => ["--require-provenance", "--require-electronics", "--require-python"].includes(arg)),
+  "Usage: node smoke-browser-lab.mjs <packaged lab directory> [--require-provenance] [--require-electronics] [--require-python]");
+const requireProvenance = process.argv.includes("--require-provenance");
 const root = resolve(process.argv[2]);
 const release = JSON.parse(await readFile(join(root, "release.json"), "utf8"));
 const { base } = release;
 assert.equal(release.format, "cudaq-pulse.lab.browser/1");
 assert.match(base, /^\/(?:[A-Za-z0-9_-]+\/)*$/);
+const sha256 = value => createHash("sha256").update(value).digest("hex");
+const fixture = JSON.parse(await readFile(new URL("./native-edited-chevron.json", import.meta.url), "utf8"));
+assert.equal(fixture.format, "cudaq-pulse.lab.native-chevron/1");
+const buildScript = await readFile(new URL("./build-browser-engine.sh", import.meta.url), "utf8");
+const revision = fixture.provenance.cudaq_pulse_revision;
+assert.equal(revision, buildScript.match(/^pulse_revision=([0-9a-f]{40})$/m)?.[1]);
+if (requireProvenance || release.engine_source) {
+  assert(release.engine_source, "The packaged engine is missing its source provenance");
+  const { engine, ...provenance } = JSON.parse(await readFile(join(root, "engine", "engine-source.json"), "utf8"));
+  const patch = await readFile(new URL("./cudaq-pulse-browser-runtime.patch", import.meta.url));
+  assert.equal(provenance.format, "cudaq-pulse.lab.browser-engine/1");
+  assert.equal(provenance.core_revision, revision);
+  assert.equal(provenance.runtime_patch_sha256, sha256(patch));
+  assert.deepEqual(provenance, release.engine_source);
+  assert.deepEqual(engine, release.engine);
+}
 for (const name of ["pulse_engine.mjs", "pulse_engine.wasm"]) {
   const contents = await readFile(join(root, "engine", name));
-  assert.equal(createHash("sha256").update(contents).digest("hex"), release.engine[name], name);
+  assert.equal(sha256(contents), release.engine[name], name);
 }
 for (const name of ["LICENSE", "NOTICE", "THIRD_PARTY_NOTICES"]) {
   assert((await readFile(join(root, "licenses", "cudaq-pulse-c", name))).length > 0, name);
+}
+const pythonAssets = ["pulse-frontend.tar.gz", "pyodide-lock.json", "pyodide.asm.js", "pyodide.asm.wasm", "pyodide.mjs", "python_stdlib.zip"];
+const python = release.python;
+if (process.argv.includes("--require-python")) assert(python, "The packaged Lab is missing its optional Python runtime");
+if (python) {
+  assert.equal(python.format, "cudaq-pulse.lab.browser-python/1");
+  assert.equal(python.core_revision, revision);
+  assert.deepEqual(Object.keys(python.assets).sort(), pythonAssets);
+  for (const name of pythonAssets) {
+    assert.equal(sha256(await readFile(join(root, "engine", "python", name))), python.assets[name], name);
+  }
+  for (const name of ["PYODIDE-LICENSE", "CPYTHON-LICENSE", "EMSCRIPTEN-LICENSE", "cudaq-pulse/LICENSE", "cudaq-pulse/NOTICE"]) {
+    assert.equal(sha256(await readFile(join(root, "licenses", "browser-python", name))), python.notices[name].sha256, name);
+  }
+} else {
+  assert(!(await readdir(join(root, "engine"))).includes("python"), "Default packaging includes browser Python assets");
+  assert(!(await readdir(join(root, "assets"))).some(name => /BrowserPythonCompile|pythonCapture\.worker/.test(name)),
+    "Default packaging includes the browser Python capture code");
 }
 
 const served = new Set();
@@ -53,6 +92,7 @@ const chromePath = process.env.CHROME_BIN ?? (process.platform === "darwin"
 const chrome = spawn(chromePath, [
   "--headless", "--disable-background-networking", "--disable-dev-shm-usage", "--disable-gpu",
   "--no-first-run", "--no-default-browser-check", "--remote-debugging-pipe",
+  "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
   ...(process.platform === "linux" && process.env.CI ? ["--no-sandbox"] : []),
   `--user-data-dir=${profile}`, "about:blank",
 ], { stdio: ["ignore", "ignore", "pipe", "pipe", "pipe"] });
@@ -102,14 +142,19 @@ function cdp(method, params = {}, sessionId) {
 async function until(callback, label, timeout = 18_000) {
   const deadline = Date.now() + timeout;
   while (Date.now() < deadline) {
-    const value = await callback();
-    if (value) return value;
+    try {
+      const value = await callback();
+      if (value) return value;
+    } catch (error) {
+      // Navigation can retire the previous document between CDP calls.
+      if (!/^Runtime\.evaluate: (Inspected target navigated or closed|Cannot find context with specified id|Execution context was destroyed)/.test(error.message)) throw error;
+    }
     await delay(80);
   }
   throw new Error(`Timed out waiting for ${label}`);
 }
 
-const recentJob = (recipe, workspace = "", index = 0) => `new Promise((resolve, reject) => {
+const recentJob = (recipe, workspace = "", index = 0, action = "run", allPoints = false) => `new Promise((resolve, reject) => {
   const request = indexedDB.open("cudaq-pulse-lab", 1);
   request.onerror = () => reject(request.error);
   request.onsuccess = () => {
@@ -119,11 +164,16 @@ const recentJob = (recipe, workspace = "", index = 0) => `new Promise((resolve, 
     jobs.onerror = () => { db.close(); reject(jobs.error); };
     jobs.onsuccess = () => {
       db.close();
-      const job = jobs.result.find(item => item.status.recipe_path === ${JSON.stringify(recipe)});
+      const job = jobs.result.find(item => item.status.recipe_path === ${JSON.stringify(recipe)} &&
+        item.status.action === ${JSON.stringify(action)});
       const midpoint = job?.results[${index}];
       resolve(job && { status: job.status, points: job.results.length,
-        midpoint: midpoint && { point: midpoint.point, population: midpoint.metrics.population,
-          duration_ns: midpoint.schedule.duration_ns, pulse_mlir: midpoint.artifacts.scheduled_mlir,
+        parity: ${allPoints} ? job.results.map(row => ({
+          point: row.point, population: row.metrics?.population, scheduled_mlir: row.artifacts.scheduled_mlir,
+        })) : undefined,
+        midpoint: midpoint && { point: midpoint.point, population: midpoint.metrics?.population,
+          duration_ns: midpoint.schedule.duration_ns, motion_events: midpoint.schedule.motion_events,
+          pulse_mlir: midpoint.artifacts.scheduled_mlir,
           metrics: midpoint.metrics, branch_count: midpoint.branch_count,
           records: midpoint.artifacts.shot_records && JSON.parse(midpoint.artifacts.shot_records).records.length },
         realizedDurations: job.results.map(row => row.metrics?.simulated_duration_ns) });
@@ -140,19 +190,19 @@ try {
     if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
     return result.value;
   };
+  // Each caller waits for its own readiness condition. Schedule navigation
+  // after the CDP reply so the old document cannot retire the command mid-call.
+  const navigate = target => evaluate(`setTimeout(() => location.assign(${JSON.stringify(target)}), 0)`);
   await page("Runtime.enable");
   await page("Page.enable");
   await page("Emulation.setDeviceMetricsOverride", { width: 1440, height: 960, deviceScaleFactor: 1, mobile: false });
-  await page("Page.navigate", { url });
-  await until(() => evaluate(`Boolean(document.body.textContent.includes("Browser CPU") && document.body.textContent.includes("Rabi chevron"))`),
-    "the Browser CPU chevron recipe");
-
-  const startRun = () => until(() => evaluate(`(() => {
-    const button = [...document.querySelectorAll("button")].find(el => el.textContent.trim() === "Run experiment" && !el.disabled && el.getClientRects().length);
+  const clickButton = label => until(() => evaluate(`(() => {
+    const button = [...document.querySelectorAll("button")].find(el => el.textContent.trim() === ${JSON.stringify(label)} && !el.disabled && el.getClientRects().length);
     if (!button) return false;
     button.click();
     return true;
-  })()`), "the Run experiment button");
+  })()`), `the ${label} button`);
+  const startRun = () => clickButton("Run experiment");
 
   const waitRun = (query, label) => until(async () => {
     const latest = await evaluate(query);
@@ -160,6 +210,118 @@ try {
     return latest?.status.status === "succeeded" && latest;
   }, label, 65_000);
 
+  const rawRecipe = await readFile(join(root, "starter", "experiments", "browser-chevron.lab.json"), "utf8");
+  const sharedRecipe = JSON.parse(rawRecipe);
+  assert.equal(sha256(rawRecipe), fixture.provenance.starter_recipe_sha256);
+  const sharedSource = await readFile(join(root, "starter", sharedRecipe.routine.source), "utf8");
+  assert.equal(sha256(sharedSource), fixture.provenance.starter_source_sha256);
+  // The Rabi recipe declares its numeric simulator settings. Its large optional
+  // target document is unnecessary for a portable MLIR share link.
+  delete sharedRecipe.routine.options.target_profile;
+  const payload = JSON.stringify({ format: "cudaq-pulse.lab.experiment/1", recipe: sharedRecipe, source: sharedSource });
+  assert(Buffer.byteLength(payload) <= 6000, "The Rabi fixture fits in a share link");
+  const sharedId = sha256(payload).slice(0, 16);
+  const recipePath = `experiments/shared-${sharedId}.lab.json`;
+  const sourcePath = `routines/shared-${sharedId}.mlir`;
+  const shared = new URL(url);
+  shared.hash = "/run?" + new URLSearchParams({ share: Buffer.from(payload).toString("base64url") });
+  // This is the first navigation in the fresh Chrome profile.
+  await page("Page.navigate", { url: shared.href });
+  await until(() => evaluate(`document.querySelector("#run select")?.value === ${JSON.stringify(recipePath)}`),
+    "the shared Rabi experiment imported by URL");
+  const editor = new URL(url);
+  editor.hash = "/?" + new URLSearchParams({ recipe: recipePath, source: sourcePath });
+  await navigate(editor.href);
+  const sourceEditor = '.pulse-compiler-source [aria-label="Pulse source editor"]';
+  await until(() => evaluate(`Boolean(document.querySelector(${JSON.stringify(sourceEditor)}))`), "the shared Pulse source editor");
+  const sidebarGrip = '[aria-label="Resize workspace files"]';
+  const sidebarWidth = () => evaluate('document.querySelector("#compiler-workspace-files")?.getBoundingClientRect().width');
+  const initialSidebarWidth = await sidebarWidth();
+  const grip = await evaluate(`(() => {
+    const handle = document.querySelector(${JSON.stringify(sidebarGrip)});
+    const rect = handle.getBoundingClientRect();
+    return { x: rect.left + rect.width / 2, y: rect.top + 10 };
+  })()`);
+  await page("Input.dispatchMouseEvent", { type: "mousePressed", button: "left", buttons: 1, clickCount: 1, ...grip });
+  await page("Input.dispatchMouseEvent", { type: "mouseMoved", button: "left", buttons: 1, x: grip.x + 64, y: grip.y });
+  await page("Input.dispatchMouseEvent", { type: "mouseReleased", button: "left", buttons: 0, clickCount: 1, x: grip.x + 64, y: grip.y });
+  await until(async () => await sidebarWidth() === initialSidebarWidth + 64, "the workspace sidebar responds to dragging");
+  await evaluate("window.pulseSidebarBeforeReload = true");
+  await page("Page.reload");
+  await until(() => evaluate(`!window.pulseSidebarBeforeReload &&
+    document.querySelector("#compiler-workspace-files")?.getBoundingClientRect().width === ${initialSidebarWidth + 64}`),
+  "the workspace sidebar width survives reload");
+  await evaluate(`document.querySelector(${JSON.stringify(sidebarGrip)}).dispatchEvent(
+    new KeyboardEvent("keydown", { key: "Home", bubbles: true }))`);
+  await until(async () => await sidebarWidth() === 160, "the workspace sidebar keyboard resize");
+  await page("Emulation.setDeviceMetricsOverride", { width: 390, height: 840, deviceScaleFactor: 1, mobile: false });
+  await until(() => evaluate(`innerWidth === 390 && document.documentElement.scrollWidth <= document.documentElement.clientWidth &&
+    !document.querySelector(${JSON.stringify(sidebarGrip)}).getClientRects().length &&
+    document.querySelector("#compiler-workspace-files").getBoundingClientRect().width > 300`),
+  "the workspace sidebar stacks on a narrow screen");
+  await page("Emulation.setDeviceMetricsOverride", { width: 1440, height: 960, deviceScaleFactor: 1, mobile: false });
+  await evaluate(`document.querySelector(${JSON.stringify(sidebarGrip)}).dispatchEvent(
+    new MouseEvent("dblclick", { bubbles: true }))`);
+  await until(async () => await sidebarWidth() === initialSidebarWidth, "the workspace sidebar restores its default width");
+  await until(() => evaluate(`Boolean(document.querySelector(${JSON.stringify(sourceEditor)}))`), "the restored Pulse source editor");
+  let edited = sharedSource;
+  for (const edit of fixture.edits) {
+    assert(edited.includes(edit.from), `Missing edited source input ${edit.from}`);
+    edited = edited.replace(edit.from, edit.to);
+  }
+  assert.notEqual(edited, sharedSource);
+  await evaluate(`document.querySelector(${JSON.stringify(sourceEditor)}).focus()`);
+  const modifiers = await evaluate('navigator.platform.startsWith("Mac") ? 4 : 2');
+  for (const type of ["keyDown", "keyUp"]) {
+    await page("Input.dispatchKeyEvent", { type, key: "a", code: "KeyA", modifiers, windowsVirtualKeyCode: 65 });
+  }
+  await page("Input.insertText", { text: edited });
+  await clickButton("Save");
+  const workspaceModule = (await readdir(join(root, "assets"))).find(name => /^workspace-.*\.js$/.test(name));
+  assert(workspaceModule, "Missing browser workspace module");
+  const workspaceImport = JSON.stringify(base + "assets/" + workspaceModule);
+  const rpc = (method, params = {}) => evaluate(`(async () => {
+    const { browserRpc } = await import(${workspaceImport});
+    return browserRpc(${JSON.stringify(method)}, ${JSON.stringify(params)});
+  })()`);
+  const normalizedSource = text => text.replace(/\s+/g, " ").trim();
+  await until(async () => {
+    const saved = await evaluate(`(async () => {
+      const { browserRpc } = await import(${workspaceImport});
+      return browserRpc("read_file", { path: ${JSON.stringify(sourcePath)} });
+    })()`);
+    return normalizedSource(saved.text) === normalizedSource(edited);
+  }, "the edited Rabi source saved by the editor");
+
+  await clickButton("Compile");
+  const editedCompile = await waitRun(recentJob(recipePath, "", 0, "compile"), "the edited Rabi compilation");
+  assert.equal(editedCompile.points, 1);
+  assert.deepEqual(editedCompile.midpoint.point, fixture.points[0].point);
+  assert.equal(sha256(editedCompile.midpoint.pulse_mlir.trim()), fixture.points[0].scheduled_mlir_sha256,
+    "the complete edited compile differs from native Pulse MLIR at point 0");
+
+  const editedRun = new URL(url);
+  editedRun.hash = "/run?" + new URLSearchParams({ recipe: recipePath });
+  await navigate(editedRun.href);
+  await until(() => evaluate(`document.querySelector("#run select")?.value === ${JSON.stringify(recipePath)}`), "the edited Rabi run recipe");
+  await startRun();
+  const parity = await waitRun(recentJob(recipePath, "", 0, "run", true), "the edited shared Rabi sweep");
+  assert.equal(parity.parity.length, fixture.points.length);
+  let maxPopulationError = 0;
+  for (const [index, expected] of fixture.points.entries()) {
+    const actual = parity.parity[index];
+    assert.deepEqual(actual.point, expected.point, `point ${index} coordinates`);
+    assert.equal(sha256(actual.scheduled_mlir.trim()), expected.scheduled_mlir_sha256,
+      `point ${index} complete scheduled Pulse MLIR`);
+    const error = Math.abs(actual.population - expected.population);
+    assert(error < 1e-8, `point ${index} native population error ${error}`);
+    maxPopulationError = Math.max(maxPopulationError, error);
+  }
+  console.log(`Chrome edited and compiled a shared Rabi and matched all ${parity.parity.length} native scheduled Pulse MLIR artifacts and populations (max error ${maxPopulationError}).`);
+
+  await navigate(url);
+  await until(() => evaluate(`document.querySelector("#run select")?.value === "experiments/browser-chevron.lab.json"`),
+    "the Browser CPU chevron recipe");
   const chevron = recentJob("experiments/browser-chevron.lab.json", "", 76);
   await startRun();
   const job = await waitRun(chevron, "the WebAssembly sweep");
@@ -175,7 +337,7 @@ try {
   const cat = new URL(url);
   cat.searchParams.set("workspace", "cat-qubits");
   cat.hash = "/run?recipe=experiments%2Fstorage-checkpoints.lab.json";
-  await page("Page.navigate", { url: cat.href });
+  await navigate(cat.href);
   await until(() => evaluate(`document.querySelector("#run select")?.value.endsWith("storage-checkpoints.lab.json")`),
     "the storage oscillator checkpoints");
   await startRun();
@@ -191,7 +353,7 @@ try {
     const route = new URL(url);
     const path = `experiments/${recipe}.lab.json`;
     route.hash = "/run?" + new URLSearchParams({ recipe: path });
-    await page("Page.navigate", { url: route.href });
+    await navigate(route.href);
     await until(() => evaluate(`document.querySelector("#run select")?.value === ${JSON.stringify(path)}`), label);
     await startRun();
     return waitRun(recentJob(path), label);
@@ -212,30 +374,95 @@ try {
   const visualWait = await runTransmon("browser-visual-wait", "visual adaptive delay sweep");
   assert.deepEqual(visualWait.realizedDurations, wait.realizedDurations);
 
-  const workspaceModule = (await readdir(join(root, "assets"))).find(name => /^workspace-.*\.js$/.test(name));
-  assert(workspaceModule, "Missing browser workspace module");
-  const motionSource = `module attributes {pulse.moves, pulse.control_system = #pulse.control_system<clock_period_fs = 1000000>, pulse.qudit_count = 1 : i64} {
+  const lookupPath = "experiments/browser-lookup-delay.lab.json";
+  const { recipe: lookupRecipe } = await rpc("read_recipe", { path: "experiments/browser-visual-wait.lab.json" });
+  await rpc("create_recipe", { path: lookupPath, recipe: { ...lookupRecipe, name: "Mapped adaptive delays" } });
+  const lookupEditor = new URL(url);
+  lookupEditor.hash = "/?" + new URLSearchParams({ recipe: lookupPath });
+  await navigate(lookupEditor.href);
+  await clickButton("Edit experiment");
+  await until(() => evaluate(`(() => {
+    const summary = [...document.querySelectorAll("dialog[open] summary")]
+      .find(item => item.textContent.trim() === "Classical handlers");
+    if (!summary) return false;
+    summary.parentElement.open = true;
+    return true;
+  })()`), "the classical reply editor");
+  await evaluate(`[...document.querySelectorAll("dialog[open] label")]
+    .find(label => label.textContent.includes("MLIR callable name")).querySelector("input").focus()`);
+  await page("Input.insertText", { text: "provide_delay" });
+  await clickButton("Add handler");
+  await evaluate(`(() => {
+    const select = [...document.querySelectorAll("dialog[open] label")]
+      .find(label => label.textContent.includes("Response for provide_delay")).querySelector("select");
+    select.value = "lookup";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  })()`);
+  await clickButton("Add reply for provide_delay");
+  for (const [label, value] of [["Input 1", "4"], ["Reply 1", "16"], ["Input 2", "16"], ["Reply 2", "4"]]) {
+    const selector = `dialog[open] input[aria-label="${label} for provide_delay"]`;
+    await evaluate(`(() => {
+      const input = document.querySelector(${JSON.stringify(selector)});
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, ${JSON.stringify(value)});
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    })()`);
+  }
+  await clickButton("Save experiment");
+  await until(async () => {
+    const saved = await rpc("read_recipe", { path: lookupPath });
+    return saved.recipe.routine.options.classical_handlers?.provide_delay?.kind === "lookup";
+  }, "the saved typed reply table");
+  const lookup = await runTransmon("browser-lookup-delay", "mapped adaptive delay sweep");
+  assert.deepEqual(lookup.realizedDurations, [218.5, 206.5]);
+  console.log("Chrome changed both realized wait durations using a typed classical reply table.");
+
+  const motionSource = trips => `module attributes {pulse.moves, pulse.control_system = #pulse.control_system<clock_period_fs = 1000000>, pulse.qudit_count = 1 : i64} {
     func.func @main() {
       %q = pulse.qudit_alloc {qudit = 0 : i64} : !pulse.qudit
       %line = pulse.get_move_line {line = 0 : i64} : !pulse.move_line
       %ticks = arith.constant 40000 : i64
       %time = pulse.duration_from_int %ticks : (i64) -> !pulse.duration
-      %moved = pulse.move %line, %time, %q {from_sites = array<i64: 0>, to_sites = array<i64: 4>} : (!pulse.move_line, !pulse.duration, !pulse.qudit) -> !pulse.move_line
+      %start = arith.constant 0 : index
+      %end = arith.constant ${trips} : index
+      %step = arith.constant 1 : index
+      %moved = scf.for %i = %start to %end step %step iter_args(%line_in = %line) -> (!pulse.move_line) {
+        %line_out = pulse.move %line_in, %time, %q {from_sites = array<i64: 0>, to_sites = array<i64: 4>} : (!pulse.move_line, !pulse.duration, !pulse.qudit) -> !pulse.move_line
+        scf.yield %line_out : !pulse.move_line
+      }
+      %d, %t = pulse.get_drive_line %q {frequency_hz = 0.0 : f64} : (!pulse.qudit) -> (!pulse.drive_line, !pulse.tone)
+      %synced, %ready = pulse.sync %moved, %d : !pulse.move_line, !pulse.drive_line -> !pulse.move_line, !pulse.drive_line
+      %count = arith.constant 100 : i64
+      %amp = arith.constant 0.01 : f64
+      %phase = arith.constant 0.0 : f64
+      %wave = pulse.square %count, %amp, %phase : i64, f64, f64 -> !pulse.waveform
+      %played, %updated = pulse.drive %ready, %wave, %t : !pulse.drive_line, !pulse.waveform, !pulse.tone -> !pulse.drive_line, !pulse.tone
       return
     }
   }`;
-  const motionRecipe = {
-    name: "Browser transport boundary", target: "transport", axes: [],
-    routine: { kind: "mlir", source: "routines/transport-proof.mlir", entry: "main",
-      options: { place_qudits: false, clock_ghz: 1, carriers: [0], modes: [0], level_counts: [2], dt_ns: 1 } },
-  };
   const motionPath = "experiments/transport-proof.lab.json";
-  await evaluate(`(async () => {
-    const { browserRpc } = await import(${JSON.stringify(base + "assets/" + workspaceModule)});
-    await browserRpc("create_file", {path: ${JSON.stringify(motionRecipe.routine.source)}, text: ${JSON.stringify(motionSource)}});
-    const recipe = await browserRpc("create_recipe", {path: ${JSON.stringify(motionPath)}, recipe: ${JSON.stringify(motionRecipe)}});
-    await browserRpc("submit", {path: recipe.path, revision: recipe.revision, action: "run"});
+  const zeroTripPath = "experiments/transport-zero-trip.lab.json";
+  const transportRecipe = (path, name) => ({
+    name, target: "transport", axes: [],
+    routine: { kind: "mlir", source: path, entry: "main",
+      options: { place_qudits: false, clock_ghz: 1, carriers: [0], modes: [0], level_counts: [2], dt_ns: 1 } },
+  });
+  const motionRecipe = transportRecipe("routines/transport-proof.mlir", "Browser transport boundary");
+  const zeroTripRecipe = transportRecipe("routines/transport-zero-trip.mlir", "Zero-trip transport loop");
+  const submitTransport = (path, recipe, source, actions) => evaluate(`(async () => {
+    const { browserRpc } = await import(${workspaceImport});
+    await browserRpc("create_file", {path: ${JSON.stringify(recipe.routine.source)}, text: ${JSON.stringify(source)}});
+    const saved = await browserRpc("create_recipe", {path: ${JSON.stringify(path)}, recipe: ${JSON.stringify(recipe)}});
+    for (const action of ${JSON.stringify(actions)}) {
+      await browserRpc("submit", {path: saved.path, revision: saved.revision, action});
+    }
   })()`);
+  await submitTransport(motionPath, motionRecipe, motionSource(1), ["compile", "run"]);
+  const compiledMotion = await waitRun(recentJob(motionPath, "", 0, "compile"), "compiled motion schedule");
+  assert.equal(compiledMotion.midpoint.duration_ns, 40100);
+  assert.match(compiledMotion.midpoint.pulse_mlir, /pulse\.move/);
+  assert.deepEqual(compiledMotion.midpoint.motion_events.map(event => ({
+    channel: event.channel, start_ns: event.start_ns, duration_ns: event.duration_ns, moves: event.moves,
+  })), [{ channel: "motion line 0", start_ns: 0, duration_ns: 40000, moves: [{ carrier: 0, from: 0, to: 4 }] }]);
   const motion = await until(async () => {
     const job = await evaluate(recentJob(motionPath));
     return job && job.status.status !== "running" && job;
@@ -243,11 +470,50 @@ try {
   assert.equal(motion.status.status, "failed");
   assert.match(motion.status.error, /cannot evolve qudit motion/);
 
+  const motionRun = new URL(url);
+  motionRun.hash = "/run?" + new URLSearchParams({ run: compiledMotion.status.id, recipe: motionPath, point: 0 });
+  await navigate(motionRun.href);
+  await until(() => evaluate(`[...document.querySelectorAll("#recorded-run button")].some(button =>
+    button.getAttribute("aria-label")?.includes("Carrier 0: site 0 → site 4"))`), "the inspected carrier transfer");
+
+  await submitTransport(zeroTripPath, zeroTripRecipe, motionSource(0), ["run"]);
+  const zeroTrip = await waitRun(recentJob(zeroTripPath), "zero-trip move loop simulation");
+  assert.equal(zeroTrip.midpoint.duration_ns, 100);
+  assert.deepEqual(zeroTrip.midpoint.motion_events, []);
+  assert(Number.isFinite(zeroTrip.midpoint.population));
+
+  const visualMotionPath = "experiments/visual-transport-proof.lab.json";
+  const visualMotionGraph = {
+    version: 2, name: "visual_transport_proof",
+    channels: [{ id: "motion", kind: "move", index: 0 }, { id: "drive", kind: "drive", carrier: 0 }],
+    operations: [
+      { id: "transfer", kind: "move", channel: "motion", duration_ns: 40000, moves: [{ carrier: 0, from: 0, to: 4 }] },
+      { id: "align", kind: "sync", channels: ["motion", "drive"] },
+      { id: "drive", kind: "square", channel: "drive", duration_ns: 100, amplitude: 0.01 },
+    ],
+  };
+  const visualMotionRecipe = {
+    name: "Visual transport schedule", target: "transport", axes: [],
+    routine: { kind: "visual", source: "routines/visual-transport-proof.pulse.json", options: { language: "mlir", clock_ghz: 1 } },
+  };
+  await submitTransport(visualMotionPath, visualMotionRecipe, JSON.stringify(visualMotionGraph), ["compile", "run"]);
+  const visualMotion = await waitRun(recentJob(visualMotionPath, "", 0, "compile"), "the authored visual motion schedule");
+  assert.equal(visualMotion.midpoint.duration_ns, 40100);
+  assert.deepEqual(visualMotion.midpoint.motion_events.map(event => ({
+    channel: event.channel, start_ns: event.start_ns, duration_ns: event.duration_ns, moves: event.moves,
+  })), [{ channel: "motion line 0", start_ns: 0, duration_ns: 40000, moves: [{ carrier: 0, from: 0, to: 4 }] }]);
+  const rejectedVisualMotion = await until(async () => {
+    const job = await evaluate(recentJob(visualMotionPath));
+    return job && ["succeeded", "failed", "cancelled"].includes(job.status.status) && job;
+  }, "the authored motion simulation diagnostic");
+  assert.equal(rejectedVisualMotion.status.status, "failed");
+  assert.match(rejectedVisualMotion.status.error, /cannot evolve qudit motion/);
+
   const resetRecipe = "experiments/browser-visual-reset.lab.json";
   const resetGraph = "routines/visual_active_reset.pulse.json";
   const compiler = new URL(url);
   compiler.hash = "/?" + new URLSearchParams({ recipe: resetRecipe, source: resetGraph });
-  await page("Page.navigate", { url: compiler.href });
+  await navigate(compiler.href);
   const insideBuilder = expression => evaluate(`(() => {
     const frame = document.querySelector('iframe[title="Pulse Builder"]');
     const doc = frame?.contentDocument;
@@ -261,16 +527,95 @@ try {
     return (${expression});
   })()`);
   await until(() => insideBuilder(
-    `doc.querySelector(".visual-toolbar p")?.textContent.includes(${JSON.stringify(resetGraph)}) && click("Preview source")`),
-    "open the calibrated graph preview");
+    `doc.querySelector(".visual-toolbar p")?.textContent.includes(${JSON.stringify(resetGraph)}) &&
+    doc.querySelector(".visual-code")?.textContent.includes("pulse.drag")`), "load the calibrated graph and its generated preview");
+  assert(await insideBuilder('click("Preview source")'));
   await until(() => insideBuilder(`Boolean(doc.querySelector(".visual-output-disclosure[open] .visual-code")?.textContent.includes("pulse.drag") &&
     doc.querySelector(".visual-toolbar")?.getBoundingClientRect().top >= 0)`), "show generated MLIR with the Builder toolbar visible");
   assert(await insideBuilder(`(doc.querySelector(".visual-output-disclosure > summary").click(), true)`));
   await until(() => insideBuilder(`Boolean(doc.querySelector(".visual-channel-strip")?.getClientRects().length)`), "return to the Builder sequence");
 
+  const measuredRecipe = "experiments/measured-drive.lab.json";
+  const measuredSource = "routines/measured-drive.pulse.json";
+  const measuredProfile = "devices/measured-drive.json";
+  const measuredGraph = {
+    version: 2, profile: "cudaq-pulse-0.35", name: "measured_drive",
+    channels: [{ id: "q0", kind: "drive", carrier: 0 }, { id: "q1", kind: "drive", carrier: 1 }],
+    operations: [
+      { id: "fixed", kind: "gaussian_area", channel: "q0", mode: "duration", duration_ns: 28, area_rad: -1.7 },
+      { id: "ceiling", kind: "gaussian_area", channel: "q0", mode: "ceiling", peak_ceiling: 0.29, area_rad: 2.7 },
+      { id: "automatic", kind: "gaussian_area", channel: "q0", mode: "automatic", area_rad: 2.7 },
+      { id: "neighbor", kind: "gaussian_area", channel: "q1", mode: "duration", duration_ns: 16, area_rad: 0.25 },
+    ],
+  };
+  await rpc("create_file", { path: measuredSource, text: JSON.stringify(measuredGraph) });
+  await rpc("create_file", { path: measuredProfile, text: JSON.stringify({
+    format: "cudaq-pulse.system/1", name: "Measured transmon pair", clock_ghz: 2,
+    model: { kind: "transmon" }, layout: [0, 1],
+    qudits: [0, 1].map(index => ({ index, frequency_hz: 5e9, anharmonicity_hz: -2e8,
+      drive: { kind: "drive", amplitude_scale_rad_per_ns: 1 } })),
+  }) });
+  await rpc("create_recipe", { path: measuredRecipe, recipe: {
+    version: 1, name: "Measured drive calibration", target: "transmon-pair", shots: 1, axes: [],
+    routine: { kind: "visual", source: measuredSource, options: { language: "mlir", target_profile: measuredProfile,
+      area_drives: { 0: { peak_amplitude: 0.4 } }, modes: [0, 1], level_counts: [2, 2],
+      drive_scale_rad_per_ns: [1, 1], drive_frequencies_hz: [5e9, 5e9] } },
+  } });
+  const measuredCalibration = new URL(url);
+  measuredCalibration.hash = "/calibration?" + new URLSearchParams({ recipe: measuredRecipe, carrier: "0" });
+  await page("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+  await navigate(measuredCalibration.href);
+  await until(() => evaluate(`(() => {
+    const summary = [...document.querySelectorAll("#calibration-database details summary")]
+      .find(item => item.textContent.includes("Measured Rabi response"));
+    if (!summary) return false;
+    summary.click();
+    return true;
+  })()`), "the measured response editor");
+  const measurement = [[0, 0], [0.1, 0.11], [0.24, 0.21], [0.53, 0.28], [0.7, 0.31]];
+  await evaluate(`[...document.querySelectorAll("#calibration-database label")]
+    .find(label => label.textContent.includes("Measured samples")).querySelector("textarea").focus()`);
+  await page("Input.insertText", { text: measurement.map(pair => pair.join(", ")).join("\n") });
+  await until(() => evaluate(`Boolean(document.querySelector("#calibration-database figure polyline") &&
+    document.documentElement.scrollWidth <= window.innerWidth)`), "the measured response plot fitting the mobile Calibration page");
+  await clickButton("Save curve to experiment");
+  const measuredSaved = await until(async () => {
+    const saved = await rpc("read_recipe", { path: measuredRecipe });
+    return saved.recipe.routine.options.area_drives[0].response_curve && saved;
+  }, "the saved measured calibration");
+  assert.deepEqual(measuredSaved.recipe.routine.options.area_drives[0], { peak_amplitude: 0.4, response_curve: measurement });
+  await rpc("submit", { path: measuredRecipe, revision: measuredSaved.revision, action: "run" });
+  const measuredRun = await waitRun(recentJob(measuredRecipe), "the measured Gaussian simulation");
+  const measuredArtifact = JSON.parse((await rpc("read_artifact", {
+    id: measuredRun.status.id, index: 0, name: "controller",
+  })).text);
+  const driveCarrier = event => event.qudit ?? measuredArtifact.lines.find(row => row.line === event.line)?.qudit;
+  const measuredDrives = measuredArtifact.events.filter(event => event.kind === "drive" && driveCarrier(event) === 0);
+  // These envelopes were captured by tests.check_measured_gaussian_area at the engine revision.
+  const pinnedPeaks = [-0.09227671446772484, 0.27692048915647727, 0.12584000294304748];
+  assert.deepEqual(measuredDrives.map(event => event.duration_cycles), [56, 36, 67]);
+  assert.deepEqual(measuredDrives.map(event => event.waveform.params.sigma), [14, 9, 16.75]);
+  measuredDrives.forEach((event, index) => assert(Math.abs(event.waveform.params.amplitude - pinnedPeaks[index]) < 1e-13));
+  const neighbor = measuredArtifact.events.find(event => event.kind === "drive" && driveCarrier(event) === 1);
+  assert.equal(neighbor?.duration_cycles, 32, "q1 retains its profile-derived linear rate");
+  assert(Number.isFinite(measuredRun.midpoint.population));
+  await page("Emulation.setDeviceMetricsOverride", { width: 1440, height: 960, deviceScaleFactor: 1, mobile: false });
+  console.log("Chrome saved a measured response and emitted the three SDK reference Gaussian envelopes alongside a profile-calibrated neighbor.");
+
+  const electronics = release.electronics;
+  if (process.argv.includes("--require-electronics")) assert(electronics, "The packaged Lab is missing its control electronics runtime");
+  const compositionRecipe = "experiments/composed-rabi.lab.json";
+  if (electronics) {
+    assert.equal(electronics.format, "cudaq-pulse.lab.electronics-engine/1");
+    assert.equal(sha256(await readFile(join(root, "engine", "pulse_electronics.wasm"))), electronics.wasm_sha256);
+    assert.deepEqual(JSON.parse(await readFile(join(root, "engine", "electronics-source.json"), "utf8")), electronics);
+    assert.equal(electronics.core_revision, revision);
+    await rpc("create_recipe", { path: compositionRecipe, recipe: { ...sharedRecipe, name: "Composed Rabi",
+      routine: { ...sharedRecipe.routine, source: sourcePath }, axes: [], parameters: { amplitude: 0.16, detuning_hz: 0 } } });
+  }
   const device = new URL(url);
-  device.hash = "/device?" + new URLSearchParams({ recipe: resetRecipe });
-  await page("Page.navigate", { url: device.href });
+  device.hash = "/device?" + new URLSearchParams({ recipe: electronics ? compositionRecipe : resetRecipe });
+  await navigate(device.href);
   await until(() => evaluate(`Boolean(document.querySelector('[aria-label="Browser device setup"]') &&
     document.querySelector("#control-composition"))`), "the calibrated graph device setup and electronics composer");
   const compose = label => evaluate(`(() => {
@@ -280,26 +625,694 @@ try {
     button.click();
     return true;
   })()`);
+  const electronicsStatus = text => evaluate(`[...document.querySelectorAll('#control-composition [role="status"]')]
+    .some(item => item.textContent.includes(${JSON.stringify(text)}))`);
   assert(await compose("Load one-carrier feedback example"));
   assert(await compose("Save composition"));
-  await until(() => evaluate(`[...document.querySelectorAll('#control-composition [role="status"]')]
-    .some(item => item.textContent.includes("Saved devices/one-carrier-feedback.electronics.json"))`),
-    "saved browser electronics composition");
+  const rackPath = "devices/one-carrier-feedback.electronics.json";
+  await until(() => electronicsStatus(`Saved ${rackPath}`), "saved browser electronics composition");
 
-  for (const [workspace, checks] of [["transmon-rabi", 8], ["neutral-atoms", 6], ["cat-qubits", 2]]) {
+  if (electronics) {
+    assert(await compose("Derive control system"));
+    const timing = 'pre[aria-label="Timing derivation"]';
+    await until(async () => {
+      const error = await evaluate(`document.querySelector('#control-composition [role="alert"]')?.textContent`);
+      if (error) throw new Error(error);
+      return evaluate(`document.querySelector(${JSON.stringify(timing)})?.textContent.includes("feedback 28 ns")`);
+    }, "SDK-derived wiring timing");
+    const mlir = await evaluate(`document.querySelector('#control-composition pre[aria-label="Pulse MLIR"]')?.textContent`);
+    assert.match(mlir, /pulse\.control_system/);
+    assert.match(mlir, /clock_period_fs = 500000/);
+    const rack = await rpc("read_file", { path: rackPath });
+    const recipe = await rpc("read_recipe", { path: compositionRecipe });
+    await assert.rejects(rpc("attach_control_composition", {
+      path: compositionRecipe, revision: recipe.revision, composition: rackPath, composition_revision: "stale",
+    }), /saved composition changed/);
+    assert(await compose("Attach to experiment"));
+    await until(async () => {
+      const error = await evaluate(`document.querySelector('#control-composition [role="alert"]')?.textContent`);
+      if (error) throw new Error(error);
+      return electronicsStatus("Attached to Composed Rabi");
+    }, "attach the checked control system");
+
+    const composedRun = new URL(url);
+    composedRun.hash = "/run?" + new URLSearchParams({ recipe: compositionRecipe });
+    await navigate(composedRun.href);
+    await until(() => evaluate(`document.querySelector("#run select")?.value === ${JSON.stringify(compositionRecipe)}`), "the composed Rabi recipe");
+    await clickButton("Compile");
+    const compiled = await waitRun(recentJob(compositionRecipe, "", 0, "compile"), "the composed Rabi compilation");
+    assert.match(compiled.midpoint.pulse_mlir, /grid_cycles = 2/);
+    await startRun();
+    const performed = await waitRun(recentJob(compositionRecipe), "the composed Rabi simulation");
+    assert.equal(performed.midpoint.pulse_mlir, compiled.midpoint.pulse_mlir);
+    assert(Number.isFinite(performed.midpoint.population));
+    const runId = performed.status.id;
+    const snapshot = await rpc("read_snapshot_file", { id: runId, path: rackPath });
+    assert.deepEqual(snapshot, rack);
+
+    await clickButton("Share");
+    const sharedRack = await until(() => evaluate(`document.querySelector('dialog[aria-label="Share experiment"] input[readonly]')?.value`),
+      "a share link for the composed experiment");
+    const sharedLocation = new URL(sharedRack);
+    const sharedPayload = new URLSearchParams(sharedLocation.hash.split("?")[1]).get("share");
+    const sharedBytes = Buffer.from(sharedPayload, "base64url");
+    const sharedBundle = JSON.parse(sharedBytes);
+    assert.equal(sharedBundle.electronics, rack.text);
+    const importedPath = `experiments/shared-${sha256(sharedBytes).slice(0, 16)}.lab.json`;
+    await clickButton("Close");
+    await navigate(sharedLocation.href);
+    await until(() => evaluate(`document.querySelector("#run select")?.value === ${JSON.stringify(importedPath)}`),
+      "the shared control system experiment imported by URL");
+    const importedRecipe = await rpc("read_recipe", { path: importedPath });
+    assert.notEqual(importedRecipe.recipe.routine.options.control_composition, rackPath);
+    await startRun();
+    const importedResult = await waitRun(recentJob(importedPath), "the shared control system simulation");
+    assert.equal(importedResult.midpoint.pulse_mlir, performed.midpoint.pulse_mlir);
+    assert.equal(importedResult.midpoint.population, performed.midpoint.population);
+
+    const changedRack = JSON.parse(rack.text);
+    changedRack.parts.find(part => part.id === "drive-dac").fields.grid_samples = 4;
+    await rpc("write_file", { path: rackPath, revision: rack.revision, text: JSON.stringify(changedRack) });
+    const previous = await rpc("get_run", { id: runId });
+    const replay = await rpc("reproduce_run", { id: runId, input_revision: previous.input_revision });
+    await until(async () => {
+      const run = await rpc("get_run", { id: replay.id });
+      if (run.status === "failed") throw new Error(run.error);
+      return run.status === "succeeded";
+    }, "replay from captured composition");
+    assert.deepEqual(await rpc("read_snapshot_file", { id: replay.id, path: rackPath }), rack);
+    assert.equal((await rpc("get_point", { id: replay.id, index: 0 })).metrics.population, performed.midpoint.population);
+    assert.equal((await rpc("read_artifact", { id: replay.id, index: 0, name: "scheduled_mlir" })).text, performed.midpoint.pulse_mlir);
+    assert(served.has(base + "engine/pulse_electronics.wasm"), "Chrome did not fetch the SDK electronics engine");
+    console.log("Chrome derived and attached a control rack, compiled and simulated its schedule, shared it, and replayed its captured inputs after the rack changed.");
+
+    const mixedGraphPath = "routines/mixed-rate-drives.pulse.json";
+    const mixedGraph = { version: 2, name: "mixed_rate_drives", channels: [
+      { id: "slow", kind: "drive", carrier: 0 }, { id: "fast", kind: "drive", carrier: 1 },
+    ], operations: [
+      { id: "slow_first", kind: "square", channel: "slow", duration_ns: 8, amplitude: 0.125 },
+      { id: "fast_first", kind: "square", channel: "fast", duration_ns: 6, amplitude: 0.125 },
+      { id: "join", kind: "sync", channels: ["slow", "fast"] },
+      { id: "slow_second", kind: "square", channel: "slow", duration_ns: 8, amplitude: 0.125 },
+      { id: "fast_second", kind: "square", channel: "fast", duration_ns: 6, amplitude: 0.125 },
+    ] };
+    await rpc("create_file", { path: mixedGraphPath, text: JSON.stringify(mixedGraph) });
+
+    function rateRack(secondRate) {
+      const parts = [{ id: "reference", kind: "Reference", fields: { ghz: 0.1 } }];
+      const lines = [];
+      [2, secondRate].forEach((rate, carrier) => {
+        const sequencer = `sequencer-${carrier}`, dac = `dac-${carrier}`;
+        const tones = `tones-${carrier}`, memory = `memory-${carrier}`, output = `output-${carrier}`;
+        parts.push({ id: sequencer, kind: "Sequencer", fields: { clock_ghz: 1, reference: "reference" } },
+          { id: dac, kind: "DAC", fields: { rate_ghz: rate, grid_samples: carrier ? (rate === 3 ? 9 : 3) : 4 } },
+          { id: tones, kind: "Tones", fields: { count: 2 } }, { id: memory, kind: "Memory", fields: { samples: 2048 } },
+          { id: output, kind: "Output", fields: { sequencer, dacs: [dac], tones, memory } });
+        lines.push({ id: `drive-${carrier}`, kind: "drive", carrier, terminal: output, stages: [] });
+      });
+      return { version: 1, parts, lines, wires: [], measurements: [] };
+    }
+
+    for (const secondRate of [3, 1.5]) {
+      const rack = rateRack(secondRate);
+      const rackPath = `devices/rack-${secondRate}.electronics.json`;
+      const savedRack = await rpc("create_file", { path: rackPath, text: JSON.stringify(rack) });
+      const preview = await rpc("preview_control_composition", { document: rack });
+      assert.deepEqual(preview.control_system.controllers.map(row => row.sample_rate_ghz), [2, secondRate]);
+      const join = secondRate === 3 ? 12 : 8;
+      const expectedPopulation = Math.sin(1) ** 2 * Math.sin(0.75) ** 2;
+      let scheduled;
+      for (const controller of secondRate === 3 ? [0, 1] : [1]) {
+        const path = `experiments/rates-${secondRate}-controller-${controller}.lab.json`;
+        const recipe = { name: `Rack ${secondRate} GHz · controller ${controller}`, target: "rate-rack", axes: [],
+          routine: { kind: "visual", source: mixedGraphPath, options: { language: "mlir", clock_ghz: 1,
+            modes: [0, 1], level_counts: [2, 2], drive_frequencies_hz: [5e9, 5e9], drive_scale_rad_per_ns: [1, 1],
+            population_level: 3, dt_ns: 0.05, controller: { controller }, sample_rate_ghz: 7 } } };
+        const saved = await rpc("create_recipe", { path, recipe });
+        const attached = await rpc("attach_control_composition", { path, revision: saved.revision,
+          composition: rackPath, composition_revision: savedRack.revision });
+        if (secondRate === 3 && controller === 1) {
+          const rackRoute = new URL(url);
+          rackRoute.hash = "/device?" + new URLSearchParams({ recipe: path });
+          await navigate(rackRoute.href);
+          await until(() => compose("Open attached composition"), "open the mixed-rate rack in Device");
+          await until(() => compose("Derive control system"), "derive the saved mixed-rate rack");
+          await until(() => evaluate(`(() => {
+            const rates = document.querySelector('[aria-label="Controller sample rates"]')?.textContent ?? "";
+            const selection = [...document.querySelectorAll("#control-composition dt")]
+              .find(item => item.textContent === "Controller export")?.nextElementSibling?.textContent;
+            return rates.includes("2 GSa/s") && rates.includes("3 GSa/s") && selection === "Controller 1";
+          })()`), "Device rates and saved export controller");
+        }
+        await rpc("submit", { path, revision: attached.revision, action: "run" });
+        const run = await waitRun(recentJob(path), `the mixed-rate controller ${controller} simulation`);
+        const point = await rpc("get_point", { id: run.status.id, index: 0 });
+        const rows = point.schedule.events.filter(event => event.operation === "drive")
+          .map(event => [event.qudit, event.start_cycles, event.duration_cycles]);
+        assert.deepEqual(rows, [[0, 0, 8], [1, 0, 6], [0, join, 8], [1, join, 6]]);
+        assert(Math.abs(point.metrics.population - expectedPopulation) < 1e-8);
+        if (scheduled) assert.equal(run.midpoint.pulse_mlir, scheduled, "selection changes only the controller export");
+        scheduled = run.midpoint.pulse_mlir;
+        const exported = await rpc("read_artifact", { id: run.status.id, index: 0, name: "controller" });
+        const program = JSON.parse(exported.text);
+        assert.deepEqual(program.lines.map(row => row.qudit), [controller]);
+        const drives = program.events.filter(event => event.kind === "drive");
+        assert.equal(drives.length, 2);
+        if (secondRate === 3) {
+          assert.equal(program.sample_rate_ghz, controller === 0 ? 2 : 3);
+          assert.deepEqual(drives.map(event => event.samples?.re.length), controller === 0 ? [16, 16] : [18, 18]);
+        } else {
+          assert.equal(program.sample_rate_ghz, null);
+          assert(drives.every(event => event.samples === undefined));
+          assert(point.diagnostics.some(item => /Controller 1.*whole multiple/.test(item.message)));
+        }
+        if (controller === 1) {
+          const view = new URL(url);
+          view.hash = "/run?" + new URLSearchParams({ recipe: path, run: run.status.id });
+          await navigate(view.href);
+          await until(() => evaluate(`(() => {
+            const terms = [...document.querySelectorAll("#recorded-run dt")];
+            const fact = label => terms.find(term => term.textContent === label)?.nextElementSibling?.textContent;
+            return fact("Controller export partition") === "1" &&
+              fact("Export sample rate") === ${JSON.stringify(secondRate === 3 ? "3 GSa/s" : "No samples")};
+          })()`), "Run reports the selected controller and its sample preview");
+        }
+      }
+    }
+    console.log("Chrome derived mixed-rate electronics, simulated both carriers, and exported each controller at its own rate.");
+
+    const serialGraphPath = "routines/shared-drive-serial.pulse.json";
+    const [slowDrive, fastDrive] = mixedGraph.operations;
+    const serialGraph = { ...mixedGraph, name: "shared_drive_serial", operations: [slowDrive,
+      { id: "between_drives", kind: "sync", channels: ["slow", "fast"] }, fastDrive] };
+    await rpc("create_file", { path: serialGraphPath, text: JSON.stringify(serialGraph) });
+
+    async function attachShared({ name, toneCount, memory, serial = false, frequencies = [5e9, 5e9] }) {
+      const rack = { version: 1, parts: [
+        { id: "sequencer", kind: "Sequencer", fields: { clock_ghz: 1 } },
+        { id: "dac", kind: "DAC", fields: { rate_ghz: 2 } },
+        { id: "tones", kind: "Tones", fields: { count: toneCount } },
+        { id: "memory", kind: "Memory", fields: { samples: memory } },
+        { id: "output", kind: "Output", fields: { sequencer: "sequencer", dacs: ["dac"], tones: "tones", memory: "memory" } },
+      ], lines: [0, 1].map(carrier => ({ id: `drive-${carrier}`, kind: "drive", carrier, terminal: "output", stages: [] })),
+      wires: [], measurements: [] };
+      const rackPath = `devices/shared-${name}.electronics.json`;
+      const saved = await rpc("create_file", { path: rackPath, text: JSON.stringify(rack) });
+      const path = `experiments/shared-${name}.lab.json`;
+      const recipe = { name: `Shared output · ${name}`, target: "shared-rack", axes: [],
+        routine: { kind: "visual", source: serial ? serialGraphPath : mixedGraphPath, options: { language: "mlir", clock_ghz: 1,
+          modes: [0, 1], level_counts: [2, 2], drive_frequencies_hz: frequencies, drive_scale_rad_per_ns: [1, 1],
+          population_level: 3, dt_ns: 0.05 } } };
+      const experiment = await rpc("create_recipe", { path, recipe });
+      return rpc("attach_control_composition", { path, revision: experiment.revision, composition: rackPath,
+        composition_revision: saved.revision });
+    }
+
+    await assert.rejects(attachShared({ name: "overlap-over-cap", toneCount: 1, memory: 2048 }), /tones? (at once|concurrently)|concurrent tone/i);
+    await assert.rejects(attachShared({ name: "frequency-over-cap", toneCount: 1, memory: 2048,
+      serial: true, frequencies: [5e9, 5.1e9] }), /tone frequencies|frequency limit/i);
+    await assert.rejects(attachShared({ name: "shared-memory-limit", toneCount: 2, memory: 27 }), /waveform memory|waveforms take/i);
+    for (const [name, toneCount, serial] of [["overlap", 2, false], ["serial", 1, true]]) {
+      const { path, revision } = await attachShared({ name, toneCount, memory: 28, serial });
+      if (!serial) {
+        const rackRoute = new URL(url);
+        rackRoute.hash = "/device?" + new URLSearchParams({ recipe: path });
+        await navigate(rackRoute.href);
+        await until(() => compose("Open attached composition"), "open the shared-output rack in Device");
+        await until(() => compose("Derive control system"), "derive the shared output");
+        await until(() => evaluate(`document.querySelector('[aria-label="Derived shared drive outputs"]')?.textContent.includes("q0, q1")`),
+          "Device lists the physical drive output shared by both carriers");
+      }
+      await rpc("submit", { path, revision, action: "run" });
+      const run = await waitRun(recentJob(path), `the valid ${name} shared output simulation`);
+      const left = serial ? 0.5 : 1;
+      const right = serial ? 0.375 : 0.75;
+      assert(Math.abs(run.midpoint.population - Math.sin(left) ** 2 * Math.sin(right) ** 2) < 1e-8);
+      const artifact = await rpc("read_artifact", { id: run.status.id, index: 0, name: "controller" });
+      const exported = JSON.parse(artifact.text);
+      assert.deepEqual(exported.lines.map(line => [line.qudit, line.qudits, line.max_concurrent_tones]),
+        [[0, [0, 1], toneCount], [1, [0, 1], toneCount]]);
+      const drives = exported.events.filter(event => event.kind === "drive").map(event =>
+        [event.qudit, event.start_cycles, event.tone_slot]);
+      assert.deepEqual(drives, serial ? [[0, 0, 0], [1, 8, 0]] : [[0, 0, 0], [1, 0, 1], [0, 8, 0], [1, 8, 1]]);
+      if (!serial) {
+        const view = new URL(url);
+        view.hash = "/run?" + new URLSearchParams({ recipe: path, run: run.status.id });
+        await navigate(view.href);
+        await until(() => evaluate(`document.querySelectorAll('[aria-label="Tone slots for q0, q1"] tbody tr').length === 4`),
+          "Run shows the four logical instructions and tone slots on the shared drive output");
+      }
+    }
+    console.log("Chrome verified shared drive tone slots, capacity, distinct frequencies, and waveform memory.");
+
+    const feedline = { version: 1, parts: [
+      { id: "ref", kind: "Reference", fields: { ghz: 0.1 } },
+      { id: "seq", kind: "Sequencer", fields: { clock_ghz: 1, reference: "ref" } },
+      { id: "dac", kind: "DAC", fields: { rate_ghz: 2 } },
+      { id: "adc", kind: "ADC", fields: { rate_ghz: 2, pipeline_ns: 4 } },
+      { id: "decision", kind: "Discriminator", fields: { latency_ns: 3 } },
+      { id: "tones", kind: "Tones", fields: { count: 2 } },
+      { id: "drive-memory", kind: "Memory", fields: { samples: 512 } },
+      { id: "probe-memory", kind: "Memory", fields: { samples: 144 } },
+      { id: "drive", kind: "Output", fields: { sequencer: "seq", dacs: ["dac"], tones: "tones", memory: "drive-memory" } },
+      { id: "probe", kind: "Output", fields: { sequencer: "seq", dacs: ["dac"], tones: "tones", memory: "probe-memory" } },
+      { id: "input", kind: "Input", fields: { sequencer: "seq", adc: "adc", discriminator: "decision", tones: "tones" } },
+      ...[["drive-cable", 8], ["probe-cable", 5], ["return0", 2], ["return1", 7]].map(([id, delay_ns]) =>
+        ({ id, kind: "Cable", fields: { delay_ns } })),
+    ], lines: [
+      { id: "drive0", kind: "drive", carrier: 0, terminal: "drive", stages: ["drive-cable"] },
+      ...[0, 1].flatMap(carrier => [
+        { id: `probe${carrier}`, kind: "probe", carrier, terminal: "probe", stages: ["probe-cable"] },
+        { id: `return${carrier}`, kind: "return", carrier, terminal: "input", stages: [`return${carrier}`] },
+      ]),
+    ], wires: [], measurements: [] };
+    const feedlinePath = "devices/shared-readout.electronics.json";
+    const savedFeedline = await rpc("create_file", { path: feedlinePath, text: JSON.stringify(feedline) });
+    const sharedProbe = await rpc("preview_control_composition", { document: feedline });
+    assert.deepEqual(sharedProbe.control_system.controllers[0].readout_lines, [{
+      qudits: [0, 1], delay_ns: 3, max_concurrent_tones: 2, return_delay_ns: { 0: 7, 1: 12 },
+    }]);
+    const feedlineOptions = { language: "mlir", clock_ghz: 1, modes: [0, 1], level_counts: [2, 2],
+      drive_frequencies_hz: [5e9, 5.1e9], readout_frequencies_hz: [6.1e9, 6.2e9],
+      drive_scale_rad_per_ns: [1, 1], dt_ns: 0.05 };
+    for (const raw of [false, true]) {
+      const kind = raw ? "probe" : "measure";
+      const path = `experiments/shared-${kind}.lab.json`;
+      const source = `routines/shared-${kind}.pulse.json`;
+      const graph = { version: 2, name: `shared_${kind}`, channels: [
+        { id: "d", kind: "drive", carrier: 0 }, { id: "r0", kind: "readout", carrier: 0 },
+        { id: "r1", kind: "readout", carrier: 1 },
+      ], operations: [
+        { id: "prepare", kind: "square", channel: "d", duration_ns: 20, amplitude: 0.08 },
+        { id: "align", kind: "sync", channels: ["d", "r0", "r1"] },
+        ...[0, 1].flatMap(carrier => [
+          { id: `wave${carrier}`, kind: "waveform", shape: "square", duration_ns: carrier ? 32 : 40,
+            amplitude: 0.05, result: `pulse${carrier}` },
+          { id: `probe${carrier}`, kind, channel: `r${carrier}`, waveform: `pulse${carrier}`, result: `signal${carrier}` },
+          ...(raw ? [
+            { id: `window${carrier}`, kind: "waveform", shape: "square", duration_ns: 16,
+              amplitude: 1, result: `weights${carrier}` },
+            { id: `acquire${carrier}`, kind: "acquire", probe: `signal${carrier}`, offset_cycles: 4,
+              weights: `weights${carrier}`, result: `bit${carrier}` },
+          ] : []),
+        ]),
+      ] };
+      await rpc("create_file", { path: source, text: JSON.stringify(graph) });
+      const saved = await rpc("create_recipe", { path, recipe: { name: `Shared ${kind}`, target: "shared-readout",
+        axes: [], routine: { kind: "visual", source, options: feedlineOptions } } });
+      const attached = await rpc("attach_control_composition", { path, revision: saved.revision,
+        composition: feedlinePath, composition_revision: savedFeedline.revision });
+      await rpc("submit", { path, revision: attached.revision, action: "run" });
+      const measured = await waitRun(recentJob(path), `shared ${kind} simulation`);
+      assert(Math.abs(measured.midpoint.population - Math.sin(0.8) ** 2) < 1e-8);
+      if (raw) {
+        const artifact = await rpc("read_artifact", { id: measured.status.id, index: 0, name: "acquisition_windows" });
+        assert.deepEqual(JSON.parse(artifact.text).windows.map(row => [row.qudit, row.end_cycles, row.input_end_cycles]),
+          [[0, 43, 50], [1, 43, 55]]);
+      } else {
+        const artifact = await rpc("read_artifact", { id: measured.status.id, index: 0, name: "controller" });
+        assert.deepEqual(JSON.parse(artifact.text).events.filter(event => event.kind === "readout").map(event =>
+          [event.qudit, event.start_cycles, event.duration_cycles, event.tone_slot]), [[0, 23, 40, 0], [1, 23, 32, 1]]);
+        const view = new URL(url);
+        view.hash = "/run?" + new URLSearchParams({ recipe: path, run: measured.status.id });
+        await navigate(view.href);
+        await until(() => evaluate(`document.querySelectorAll('[aria-label="Recorded shared readout outputs"] tbody tr').length === 2`),
+          "the recorded readout tones on q0 and q1");
+        const device = new URL(url);
+        device.hash = "/device?" + new URLSearchParams({ recipe: path });
+        await navigate(device.href);
+        await until(() => compose("Open attached composition"), "open the shared readout composition");
+        await until(() => compose("Derive control system"), "derive the shared readout timing");
+        await until(() => evaluate(`document.querySelector('[aria-label="Derived shared readout outputs"]')
+          ?.textContent.includes("q0 · 7 ns, q1 · 12 ns")`), "Device displays the per-carrier return delays");
+      }
+    }
+    console.log("Chrome derived and ran multiplexed readout and raw probes with calibrated per-carrier return delays.");
+  }
+
+  const broadcastPath = "experiments/visual-broadcast-proof.lab.json";
+  const broadcastSource = "routines/visual-broadcast-proof.pulse.json";
+  const broadcastTarget = "devices/broadcast-pair.json";
+  const broadcastGraph = { version: 2, name: "global_rabi", profile: "cudaq-pulse-0.35",
+    channels: [{ id: "global", kind: "broadcast_drive", carriers: [1, 0], line: "global" }],
+    operations: [{ id: "drive_both", kind: "square", channel: "global", duration_ns: 8, amplitude: 0.125 }] };
+  const broadcastDevice = { format: "cudaq-pulse.target/1", name: "Independent pair", carrier_ids: [0, 1], clock_ghz: 1,
+    qudit_frequencies_hz: [5e9, 5e9], control_system: { controllers: [{ index: 0, grid_cycles: 1,
+      limits: { drive_lines: [{ qudits: [0, 1], name: "global", broadcast: true }] } }] } };
+  await rpc("create_file", { path: broadcastSource, text: JSON.stringify(broadcastGraph) });
+  await rpc("create_file", { path: broadcastTarget, text: JSON.stringify(broadcastDevice) });
+  await rpc("create_recipe", { path: broadcastPath, recipe: { name: "Visual pair Rabi", target: "independent-pair", axes: [],
+    routine: { kind: "visual", source: broadcastSource, options: { language: "mlir", target_profile: broadcastTarget,
+      modes: [0, 1], level_counts: [2, 2], drive_scale_rad_per_ns: [1, 1], population_level: 3, dt_ns: 0.05 } } } });
+  const broadcastEditor = new URL(url);
+  broadcastEditor.hash = "/?" + new URLSearchParams({ recipe: broadcastPath, source: broadcastSource });
+  await navigate(broadcastEditor.href);
+  try {
+    await until(() => insideBuilder(`[...doc.querySelectorAll(".visual-lane-id")].some(label => label.textContent === "global") &&
+      click("Edit channels")`), "the broadcast channel editor");
+  } catch (error) {
+    const state = await evaluate(`(() => {
+      const doc = document.querySelector('iframe[title="Pulse Builder"]')?.contentDocument;
+      return { route: location.hash, builder: doc?.querySelector(".visual-toolbar")?.innerText,
+        lanes: [...doc?.querySelectorAll(".visual-lane-id") ?? []].map(label => label.textContent),
+        alerts: [...document.querySelectorAll('[role="alert"]')].map(item => item.textContent) };
+    })()`);
+    throw new Error(`${error.message}. Compiler state ${JSON.stringify(state)}`, { cause: error });
+  }
+  await until(() => insideBuilder(`doc.querySelectorAll(".visual-broadcast-members input").length === 2 && click("Add carrier")`),
+    "add a member in the structured carrier editor");
+  await until(() => insideBuilder(`doc.querySelectorAll(".visual-broadcast-members input").length === 3`), "three editable broadcast members");
+  assert(await insideBuilder(`(doc.querySelector('button[aria-label="Remove carrier 1"]').click(), true)`));
+  assert(await insideBuilder(`(() => {
+    const member = doc.querySelectorAll(".visual-broadcast-members input")[1];
+    if (member?.value !== "2") return false;
+    member.value = "1";
+    member.dispatchEvent(new Event("change", { bubbles: true }));
+    return click("Save program");
+  })()`));
+  await until(async () => {
+    const savedGraph = JSON.parse((await rpc("read_file", { path: broadcastSource })).text);
+    return savedGraph.channels[0].carriers.join() === "0,1";
+  }, "persist the edited physical broadcast members");
+  const broadcastRoute = new URL(url);
+  broadcastRoute.hash = "/run?" + new URLSearchParams({ recipe: broadcastPath });
+  await navigate(broadcastRoute.href);
+  await until(() => evaluate(`document.querySelector("#run select")?.value === ${JSON.stringify(broadcastPath)}`), "the visual broadcast recipe");
+  await startRun();
+  const broadcastRun = await waitRun(recentJob(broadcastPath), "the global visual drive");
+  assert(Math.abs(broadcastRun.midpoint.population - Math.sin(0.5) ** 4) < 1e-8, "both resonant carriers evolve under the global drive");
+  const broadcastPoint = await rpc("get_point", { id: broadcastRun.status.id, index: 0 });
+  const [broadcastDrive] = broadcastPoint.schedule.events.filter(event => event.operation === "drive");
+  assert.deepEqual(broadcastDrive.qudits, [0, 1]);
+  const broadcastExport = await rpc("read_artifact", { id: broadcastRun.status.id, index: 0, name: "controller" });
+  const [broadcastLine] = JSON.parse(broadcastExport.text).lines;
+  assert.equal(broadcastLine.broadcast, true);
+  assert.deepEqual(broadcastLine.qudits, broadcastDrive.qudits);
+  await until(() => evaluate(`[...document.querySelectorAll('#recorded-run button[aria-label^="Inspect instruction"]')]
+    .some(button => button.getAttribute("aria-label").includes("broadcast to q0, q1"))`), "broadcast members in the recorded instruction inspector");
+  console.log("Chrome edited a visual broadcast lane and verified both carriers evolved on one physical output.");
+
+  for (const [workspace, checks, routine] of [
+    ["transmon-rabi", 8, "transmon-drive"], ["neutral-atoms", 6, "rydberg-rabi"], ["cat-qubits", 2, "storage-displacement"],
+  ]) {
     const qec = new URL(url);
     qec.searchParams.set("workspace", workspace);
     qec.hash = "/qec";
-    await page("Page.navigate", { url: qec.href });
+    await navigate(qec.href);
     await until(() => evaluate(`document.querySelectorAll('table[aria-label="Simulated detector syndromes"] tbody tr').length === ${checks}`),
       `${workspace} stock stabilizer supports`);
     assert(await evaluate(`document.querySelector('#detector-examples [role="status"]').textContent.includes("2 detector events")`));
+    const memoryRows = 'table[aria-label="Detector event counts by check and round"] tbody tr';
+    await until(() => evaluate(`document.querySelectorAll(${JSON.stringify(memoryRows)}).length === ${checks}`),
+      `${workspace} noisy memory simulation`);
+    assert(await evaluate(`[...document.querySelectorAll(${JSON.stringify(memoryRows + " td")})].some(cell => Number(cell.textContent.trim()) > 0)`));
+    await evaluate(`document.querySelector('#detector-simulation button[aria-label="Inspect final boundary"]').click()`);
+    await until(() => evaluate(`document.querySelector('#detector-simulation button[aria-label="Inspect final boundary"]').getAttribute("aria-pressed") === "true"`),
+      `${workspace} selected final boundary`);
+    const paths = (await rpc("list_files")).map(item => item.path);
+    assert.equal(paths.filter(path => path.endsWith(".py")).length, 2);
+    assert.equal(paths.filter(path => path.endsWith(".rs")).length, 2);
+    for (const extension of ["py", "rs"]) {
+      const source = `routines/${routine}.${extension}`;
+      const script = new URL(url);
+      script.searchParams.set("workspace", workspace);
+      script.hash = "/?" + new URLSearchParams({ source });
+      await navigate(script.href);
+      const executionHint = extension === "py" && python ? "Browser capture supports independent drives" : "Runs in the local Pulse Lab";
+      await until(() => evaluate(`(() => {
+        const editor = document.querySelector(".pulse-compiler-source");
+        const selected = [...(editor?.querySelectorAll('button[aria-pressed="true"]') ?? [])]
+          .some(button => button.title === ${JSON.stringify(source)});
+        return selected && editor.textContent.includes(${JSON.stringify(executionHint)});
+      })()`), `${workspace} ${extension} source in Compiler Explorer`);
+      assert.match((await rpc("read_file", { path: source })).text, extension === "py" ? /@pulse\.kernel/ : /#\[kernel/);
+    }
+  }
+
+  const catQec = new URL(url);
+  catQec.searchParams.set("workspace", "cat-qubits");
+  catQec.hash = "/qec";
+  await navigate(catQec.href);
+  await until(() => evaluate(`Boolean(document.querySelector("#detector-simulation select"))`), "return to cat qubit detector simulation");
+  const customCode = {
+    version: 1, name: "Preview repetition memory", qubits: 3, memory_basis: "X",
+    checks: [{ id: "X01", basis: "X", support: [0, 1] }, { id: "X12", basis: "X", support: [1, 2] }],
+    logical: { X: [0], Z: [0, 1, 2] },
+  };
+  await evaluate(`(async () => {
+    const { browserRpc } = await import(${workspaceImport});
+    await browserRpc("create_file", { path: "qec/memory.json", text: ${JSON.stringify(JSON.stringify(customCode))} });
+  })()`);
+  await page("Page.reload");
+  await until(() => evaluate(`document.querySelector('#detector-simulation select')?.value === "workspace" &&
+    document.querySelector('table[aria-label="Detector event counts by check and round"] tbody')?.textContent.includes("X01")`),
+    "the workspace-selected custom CSS memory code after reload");
+  await page("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+  await until(() => evaluate(`window.innerWidth === 390 && document.documentElement.scrollWidth <= window.innerWidth`),
+    "the QEC workspace at a 390px viewport without page overflow");
+  await page("Emulation.clearDeviceMetricsOverride");
+
+  const invalidShare = new URL(url);
+  invalidShare.hash = "/run?" + new URLSearchParams({ share: "not-a-valid-bundle" });
+  await navigate(invalidShare.href);
+  await until(() => evaluate(`document.querySelector('#run select') && [...document.querySelectorAll('[role="alert"]')]
+    .some(item => item.textContent.includes("Could not open the shared experiment"))`),
+    "an invalid share link reports the error while leaving the starter usable");
+  assert.equal((await rpc("get_run", { id: job.status.id })).status, "succeeded");
+
+  const pythonRoute = new URL(url);
+  pythonRoute.hash = "/";
+  await navigate(pythonRoute.href);
+  await until(() => evaluate('Boolean(document.querySelector(".pulse-compiler"))'), "Compiler Explorer for the Python packaging check");
+  const pythonRequests = () => requests.filter(({ path }) => path.startsWith(base + "engine/python/"));
+  assert.deepEqual(pythonRequests(), [], "Opening Compiler Explorer fetched the optional Python runtime");
+  if (python) {
+    async function editPythonNumber(path, prefix, before, after, suffix = ")") {
+      await until(() => evaluate(`Boolean(document.querySelector(${JSON.stringify(sourceEditor)})) &&
+        new URLSearchParams(location.hash.split("?")[1]).get("source") === ${JSON.stringify(path)} &&
+        [...document.querySelectorAll(".pulse-compiler button")].some(button => button.textContent.trim() === "Compile Python" && !button.disabled)`),
+        "the editable Python source and its ready compiler action");
+      const original = (await rpc("read_file", { path })).text;
+      const needle = `${prefix}${before}${suffix}`;
+      const draft = original.replace(needle, `${prefix}${after}${suffix}`);
+      assert.notEqual(original, draft);
+      // Select only the number so editor indentation is irrelevant to the test.
+      await until(() => evaluate(`(() => {
+        const root = document.querySelector('.pulse-compiler-source .monaco-editor');
+        for (let node = root; node; node = node.parentElement) {
+          const key = Object.keys(node).find(name => name.startsWith('__reactFiber$'));
+          for (let fiber = key && node[key]; fiber; fiber = fiber.return) {
+            for (let hook = fiber.memoizedState; hook && typeof hook === 'object'; hook = hook.next) {
+              const editor = hook.memoizedState?.current;
+              if (!root || editor?.getDomNode?.() !== root) continue;
+              const lines = editor.getModel().getLinesContent();
+              const row = lines.findIndex(line => line.includes(${JSON.stringify(needle)}));
+              if (row < 0) return false;
+              const column = lines[row].indexOf(${JSON.stringify(needle)}) + ${prefix.length + 1};
+              editor.setSelection({ startLineNumber: row + 1, endLineNumber: row + 1, startColumn: column, endColumn: column + ${before.length} });
+              editor.focus();
+              return editor.hasTextFocus();
+            }
+          }
+        }
+        return false;
+      })()`), "the Python number selected in Monaco");
+      await page("Input.insertText", { text: after });
+      await until(() => evaluate('document.querySelector(".pulse-compiler-source")?.textContent.includes("Draft")'), "the edited Python draft");
+      assert.equal((await rpc("read_file", { path })).text, original, "The Python edit is still a draft");
+      return draft;
+    }
+
+    async function capturePython(draft) {
+      await clickButton("Compile Python");
+      await until(async () => {
+        const error = await evaluate('document.querySelector(".pulse-compiler [role=alert]")?.textContent');
+        if (error) throw new Error(error);
+        return evaluate('[...document.querySelectorAll(".pulse-compiler button")].some(button => button.textContent.trim() === "Open Python experiment")');
+      }, "the recorded Python experiment", 55_000);
+      await clickButton("Open Python experiment");
+      const path = await until(() => evaluate('document.querySelector("#run select")?.value.match(/^experiments\\/shared-[a-f0-9]+\\.lab\\.json$/)?.[0]'),
+        "the Python capture selected in Run");
+      const recipe = (await rpc("read_recipe", { path })).recipe;
+      assert.equal(recipe.routine.kind, "mlir");
+      const mlir = (await rpc("read_file", { path: recipe.routine.source })).text;
+      assert(mlir.includes(`Python source SHA-256 ${sha256(draft)}`), "The portable MLIR records the exact Python draft");
+      assert.match(mlir, /CPython 3\.12\.7 \(Pyodide 0\.27\.7\)/);
+      return { path, recipe, mlir };
+    }
+
+    async function runPythonCapture(path) {
+      await startRun();
+      const run = await until(async () => {
+        const latest = (await rpc("list_runs")).find(item => item.recipe_path === path && item.action === "run");
+        if (latest?.status === "failed") throw new Error(JSON.stringify(latest.error));
+        return latest?.status === "succeeded" && latest;
+      }, "the captured Python program simulated by the Wasm Pulse engine");
+      return rpc("get_point", { id: run.id, index: 0 });
+    }
+
+    async function runSeededPythonPoint(path, name, recipe, parameters) {
+      await rpc("create_recipe", { path, recipe: {
+        ...recipe, name, shots: 1, parameters,
+        routine: { ...recipe.routine, options: { ...recipe.routine.options, seed: 391 } },
+      } });
+      pythonRoute.hash = "/run?" + new URLSearchParams({ recipe: path });
+      await navigate(pythonRoute.href);
+      await until(() => evaluate(`document.querySelector("#run select")?.value === ${JSON.stringify(path)}`), `${name} in Run`);
+      return runPythonCapture(path);
+    }
+
+    const driveRanges = point => point.schedule.events.filter(event => event.operation === "drive")
+      .map(event => [event.start_cycles, event.duration_cycles]);
+    await clickButton("Python example");
+    const draft = await editPythonNumber("routines/browser-python-drive.py", "range(", "3", "4");
+    assert.deepEqual(pythonRequests(), [], "Editing Python fetched the runtime before compile");
+    const capturedSquare = await capturePython(draft);
+    assert.deepEqual(capturedSquare.recipe.parameters, { amplitude: 0.125 });
+    const point = await runPythonCapture(capturedSquare.path);
+    assert.deepEqual(driveRanges(point), [[0, 8], [12, 8], [24, 8], [36, 8]]);
+    assert(Math.abs(point.metrics.population - Math.sin(1) ** 2) < 1e-11);
+    assert.deepEqual([...served].filter(path => path.startsWith(base + "engine/python/"))
+      .map(path => path.slice((base + "engine/python/").length)).sort(), pythonAssets);
+    console.log("Chrome edited, captured and simulated a Python draft using only the packaged runtime.");
+
+    const ramseySource = "routines/browser-python-ramsey.py";
+    await rpc("create_file", { path: ramseySource, text: `import cudaq_pulse as pulse
+
+@pulse.kernel(schedule="asap")
+def ramsey(q: pulse.Qudit, amplitude: float = 0.125, detuning_hz: float = 0.0, phase_rad: float = 0.125):
+    port = get_drive_line(q)
+    shift_frequency(port.tone, detuning_hz)
+    drive(port, gaussian(16, amplitude, 4))
+    wait(port, 10)
+    shift_phase(port.tone, phase_rad)
+    drive(port, gaussian(16, amplitude, 4))
+` });
+    pythonRoute.hash = "/?" + new URLSearchParams({ source: ramseySource });
+    await navigate(pythonRoute.href);
+    const editedRamsey = await editPythonNumber(ramseySource, "wait(port, ", "10", "11");
+    const capturedRamsey = await capturePython(editedRamsey);
+    assert.deepEqual(capturedRamsey.recipe.parameters, { amplitude: 0.125, detuning_hz: 0, phase_rad: 0.125 });
+    // Native CPU reference at the browser's Pulse pin, two levels, a 2 GHz clock,
+    // a 0.025 ns RK4 time step, and seed 391. Each point binds all three floats.
+    const ramseyPoints = [
+      [0.05, -2e6, 0.125, 0.05610471455960941],
+      [0.125, 0, 0.125, 0.31585548594754975],
+      [0.25, 2e6, -0.125, 0.8652893819040248],
+    ];
+    for (const [index, [amplitude, detuning_hz, phase_rad, population]] of ramseyPoints.entries()) {
+      const path = `experiments/browser-python-ramsey-${index + 1}.lab.json`;
+      const parameters = { amplitude, detuning_hz, phase_rad };
+      const ramsey = await runSeededPythonPoint(path, `Browser Python Ramsey point ${index + 1}`, capturedRamsey.recipe, parameters);
+      assert.deepEqual(ramsey.point, parameters);
+      assert.deepEqual(driveRanges(ramsey), [[0, 16], [27, 16]]);
+      assert(Math.abs(ramsey.metrics.population - population) < 1e-11, `Ramsey point ${index + 1} native population`);
+    }
+    console.log("Chrome edited and captured a Gaussian Ramsey program and matched three native-reference tone-shift points.");
+
+    pythonRoute.hash = "/?" + new URLSearchParams({ source: "routines/browser-python-drive.py" });
+    await navigate(pythonRoute.href);
+    await clickButton("Two-carrier example");
+    const pairPath = "routines/browser-python-independent-pair.py";
+    const devicePath = "devices/browser-python-independent-pair.json";
+    const editedPair = await editPythonNumber(pairPath, "wait(right_port, ", "3", "4");
+    const select = '[aria-label="Python device profile"]';
+    assert.equal(await evaluate(`document.querySelector(${JSON.stringify(select)})?.value`), devicePath);
+    const chooseDevice = path => evaluate(`(() => {
+      const field = document.querySelector(${JSON.stringify(select)});
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(field, ${JSON.stringify(path)});
+      field.dispatchEvent(new Event("change", { bubbles: true }));
+    })()`);
+    await chooseDevice("");
+    await clickButton("Compile Python");
+    await until(() => evaluate('document.querySelector(".pulse-compiler [role=alert]")?.textContent.includes("device has 1 carrier")'),
+      "the two-qudit source rejected on the single-carrier device");
+    await chooseDevice(devicePath);
+    const capturedPair = await capturePython(editedPair);
+    const pairOptions = capturedPair.recipe.routine.options;
+    const profile = (await rpc("read_file", { path: devicePath })).text;
+    assert.equal((await rpc("read_file", { path: pairOptions.target_profile })).text, profile);
+    assert(capturedPair.mlir.includes(`Python device SHA-256 ${sha256(profile)}`), "The captured MLIR records the selected device revision");
+    assert.deepEqual(pairOptions.drive_frequencies_hz, [4.8e9, 5.3e9]);
+    assert.deepEqual(pairOptions.drive_scale_rad_per_ns, [0.9, 1.35]);
+    assert.deepEqual(pairOptions.modes, [0, 1]);
+    assert.equal(pairOptions.clock_ghz, 2.5);
+    assert.equal(pairOptions.population_level, 3);
+    // Native 0.35 CPU reference with the staged system profile, seed 391,
+    // two levels per carrier, and 0.025 ns RK4. q0 is the low basis bit.
+    const pairPoints = [
+      [0.125, 0.25, [0.6615463326943727, 0.0741178493931252, 0.2377040981410888, 0.026631719771413882]],
+      [0.05, 0.15, [0.9186787550280678, 0.035386340319416114, 0.04423117586446915, 0.0017037287880473312]],
+      [0.25, 0.05, [0.22122465930592494, 0.0009257675878177006, 0.7746080401810302, 0.003241532925224655]],
+    ];
+    for (const [index, [left_amplitude, right_amplitude, expected]] of pairPoints.entries()) {
+      const path = `experiments/browser-python-pair-${index + 1}.lab.json`;
+      const parameters = { left_amplitude, right_amplitude };
+      const pair = await runSeededPythonPoint(path, `Independent Python pair point ${index + 1}`, capturedPair.recipe, parameters);
+      assert.deepEqual(pair.point, parameters);
+      assert.deepEqual(pair.schedule.events.filter(event => event.operation === "drive")
+        .map(event => [event.qudit, event.start_cycles, event.duration_cycles]), [[1, 0, 8], [0, 4, 12], [1, 12, 8]]);
+      assert.equal(pair.populations.length, expected.length);
+      expected.forEach((population, basis) => assert(Math.abs(pair.populations[basis] - population) < 1e-11,
+        `Independent pair point ${index + 1}, basis population ${basis}`));
+      assert.equal(pair.metrics.population, pair.populations[3]);
+    }
+    console.log("Chrome matched native timing and all four basis populations at three Python points on the staged two-carrier device.");
+
+    pythonRoute.hash = "/?" + new URLSearchParams({ source: "routines/browser-python-drive.py" });
+    await navigate(pythonRoute.href);
+    await clickButton("Measurement example");
+    const savedReadoutProfile = "devices/browser-python-readout.json";
+    const readoutPath = "routines/browser-python-readout.py";
+    const probePath = "routines/browser-python-probe.py";
+    const editedReadout = await editPythonNumber(readoutPath, "square(", "32", "36", ", 0.05)");
+    const readoutCapture = await capturePython(editedReadout);
+    const profileText = (await rpc("read_file", { path: savedReadoutProfile })).text;
+    assert(readoutCapture.mlir.includes(`Python device SHA-256 ${sha256(profileText)}`));
+    assert.match(readoutCapture.mlir, /pulse\.readout /);
+    assert.deepEqual(readoutCapture.recipe.routine.options.readout_frequencies_hz, [6.71e9]);
+    assert.equal(readoutCapture.recipe.shots, 0);
+    const measuredPoint = await runPythonCapture(readoutCapture.path);
+    assert.deepEqual(measuredPoint.schedule.events.filter(event => event.operation === "readout")
+      .map(event => [event.qudit, event.start_cycles, event.duration_cycles]), [[0, 16, 36]]);
+    assert.deepEqual(measuredPoint.measurements, [{ readout: 0, qudit: 0, iteration: [], start_ns: 8, end_ns: 26 }]);
+
+    pythonRoute.hash = "/?" + new URLSearchParams({ source: probePath });
+    await navigate(pythonRoute.href);
+    const editedProbe = await editPythonNumber(probePath, "acquire(probe_pulse, ", "4", "6", ",");
+    const probeCapture = await capturePython(editedProbe);
+    assert(probeCapture.mlir.includes(`Python device SHA-256 ${sha256(profileText)}`));
+    assert.match(probeCapture.mlir, /pulse\.probe /);
+    assert.match(probeCapture.mlir, /pulse\.acquire /);
+    assert.equal(probeCapture.recipe.routine.options.controller_export, false);
+    const acquiredPoint = await runPythonCapture(probeCapture.path);
+    assert.deepEqual(acquiredPoint.schedule.events.filter(event => event.operation === "probe")
+      .map(event => [event.qudit, event.start_cycles, event.duration_cycles]), [[0, 16, 32]]);
+    assert.deepEqual(acquiredPoint.measurements, [{ readout: 0, qudit: 0, iteration: [], start_ns: 11, end_ns: 19 }]);
+    assert(acquiredPoint.artifacts.acquisition_windows);
+    assert(!acquiredPoint.artifacts.controller);
+    await until(() => evaluate('document.querySelector(\'[aria-label="Scheduled acquisition windows"] tbody\')?.textContent.includes("38 cycles")'),
+      "the recorded 38-cycle Python acquisition window in Run");
+    for (const point of [measuredPoint, acquiredPoint]) {
+      // Pinned native exact CPU outcomes for the same preparation on this profile.
+      const native = [0.7701511529340698, 0.22984884706593017];
+      assert.equal(point.populations.length, native.length);
+      assert.equal(point.branches.length, native.length);
+      native.forEach((population, level) => {
+        assert(Math.abs(point.populations[level] - population) < 1e-11);
+        const branch = point.branches.find(item => item.levels[0] === level);
+        assert(branch && Math.abs(branch.probability - population) < 1e-11);
+      });
+    }
+    console.log("Chrome captured native-equivalent Python readout and probe timing, exact branches, and the recorded acquisition window.");
+  } else {
+    assert(!await evaluate('[...document.querySelectorAll(".pulse-compiler button")].some(button => button.textContent.trim() === "Python example")'));
   }
 
   assert(served.has(base + "engine/pulse_engine.wasm"), "Chrome did not fetch the packaged WebAssembly engine");
-  assert(!requests.some(({ method, path }) => method !== "GET" || path === "/api" || path.startsWith("/api/")), "The static runtime attempted a host API request");
+  assert(!requests.some(({ method, path }) => method !== "GET" || /(?:^|\/)api(?:\/|$)/.test(path)), "The static runtime attempted a host API request");
   assert.deepEqual(exceptions, []);
-  console.log(`Chrome ran ${job.points} WebAssembly sweep points at ${base}, verified calibrated graph preview, device setup, checkpoints, seeded feedback and adaptive waits, and loaded all three QEC workspaces.`);
+  console.log(`Chrome ran ${job.points} WebAssembly sweep points at ${base}, verified calibrated graph preview, device setup, checkpoints, seeded feedback, adaptive waits, compile-only transport inspection, and starter and custom QEC memory simulations.`);
 } catch (error) {
   console.error(stderr);
   throw error;

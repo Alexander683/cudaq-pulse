@@ -104,8 +104,6 @@ export class CudaqBackend implements BackendService {
     // Streaming control via WebSocket; no-op for REST
   }
 
-  // Out-of-scope for controller realism: compilation targets the controller-level
-  // compilers (scheduleCompiler / qbloxScheduleCompiler), not the CUDA-Q backend.
   async compilePulse(_schedule: PulseSchedule): Promise<CompiledPulse> {
     throw new Error("Pulse compilation not yet implemented");
   }

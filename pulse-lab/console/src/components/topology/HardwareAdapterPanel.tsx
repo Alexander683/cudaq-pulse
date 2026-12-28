@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 import { useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import Panel from "../common/Panel";
@@ -25,7 +28,7 @@ interface AdapterDraft {
   name: string;
   executable: string;
   args: string[];
-  targets: string;
+  targets?: string;
   points: string;
   shots: string;
   total: string;
@@ -39,11 +42,12 @@ const button = "min-h-8 rounded-md border border-[var(--border)] px-2 text-xs ho
 const primary = "min-h-8 rounded-md bg-[var(--accent)] px-3 text-xs font-semibold text-black disabled:opacity-50";
 const note = (error: unknown) => error instanceof Error ? error.message : String(error);
 const lines = (value: string) => value.split("\n").map(line => line.trim()).filter(Boolean);
+const adapterName = /^[A-Za-z][A-Za-z0-9\-_]{0,63}$/;
 
-function editor(name = "", adapter?: Adapter, target = ""): AdapterDraft {
+function editor(name = "", adapter?: Adapter): AdapterDraft {
   return {
     name, executable: adapter?.command[0] ?? "", args: adapter?.command.slice(1) ?? [],
-    targets: adapter?.targets.join("\n") ?? target, points: String(adapter?.max_points ?? 1),
+    targets: adapter?.targets.join("\n"), points: String(adapter?.max_points ?? 1),
     shots: String(adapter?.max_shots ?? 1), total: String(adapter?.max_total_shots ?? ""),
     timeout: String(adapter?.timeout_seconds ?? ""), dependencies: adapter?.dependencies?.join("\n") ?? "",
   };
@@ -57,6 +61,8 @@ export default function HardwareAdapterPanel({ workspace, experiment, onChanged,
 }) {
   const [profile, setProfile] = useState<AdapterProfile>();
   const [draft, setDraft] = useState<AdapterDraft>();
+  const [scripts, setScripts] = useState<string[]>([]);
+  const [script, setScript] = useState("");
   const [editing, setEditing] = useState("");
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
@@ -65,6 +71,8 @@ export default function HardwareAdapterPanel({ workspace, experiment, onChanged,
   const target = experiment?.recipe.target;
   const active = experiment?.recipe.backend || "simulator";
   const adapters = profile?.adapters ?? workspace.hardware_backends ?? {};
+  const draftName = draft?.name.trim() ?? "";
+  const starterPath = `adapters/${draftName}.py`;
 
   function change<Key extends keyof AdapterDraft>(key: Key, value: AdapterDraft[Key]) {
     setDraft(current => current && { ...current, [key]: value });
@@ -86,10 +94,36 @@ export default function HardwareAdapterPanel({ workspace, experiment, onChanged,
 
   function open(name = "") {
     void perform(async () => {
-      const current = await rpc<AdapterProfile>("hardware_adapters");
+      const [current, files] = await Promise.all([
+        rpc<AdapterProfile>("hardware_adapters"),
+        rpc<Array<{ path: string }>>("list_files").catch(() => []),
+      ]);
       setProfile(current);
+      setScripts(files.map(file => file.path).filter(path => path.endsWith(".py")).sort());
+      setScript("");
       setEditing(name);
-      setDraft(editor(name, current.adapters[name], target));
+      setDraft(editor(name, current.adapters[name]));
+    });
+  }
+
+  function useScript(path: string) {
+    if (!path || !profile) return;
+    setDraft(current => {
+      if (!current) return current;
+      const first = current.args[0]?.replace(/^\.\//, "");
+      const rest = first && scripts.includes(first) ? current.args.slice(1) : current.args;
+      return { ...current, executable: profile.python, args: [path, ...rest],
+        dependencies: [...new Set([...lines(current.dependencies), path])].join("\n") };
+    });
+  }
+
+  function createScript() {
+    void perform(async () => {
+      const { path } = await rpc<{ path: string }>("create_hardware_adapter_script", { name: draftName });
+      setScripts(current => [...new Set([...current, path])].sort());
+      setScript(path);
+      useScript(path);
+      setNotice(`Created ${path}. Save the adapter, then open its Python source to connect your integration.`);
     });
   }
 
@@ -98,7 +132,7 @@ export default function HardwareAdapterPanel({ workspace, experiment, onChanged,
     if (!draft || !profile) return;
     const adapter: Adapter = {
       command: [draft.executable.trim(), ...draft.args],
-      targets: lines(draft.targets),
+      targets: lines(draft.targets ?? target ?? ""),
       max_points: Number(draft.points), max_shots: Number(draft.shots),
       ...(draft.total ? { max_total_shots: Number(draft.total) } : {}),
       ...(draft.timeout ? { timeout_seconds: Number(draft.timeout) } : {}),
@@ -140,6 +174,11 @@ export default function HardwareAdapterPanel({ workspace, experiment, onChanged,
       {Object.entries(adapters).map(([name, adapter]) => {
         const selected = active === `hardware:${name}`;
         const supports = target !== undefined && adapter.targets.includes(target);
+        const configured = profile?.adapters[name];
+        const entry = configured?.command[1]?.replace(/^\.\//, "");
+        const source = configured
+          ? (entry?.endsWith(".py") && configured.dependencies?.includes(entry) ? entry : undefined)
+          : workspace.hardware_backends?.[name]?.source;
         return <article key={name} className="space-y-2 rounded-md border border-[var(--border)] p-3">
           <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
             <h3 className="break-all font-mono text-xs font-semibold">{name}</h3>
@@ -152,6 +191,8 @@ export default function HardwareAdapterPanel({ workspace, experiment, onChanged,
               onClick={() => select(name)}>Use for this experiment</button>}
             {selected && experiment && <Link className={`${button} inline-flex items-center`}
               to={`/run?${new URLSearchParams({ recipe: experiment.path })}#run`}>Open execution review</Link>}
+            {source && <Link className={`${button} inline-flex items-center`}
+              to={`/?${new URLSearchParams({ source })}`}>Open Python source</Link>}
             <button type="button" className={button} disabled={busy} onClick={() => check(name)}>Check executable</button>
             <button type="button" className={button} disabled={busy || Boolean(draft)} onClick={() => open(name)}>Edit</button>
           </div>
@@ -165,14 +206,27 @@ export default function HardwareAdapterPanel({ workspace, experiment, onChanged,
         <fieldset disabled={busy} className="grid min-w-0 gap-3 sm:grid-cols-2">
           <label className={`grid gap-1 ${quiet}`}>Adapter name
             <input required readOnly={Boolean(editing)} className={`${field} font-mono`} value={draft.name}
-              pattern="[A-Za-z][A-Za-z0-9_-]{0,63}" onChange={event => change("name", event.target.value)} />
+              pattern={adapterName.source} onChange={event => change("name", event.target.value)} />
           </label>
           <label className={`grid gap-1 ${quiet}`}>Executable
             <input required className={`${field} font-mono`} value={draft.executable} placeholder="/path/to/adapter or python"
               onChange={event => change("executable", event.target.value)} />
           </label>
           <section className="min-w-0 space-y-2 sm:col-span-2" aria-label="Command arguments">
+            {scripts.length > 0 && <div className="flex flex-wrap items-end gap-2">
+              <label className={`grid min-w-0 flex-1 gap-1 ${quiet}`}>Workspace Python script
+                <select className={`${field} font-mono`} value={script} onChange={event => setScript(event.target.value)}>
+                  <option value="">Select a project script</option>
+                  {scripts.map(path => <option key={path} value={path}>{path}</option>)}
+                </select>
+              </label>
+              <button className={button} type="button" disabled={!script} onClick={() => useScript(script)}>Use script and capture file</button>
+            </div>}
             <div className="flex flex-wrap gap-2">
+              {!editing && <button className={button} type="button" onClick={createScript}
+                disabled={!adapterName.test(draftName) || scripts.includes(starterPath)}>
+                Create Python adapter script
+              </button>}
               <button className={button} type="button" onClick={() => change("executable", profile?.python ?? "")}>Use workspace Python</button>
               <button className={button} type="button" onClick={() => change("args", [...draft.args, ""])}>+ Argument</button>
             </div>
@@ -185,7 +239,7 @@ export default function HardwareAdapterPanel({ workspace, experiment, onChanged,
             <p className={quiet}>Each field is one argument. For a Python module, enter <code>-m</code> and the module name in separate fields.</p>
           </section>
           <label className={`grid gap-1 ${quiet}`}>Allowed targets (one per line)
-            <textarea rows={2} required className={`${field} py-1 font-mono`} value={draft.targets}
+            <textarea rows={2} required className={`${field} py-1 font-mono`} value={draft.targets ?? target ?? ""}
               onChange={event => change("targets", event.target.value)} />
           </label>
           <label className={`grid gap-1 ${quiet}`}>Additional workspace files (one per line)

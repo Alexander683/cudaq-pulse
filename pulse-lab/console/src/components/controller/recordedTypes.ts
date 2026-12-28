@@ -1,3 +1,8 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+import type { IqRecording } from "../../pulse/recordedIq";
+
 export type Fields = Record<string, unknown>;
 
 export interface RecordedRecipe {
@@ -14,6 +19,7 @@ export interface RecordedRun {
   input_revision?: string;
   reproduced_from?: string;
   source_revision?: string;
+  recorded_iq?: IqRecording["origin"];
   recipe?: RecordedRecipe;
   recipe_path?: string;
   point_index?: number;
@@ -60,6 +66,7 @@ export interface ScheduleEvent {
   start?: number;
   duration?: number;
   unit: string;
+  qudits?: number[];
   conditions: unknown[];
   raw: Fields;
 }
@@ -97,6 +104,25 @@ export interface RecordedReadoutRoute {
   physicalPlace?: number;
 }
 
+interface SharedOutput {
+  qudits: number[];
+  toneCapacity: number;
+}
+
+export interface RecordedDriveTone {
+  eventIndex: number;
+  instruction: string;
+  logicalLine: number;
+  qudit: number;
+  slot: number;
+  startCycles?: number;
+  durationCycles?: number;
+}
+
+export interface RecordedSharedOutput extends SharedOutput {
+  tones: RecordedDriveTone[];
+}
+
 export const record = (value: unknown): Fields =>
   value !== null && typeof value === "object" && !Array.isArray(value) ? value as Fields : {};
 
@@ -110,7 +136,73 @@ function controlIndex(value: unknown) {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 }
 
-export function controllerReadoutRoutes(payload: unknown): RecordedReadoutRoute[] {
+export function sharedOutput(line: Fields): SharedOutput | undefined {
+  if (line.broadcast === true || line.frequency_hz != null || !Array.isArray(line.qudits)) return;
+  const qudits = [...new Set<number>(line.qudits)];
+  const capacity = controlIndex(line.max_concurrent_tones ?? 1);
+  if (qudits.length < 2 || qudits.length !== line.qudits.length || qudits.some(qudit => controlIndex(qudit) === undefined) ||
+    capacity === undefined || capacity === 0) return;
+  return { qudits: qudits.sort((a, b) => a - b), toneCapacity: capacity };
+}
+
+export function recordedSharedOutputs(payload: unknown, role: "drive" | "readout"): RecordedSharedOutput[] {
+  const program = record(payload);
+  if (program.format !== "cudaq-pulse.controller/1" || !Array.isArray(program.lines)) return [];
+  const outputs = new Map<string, RecordedSharedOutput>();
+  const lines = new Map<number, { qudit: number; output: RecordedSharedOutput }>();
+  for (const value of program.lines) {
+    const line = record(value);
+    if (line.role !== role || line.max_concurrent_tones == null) continue;
+    const logicalLine = controlIndex(line.line);
+    const qudit = controlIndex(line.qudit);
+    const group = sharedOutput(line);
+    if (logicalLine === undefined || qudit === undefined || !group?.qudits.includes(qudit)) continue;
+    const key = JSON.stringify([group.qudits, group.toneCapacity]);
+    let output = outputs.get(key);
+    if (!output) {
+      output = { ...group, tones: [] };
+      outputs.set(key, output);
+    }
+    lines.set(logicalLine, { qudit, output });
+  }
+  if (Array.isArray(program.events)) program.events.forEach((value, eventIndex) => {
+    const event = record(value);
+    if (typeof event.kind !== "string") return;
+    const logicalLine = controlIndex(event.line);
+    const slot = controlIndex(event.tone_slot);
+    if (logicalLine === undefined || slot === undefined) return;
+    const line = lines.get(logicalLine);
+    if (!line || slot >= line.output.toneCapacity || (event.qudit !== undefined && event.qudit !== line.qudit)) return;
+    line.output.tones.push({
+      eventIndex, instruction: event.kind, logicalLine, qudit: line.qudit, slot,
+      startCycles: scalar(event.start_cycles), durationCycles: scalar(event.duration_cycles),
+    });
+  });
+  return [...outputs.values()];
+}
+
+export function requestedControllerPartition(options: Fields | undefined) {
+  const controller = record(options?.controller);
+  if (options?.controller_export === false || controller.version === 2) return undefined;
+  return controlIndex(controller.controller);
+}
+
+export function recordedControllerPartition(payload: unknown) {
+  const program = record(payload);
+  const index = controlIndex(program.controller);
+  if (program.format !== "cudaq-pulse.controller/1" || index === undefined) return undefined;
+  return {
+    index,
+    clockGHz: scalar(program.clock_ghz),
+    sampleRateGHz: program.sample_rate_ghz === null ? null : scalar(program.sample_rate_ghz),
+  };
+}
+
+export function broadcastQudits(event: ScheduleEvent) {
+  return event.qudits && event.qudits.length > 1 ? event.qudits.map(qudit => `q${qudit}`).join(", ") : undefined;
+}
+
+export function controllerReadoutRoutes(payload: unknown, schedule?: unknown): RecordedReadoutRoute[] {
   const program = record(payload);
   if (program.format !== "cudaq-pulse.controller/1" || !Array.isArray(program.lines)) return [];
 
@@ -118,25 +210,33 @@ export function controllerReadoutRoutes(payload: unknown): RecordedReadoutRoute[
   const limits = record(program.limits);
   const driver = [limits.backend, limits.model, limits.version]
     .filter((part): part is string => typeof part === "string" && part.trim().length > 0).join(" · ") || undefined;
+  const places = record(schedule).line_places;
+  // A controller partition may contain a subset with renumbered lines.
+  const fullPlaces = Array.isArray(places) && places.length === program.lines.length ? places : undefined;
   return program.lines.flatMap(value => {
     const line = record(value);
     const logicalLine = controlIndex(line.line);
     if (line.role !== "readout" || logicalLine === undefined) return [];
     return [{ logicalLine, qudit: controlIndex(line.qudit), controller, driver,
-      // An omitted place can mean either a legacy export or a default route.
-      physicalPlace: controlIndex(line.line_place) }];
+      physicalPlace: controlIndex(fullPlaces?.[logicalLine]) }];
   });
 }
 
 export function scheduleEvents(schedule: unknown): ScheduleEvent[] {
   const metadata = record(schedule);
-  const events = Array.isArray(schedule) ? schedule : metadata.events ?? metadata.instructions;
-  if (!Array.isArray(events)) return [];
+  const rows = Array.isArray(schedule) ? schedule : metadata.events ?? metadata.instructions;
+  const events = Array.isArray(rows) ? rows : [];
+  const motion = Array.isArray(metadata.motion_events) ? metadata.motion_events : [];
+  const existingIds = new Set(events.map(row => record(row).id));
+  const instructions = [...events, ...motion.filter(row => {
+    const id = record(row).id;
+    return id === undefined || !existingIds.has(id);
+  })];
 
   const clock = scalar(metadata.clock_ghz);
   const tick = number(metadata.tick_ns, metadata.clock_period_ns, clock && clock > 0 ? 1 / clock : undefined);
   const scale = tick !== undefined && tick > 0 ? tick : undefined;
-  return events.map((value, index) => {
+  return instructions.map((value, index) => {
     const raw = record(value);
     const explicitStart = scalar(raw.start_ns);
     const explicitEnd = scalar(raw.end_ns);
@@ -154,7 +254,7 @@ export function scheduleEvents(schedule: unknown): ScheduleEvent[] {
       if (!nanoseconds || declaredUnit === "ns") return count;
       return undefined;
     }
-    const kind = label(raw.kind ?? raw.operation ?? raw.op ?? raw.type) ?? "operation";
+    const kind = label(raw.operation ?? raw.kind ?? raw.op ?? raw.type) ?? "operation";
     const start = timing(explicitStart, rawStart);
     const end = timing(explicitEnd, rawEnd);
     const duration = timing(explicitDuration, rawDuration) ??
@@ -162,10 +262,24 @@ export function scheduleEvents(schedule: unknown): ScheduleEvent[] {
     const lane = label(raw.channel ?? raw.lane ?? raw.site ?? raw.resource) ??
       (label(raw.line) !== undefined ? `line ${raw.line}` : "program");
     const controller = record(raw.controller);
+    const context = Array.isArray(raw.context) ? raw.context.map(record) : [];
+    const branches = context.filter(parent => parent.kind === "branch");
     const conditions = Array.isArray(controller.conditions) && controller.conditions.length > 0
-      ? controller.conditions : Array.isArray(raw.conditions) ? raw.conditions : [];
-    return { index, kind, label: label(raw.label ?? raw.name) ?? kind, lane, start, duration,
-      unit: nanoseconds ? "ns" : declaredUnit ?? "ticks", conditions, raw };
+      ? controller.conditions : Array.isArray(raw.conditions) ? raw.conditions : branches;
+    const transfers = kind === "move" && Array.isArray(raw.moves) ? raw.moves.map(value => {
+      const move = record(value);
+      const site = (value: unknown) => controlIndex(value) === undefined ? "unknown site" : `site ${value}`;
+      const carrier = controlIndex(move.carrier) === undefined ? "Unknown carrier" : `Carrier ${move.carrier}`;
+      return `${carrier}: ${site(move.from)} → ${site(move.to)}`;
+    }) : [];
+    const repeated = context.some(parent => parent.kind === "loop" && (scalar(parent.trips) ?? 0) > 1);
+    const motionLabel = transfers.length ? transfers.join(" · ") + (repeated ? " · first iteration" : "") : undefined;
+    const operationLabel = kind === "expectation" ? "Expectation" : kind;
+    const primary = controlIndex(raw.qudit);
+    const members = Array.isArray(raw.qudits) && raw.qudits.length > 0 && raw.qudits.every(id => controlIndex(id) !== undefined) &&
+      (primary === undefined || raw.qudits.includes(primary)) ? [...new Set<number>(raw.qudits)] : undefined;
+    return { index, kind, label: label(raw.label ?? raw.name) ?? motionLabel ?? operationLabel, lane, start, duration,
+      unit: nanoseconds ? "ns" : declaredUnit ?? "ticks", ...(members && { qudits: members }), conditions, raw };
   });
 }
 
@@ -205,10 +319,11 @@ export function buildTimeline(events: ScheduleEvent[], schedule: unknown): Recor
 }
 
 const shades = {
-  readout: "#38bdf8", time: "#a855f7", control: "#f59e0b", pulse: "#76b900",
+  readout: "#38bdf8", time: "#a855f7", control: "#f59e0b", pulse: "#76b900", motion: "#2dd4bf",
 };
 
 export function operationTone(kind: string) {
+  if (kind === "move") return shades.motion;
   if (/acq|measure|capture|readout/i.test(kind)) return shades.readout;
   if (/wait|sync|barrier|delay/i.test(kind)) return shades.time;
   if (/freq|phase|frame|gain|offset|register|set_/i.test(kind)) return shades.control;
@@ -243,8 +358,11 @@ export function artifactLabel(name: string) {
   switch (name) {
     case "controller": return "Controller program";
     case "measurement_branches": return "Measurement branches";
+    case "acquisition_windows": return "Acquisition windows";
     case "shot_records": return "Shot records";
     case "iq_samples": return "IQ samples";
+    case "iq_replay_inputs": return "I/Q replay model";
+    case "density_matrix": return "Final density matrix";
     case "schedule": return "Schedule";
     case "scheduled_mlir": return "Scheduled MLIR";
     case "scheduled_bytecode": return "Scheduled bytecode";

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 import type { RecordedReadoutRoute } from "./recordedTypes";
 
 export default function RecordedReadoutRouting({ routes }: { routes: RecordedReadoutRoute[] }) {

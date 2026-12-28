@@ -39,7 +39,7 @@ export const useWebSocket = ({ url, onMessage }: UseWebSocketOptions) => {
         onMessage?.(payload);
       };
     } catch (e) {
-      // WebSocket creation failed (e.g., invalid URL in file:// context)
+      // WebSocket creation can fail when the document cannot open the URL.
       console.warn("WebSocket connection failed:", e);
       setStatus("error");
     }

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 import { useCallback, useEffect, useRef, useState } from "react";
 import { PulseRpcError, rpc, workspaceId } from "./rpc";
 import { browserRuntime, labRoot } from "./runtimeMode";
@@ -6,12 +9,14 @@ export interface Workspace {
   name: string;
   root: string;
   default_recipe?: string;
+  share_error?: string;
   environment: Record<string, unknown>;
   hardware_backends?: Record<string, {
     targets: string[];
     max_points: number;
     max_shots: number;
     max_total_shots?: number;
+    source?: string;
   }>;
 }
 
@@ -31,7 +36,7 @@ export function workspaceUrl(id: string, route: "/" | "/run" = "/") {
   return `${labRoot()}?${new URLSearchParams({ workspace: id })}#${route}`;
 }
 
-export function usePulseWorkspace() {
+export function usePulseWorkspace(sharedLink?: string) {
   const [workspace, setWorkspace] = useState<Workspace>();
   const [entries, setEntries] = useState<WorkspaceEntry[]>([]);
   const [loading, setLoading] = useState(true);
@@ -72,7 +77,7 @@ export function usePulseWorkspace() {
       request.current++;
       window.removeEventListener("focus", refresh);
     };
-  }, [refresh]);
+  }, [refresh, sharedLink]);
 
   return { workspace, entries, loading, error, refresh };
 }

@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Check bundled workspaces open independently and preserve their local files."""
 
 import json
@@ -156,11 +159,18 @@ class StarterTests(unittest.TestCase):
     def test_starter_environment_is_resolved_from_the_profile_directory(self):
         with TemporaryDirectory() as temp:
             path = Path(temp) / "toolchain.json"
+            qec = path.parent / ".qec/bin/python"
+            qec.parent.mkdir(parents=True)
+            base_python = path.parent / "system-python"
+            base_python.touch()
+            qec.symlink_to(base_python)
             profile = {"name": "My device", "default_recipe": "private.lab.json",
-                       "environment": {"python": ".venv/bin/python", "capi_library": "lib/pulse.dylib", "cargo": "cargo"}}
+                       "environment": {"python": ".venv/bin/python", "qec_python": ".qec/bin/python",
+                                       "capi_library": "lib/pulse.dylib", "cargo": "cargo"}}
             path.write_text(json.dumps(profile), encoding="utf-8")
             self.assertEqual(read_toolchain(path), {
                 "python": str(path.parent.resolve() / ".venv/bin/python"),
+                "qec_python": str(path.parent.resolve() / ".qec/bin/python"),
                 "capi_library": str(path.parent.resolve() / "lib/pulse.dylib"),
                 "cargo": "cargo",
             })

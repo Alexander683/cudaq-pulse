@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 # SPDX-License-Identifier: Apache-2.0
 set -euo pipefail
 
@@ -106,5 +109,31 @@ set -u
 bash "$pulse/tools/build-browser-capi.sh" "$llvm_source" "$native/bin" "$work_dir/browser"
 install="$work_dir/install"
 cmake --install "$work_dir/browser/pulse" --component CudaqPulseCAPI --prefix "$install"
-node "$pulse/test/CAPI/browser-engine-smoke.mjs" "$install/lib/pulse_engine.mjs"
+smoke="$install/share/pulse-lab/browser-smoke"
+mkdir -p "$smoke"
+cp "$pulse/test/CAPI/browser-engine-smoke.mjs" "$pulse"/test/CAPI/browser-*.mlir "$smoke/"
+node "$smoke/browser-engine-smoke.mjs" "$install/lib/pulse_engine.mjs"
+python3 - "$install/lib" "$patch" "$pulse_revision" "$llvm_version" "$llvm_sha256" "$emsdk_version" "$emsdk_sha256" <<'PY'
+import hashlib
+import json
+from pathlib import Path
+import sys
+
+directory, patch = map(Path, sys.argv[1:3])
+revision, llvm, llvm_sha, emsdk, emsdk_sha = sys.argv[3:]
+
+def checksum(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+manifest = {
+    "format": "cudaq-pulse.lab.browser-engine/1",
+    "core_revision": revision,
+    "runtime_patch_sha256": checksum(patch),
+    "llvm": {"version": llvm, "source_sha256": llvm_sha},
+    "emsdk": {"version": emsdk, "source_sha256": emsdk_sha},
+    "engine": {name: checksum(directory / name) for name in ("pulse_engine.mjs", "pulse_engine.wasm")},
+}
+(directory / "engine-source.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+PY
 printf 'Installed the browser engine and license notices under %s\n' "$install"

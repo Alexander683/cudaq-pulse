@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { rpc } from "../../pulse/rpc";
@@ -23,13 +26,15 @@ export type ScheduleEvent = {
   source_line?: number;
   location?: ScheduleEvent["source"];
 };
-export type Schedule = { events?: ScheduleEvent[]; instructions?: ScheduleEvent[] };
+export type Schedule = { events?: ScheduleEvent[]; instructions?: ScheduleEvent[]; motion_events?: unknown[]; truncated?: boolean };
 export type Run = {
   id: string;
   action: string;
   status: string;
+  execution?: { mode?: string };
   recipe_path: string;
   recipe_revision?: string;
+  input_revision?: string;
   recipe?: Recipe["recipe"];
   point_index?: number;
   results?: Array<{ index: number; metrics?: Record<string, unknown> }>;
@@ -110,6 +115,7 @@ export function usePulseCompiler(savedRevision = 0) {
   const [snapshot, setSnapshot] = useState("");
   const [requestedPath, setRequestedPath] = useState(searchIntent(location.search).source ?? "");
   const active = useRef<{ id?: string; context: string } | null>(null);
+  const compilerRoute = location.pathname === "/";
   const contextRef = useRef("");
   const mounted = useRef(false);
   const lastAttempt = useRef("");
@@ -136,6 +142,7 @@ export function usePulseCompiler(savedRevision = 0) {
   }, []);
 
   useEffect(() => {
+    if (!compilerRoute) return;
     let use = true;
     Promise.all([
       rpc<Workspace>("workspace"),
@@ -154,7 +161,7 @@ export function usePulseCompiler(savedRevision = 0) {
       }
     });
     return () => { use = false; };
-  }, [refreshVersion, savedRevision]);
+  }, [compilerRoute, refreshVersion, savedRevision]);
 
   useEffect(() => {
     if (!catalog || location.pathname !== "/") return;

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 import { useEffect, useRef, useState } from "react";
 import { PulseRpcError, rpc } from "./rpc";
 
@@ -8,7 +11,10 @@ const action = "rounded-md border border-[var(--border)] px-3 py-2 text-xs font-
 const toolchains = [
   {
     name: "Python",
-    fields: [{ key: "python", label: "Interpreter", placeholder: "Uses the service's Python when unset" }],
+    fields: [
+      { key: "python", label: "Interpreter", placeholder: "Uses the service's Python when unset" },
+      { key: "qec_python", label: "CUDA-Q QEC interpreter", placeholder: "Uses the workspace Python when unset" },
+    ],
   },
   {
     name: "Rust",

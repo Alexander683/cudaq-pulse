@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Deterministic host replies on fixed-time classical submits through the Pulse C ABI."""
 
 import ctypes as C
@@ -127,7 +130,7 @@ def _scalar_type(descriptor):
 
 
 def _scalar_value(descriptor, kind, raw):
-    if descriptor == "bits:1":
+    if descriptor == "bits:1" and math.isfinite(raw):
         return int(raw != 0.0)
     if kind == "f64" and math.isfinite(raw):
         return raw
@@ -143,6 +146,33 @@ def _scalar_value(descriptor, kind, raw):
     raise ValueError(f"Classical input is outside the range for {descriptor}.")
 
 
+def _lookup_values(name, value):
+    if not isinstance(value, list) or not 1 <= len(value) <= 256:
+        raise ValueError(f"Classical lookup {name!r} needs 1 to 256 input and reply pairs.")
+    rows = {}
+    for pair in value:
+        if not isinstance(pair, list) or len(pair) != 2 or any(
+            type(number) not in (int, float) or not -math.inf < number < math.inf for number in pair
+        ):
+            raise ValueError(f"Classical lookup {name!r} needs finite pairs with unique inputs.")
+        argument, reply = pair
+        if argument in rows:
+            raise ValueError(f"Classical lookup {name!r} needs finite pairs with unique inputs.")
+        try:
+            rows[float(argument)] = float(reply)
+        except OverflowError as error:
+            raise ValueError(f"Classical lookup {name!r} needs finite pairs with unique inputs.") from error
+    if len(rows) != len(value):
+        raise ValueError(f"Classical lookup {name!r} needs finite pairs with unique inputs.")
+    return rows
+
+
+def _table_scalar(descriptor, raw):
+    if descriptor == "bits:1" and raw not in (0, 1):
+        raise ValueError("A classical lookup bit must be 0 or 1.")
+    return _scalar_value(descriptor, _scalar_type(descriptor), raw)
+
+
 class ClassicalFeedback:
     @staticmethod
     def supported(abi):
@@ -156,9 +186,9 @@ class ClassicalFeedback:
             raise ValueError("classical_handlers must map function names to handler definitions.")
         for name, spec in definitions.items():
             kind = spec.get("kind") if isinstance(spec, dict) else None
-            if kind not in ("identity", "not_bit"):
+            if kind not in ("identity", "not_bit", "lookup"):
                 raise ValueError(f"Unknown simulated classical handler for {name!r}.")
-            self.handlers[name] = kind
+            self.handlers[name] = (kind, _lookup_values(name, spec.get("values")) if kind == "lookup" else None)
         if not self.supported(abi):
             raise ValueError("This Pulse C library does not support bounded classical feedback.")
         abi._declare("module_next_classical_call", C.c_int, ptr, Pointer(SpanInt), size, Pointer(CallStop))
@@ -183,13 +213,22 @@ class ClassicalFeedback:
             self.abi.library.cqp_buffer_free(stop.storage)
 
     def reply(self, call):
-        handler = self.handlers.get(call.function)
-        if handler is None:
+        spec = self.handlers.get(call.function)
+        if spec is None:
             raise ValueError(f"Classical function {call.function!r} has no simulator handler.")
+        handler, table = spec
         if len(call.input_types) == len(call.input_values) == len(call.result_types) == 1:
             descriptor, result = call.input_types[0], call.result_types[0]
             kind = _scalar_type(descriptor)
-            if kind in SCALARS and kind == _scalar_type(result):
+            if handler == "lookup" and kind in SCALARS and _scalar_type(result) in SCALARS:
+                value = _scalar_value(descriptor, kind, call.input_values[0])
+                resolved = {_table_scalar(descriptor, key): _table_scalar(result, reply) for key, reply in table.items()}
+                if len(resolved) != len(table):
+                    raise ValueError(f"Classical lookup {call.function!r} has duplicate inputs at the callable's precision.")
+                if value not in resolved:
+                    raise ValueError(f"Classical lookup {call.function!r} has no reply for input {value}.")
+                answer = resolved[value]
+            elif handler != "lookup" and kind in SCALARS and kind == _scalar_type(result):
                 value = _scalar_value(descriptor, kind, call.input_values[0])
                 if kind == "u8" and value in (0, 1):
                     answer = value ^ int(handler == "not_bit")
@@ -197,10 +236,12 @@ class ClassicalFeedback:
                     answer = value
                 else:
                     raise ValueError(f"Classical handler {call.function!r} expects a one-bit input.")
-                return (answer,), {
-                    "function": call.function, "start_ns": call.start_ns, "in_time": True,
-                    "inputs": [[value]], "answer": [[answer]],
-                }
+            else:
+                raise ValueError(f"Classical handler {call.function!r} needs compatible scalar input and result fields.")
+            return (answer,), {
+                "function": call.function, "start_ns": call.start_ns, "in_time": True,
+                "inputs": [[value]], "answer": [[answer]],
+            }
         raise ValueError(f"Classical handler {call.function!r} needs matching one-bit or scalar input and result fields.")
 
     @contextmanager

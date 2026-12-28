@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Project identities and run-store routing for the loopback host."""
 
 from __future__ import annotations
@@ -5,6 +8,7 @@ from __future__ import annotations
 import inspect
 import os
 import re
+import shutil
 import tempfile
 import threading
 import uuid
@@ -14,7 +18,9 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from .service import ApiError, Service
 from .starters import STARTERS, install_starter_updates, managed_starter, starter_workspace
-from .workspace import PROJECT_FILE, TEXT_LIMIT, atomic_write, format_json, json_object, string
+from .toolchain import worker_profile
+from .workspace import PROJECT_FILE, TEXT_LIMIT, atomic_write, format_json, json_object, safe_path, string
+from .workspace_transfer import export_workspace_bundle, verify_workspace_bundle
 
 
 @dataclass(frozen=True)
@@ -193,6 +199,45 @@ class WorkspaceRegistry:
         if self.closed:
             raise ApiError("Pulse Lab is shutting down.", "service_unavailable")
 
+    def export_workspace_bundle(self, id: str) -> dict:
+        service = self.service(id)
+        with service.lock:
+            return export_workspace_bundle(service.workspace)
+
+    def import_workspace_bundle(self, bundle: dict, parent: str | None = None, toolchain_workspace: str | None = None) -> dict:
+        name, default, files = verify_workspace_bundle(bundle)
+        with self.lock:
+            self._check_open()
+            environment = self.starter_environment
+            if toolchain_workspace is not None:
+                selected = self.service(toolchain_workspace)
+                with selected.lock:
+                    local = selected.workspace._read_config().get("environment", {})
+                    environment = {**local, **worker_profile(local, selected.workspace.root)}
+            if parent:
+                directory = self._resolve_project(parent, False)
+            else:
+                directory = self.directory / "imports"
+                if directory.is_symlink():
+                    raise ApiError("Use a real folder for workspace imports.", "invalid_path")
+                directory.mkdir(exist_ok=True)
+                directory = directory.resolve(strict=True)
+            slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:48] or "pulse-project"
+            root = Path(tempfile.mkdtemp(prefix=slug + "-", dir=directory))
+            try:
+                profile = {"version": 1, "name": name, "environment": environment}
+                if default is not None:
+                    profile["default_recipe"] = default
+                for path, content in files.items():
+                    target = safe_path(root, path)
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(content)
+                (root / PROJECT_FILE).write_text(format_json(profile), encoding="utf-8")
+                return self.open_workspace(str(root))
+            except Exception:
+                shutil.rmtree(root)
+                raise
+
     def service(self, identifier: str | None) -> Service:
         with self.lock:
             self._check_open()
@@ -214,6 +259,8 @@ class WorkspaceRegistry:
             "open_workspace": self.open_workspace,
             "list_starters": self.list_starters,
             "open_starter": self.open_starter,
+            "export_workspace_bundle": self.export_workspace_bundle,
+            "import_workspace_bundle": self.import_workspace_bundle,
         }
         if isinstance(method, str) and method in global_methods:
             action = global_methods[method]

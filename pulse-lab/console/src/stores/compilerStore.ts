@@ -1,12 +1,7 @@
 import { create } from "zustand";
 
 export type SourceLanguage = "cpp" | "python" | "mlir";
-export type CompileTarget =
-  | "quake"
-  | "pulse"
-  | "qubic-asm"
-  | "qblox-q1asm"
-  | "qir";
+export type CompileTarget = "quake" | "pulse" | "qir";
 
 export type CompileStatus = "idle" | "compiling" | "success" | "error";
 

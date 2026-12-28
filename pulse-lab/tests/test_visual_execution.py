@@ -1,8 +1,12 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 import json
 import tempfile
 import unittest
 from pathlib import Path
 
+from pulselab.visual_catalog import catalog
 from pulselab.visual_program import generate_visual
 from pulselab.workspace import Workspace, WorkspaceError, content_revision, format_json
 
@@ -27,6 +31,25 @@ class VisualExecutionTests(unittest.TestCase):
             "routine": {"kind": "visual", "source": self.graph_path, "options": {"language": "rust"}},
             "axes": [],
         }
+
+    def test_drive_waveform_keeps_legacy_graphs_readable(self):
+        operations = {operation["kind"]: operation for operation in catalog()["operations"]}
+        self.assertNotIn("play", operations)
+        self.assertEqual(operations["drive_waveform"]["label"], "Drive waveform")
+        self.assertEqual(operations["phase"]["family"], "Tone state")
+        self.assertEqual(operations["expectation"]["label"], "Expectation")
+        waveform = {"id": "shape", "kind": "waveform", "shape": "square", "result": "envelope",
+                    "duration_ns": 16, "amplitude": 0.08}
+        for language in ("python", "rust", "mlir"):
+            generated = []
+            for kind in ("play", "drive_waveform"):
+                graph = {**self.graph, "parameters": [], "operations": [waveform, {
+                    "id": "drive_1", "kind": kind, "waveform": "envelope", "channel": "drive",
+                }]}
+                lowered = generate_visual(language, graph)
+                self.assertEqual(lowered["program"]["operations"][1]["kind"], kind)
+                generated.append(lowered["text"])
+            self.assertEqual(*generated)
 
     def test_snapshot_pins_graph_generated_source_and_map(self):
         recipe = self.workspace.write_recipe(self.recipe_path, self.recipe)

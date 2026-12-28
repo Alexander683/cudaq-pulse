@@ -1,6 +1,9 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 import { act, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useNavigate } from "react-router-dom";
 import { beforeEach, expect, it, vi } from "vitest";
 import { rpc } from "../../pulse/rpc";
 import { type ProjectFile, usePulseCompiler } from "./pulseCompiler";
@@ -26,21 +29,40 @@ function start() {
 
 let savedFile: ProjectFile;
 let finishSave: (file: ProjectFile) => void;
+let externalRecipe: typeof recipe | undefined;
 
 beforeEach(() => {
   savedFile = { path: source, text: original, revision: "source1" };
+  externalRecipe = undefined;
   vi.mocked(rpc).mockImplementation(async (method, params) => {
     switch (method) {
       case "workspace": return { default_recipe: recipePath };
-      case "list_recipes": return [{ path: recipePath, name: "Pulse", source, kind: "python" }];
+      case "list_recipes": return [recipe, ...(externalRecipe ? [externalRecipe] : [])].map(current => ({
+        path: current.path, name: current.recipe.name, ...current.recipe.routine,
+      }));
       case "list_files": return [{ path: source }, { path: other }];
-      case "read_recipe": return recipe;
+      case "read_recipe": return externalRecipe && params?.path === externalRecipe.path ? externalRecipe : recipe;
       case "read_file": return params?.path === source ? savedFile : { path: other, text: "fn pulse() {}", revision: "other1" };
       case "list_runs": return [];
       case "write_file": return new Promise(resolve => { finishSave = resolve; });
       default: throw new Error(`Unexpected RPC ${method}`);
     }
   });
+});
+
+it("reloads workspace recipes when Compiler reopens a routine added by another client", async () => {
+  const wrapper = ({ children }: { children: ReactNode }) =>
+    <MemoryRouter initialEntries={[`/?recipe=${recipePath}`]}>{children}</MemoryRouter>;
+  const { result } = renderHook(() => ({ compiler: usePulseCompiler(), navigate: useNavigate() }), { wrapper });
+  await waitFor(() => expect(result.current.compiler.canCompile).toBe(true));
+  act(() => result.current.navigate("/run"));
+  const imported = { path: "experiments/external.lab.json", revision: "external1",
+    recipe: { name: "External routine", axes: [], routine: { source: other, kind: "rust" } } };
+  externalRecipe = imported;
+  act(() => result.current.navigate(`/?${new URLSearchParams({ recipe: imported.path, source: other })}`));
+  await waitFor(() => expect(result.current.compiler.path).toBe(other));
+  expect(result.current.compiler.error).toBe("");
+  expect(result.current.compiler.canCompile).toBe(true);
 });
 
 it("clears stale source and compilation when an explicit recipe cannot be opened", async () => {

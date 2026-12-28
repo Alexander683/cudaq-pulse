@@ -2,16 +2,22 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode }
 import { Link, useSearchParams } from "react-router-dom";
 import SectionHeader from "../common/SectionHeader";
 import { rpc, scopedUrl } from "../../pulse/rpc";
+import { browserRuntime } from "../../pulse/runtimeMode";
+import RecordedAcquisitionWindows from "./RecordedAcquisitionWindows";
+import RecordedDensityMatrix from "./RecordedDensityMatrix";
 import RecordedIqScatter from "./RecordedIqScatter";
 import RecordedMeasurements from "./RecordedMeasurements";
+import RecordedMotionRoutes from "./RecordedMotionRoutes";
 import RecordedReadoutRouting from "./RecordedReadoutRouting";
 import RecordedPulseTimeline from "./RecordedPulseTimeline";
+import RecordedSharedOutputs from "./RecordedSharedOutputs";
 import RecordedShotCounts from "./RecordedShotCounts";
 import RecordedSimulationRun from "./RecordedSimulationRun";
 import RecordedWaveforms from "./RecordedWaveforms";
 import {
-  artifactLabel, buildTimeline, controllerReadoutRoutes, formatValue, getArtifacts, graphQuery, operationTone, record,
-  scheduleEvents, sourceQuery, statusLabel, type Fields, type RecordedArtifact, type RecordedReadoutRoute,
+  artifactLabel, broadcastQudits, buildTimeline, controllerReadoutRoutes, formatValue, getArtifacts, graphQuery, operationTone, record,
+  recordedControllerPartition, recordedSharedOutputs, requestedControllerPartition, scheduleEvents, sourceQuery, statusLabel,
+  type Fields, type RecordedArtifact, type RecordedReadoutRoute,
   type RecordedPoint, type RecordedRun, type ScheduleEvent,
 } from "./recordedTypes";
 
@@ -21,8 +27,10 @@ const controlStyle = "rounded border border-[var(--border)] bg-[var(--bg)] px-2 
 const linkStyle = "text-[var(--accent)] underline underline-offset-2 hover:text-[var(--text)]";
 const PAGE_SIZE = 100;
 const MEASUREMENT_ARTIFACT = "measurement_branches";
+const ACQUISITION_ARTIFACT = "acquisition_windows";
 const SHOT_ARTIFACT = "shot_records";
 const IQ_ARTIFACT = "iq_samples";
+const DENSITY_ARTIFACT = "density_matrix";
 
 const message = (error: unknown) => error instanceof Error ? error.message : typeof error === "string" ? error : formatValue(record(error).message ?? error);
 
@@ -65,8 +73,9 @@ function pointLabel(point: RecordedPoint) {
 function recordedFields(event: ScheduleEvent, route?: RecordedReadoutRoute): Array<[string, unknown]> {
   const raw = event.raw;
   const ctl = record(raw.controller);
+  const broadcast = broadcastQudits(event);
   return [
-    ["Instruction", event.kind],
+    ["Instruction", event.kind === "move" ? event.label : event.kind],
     ["Channel", event.lane],
     ...(route ? [
       ["Logical readout line", String(route.logicalLine)],
@@ -76,7 +85,7 @@ function recordedFields(event: ScheduleEvent, route?: RecordedReadoutRoute): Arr
     ] as Array<[string, unknown]> : []),
     ["Start", event.start === undefined ? undefined : `${formatValue(event.start)} ${event.unit}`],
     ["Duration", event.duration === undefined ? undefined : `${formatValue(event.duration)} ${event.unit}`],
-    ["Qudit", route?.qudit ?? raw.qudit],
+    broadcast ? ["Broadcast qudits", broadcast] : ["Qudit", route?.qudit ?? raw.qudit ?? event.qudits?.[0]],
     ["Operation ID", raw.operation_id],
     ["Waveform", ctl.shape],
     ["Frequency (Hz)", ctl.frequency_hz ?? raw.frequency_hz],
@@ -107,17 +116,23 @@ function InstructionList({ events, active, choose }: {
         <thead className="sticky top-0 bg-[var(--panel)] text-[var(--muted)]">
           <tr>{["Index", "Instruction", "Channel", "Start", "Duration"].map(column => <th key={column} scope="col" className="px-2 py-1.5">{column}</th>)}</tr>
         </thead>
-        <tbody>{visible.map(event => <tr key={event.index} data-addr={event.index}
-          className={event.index === active ? "bg-[var(--panel)]" : "hover:bg-[var(--panel)]/50"}>
-          <td className="px-2 py-1 text-right">
-            <button type="button" aria-pressed={active === event.index} aria-label={`Inspect instruction ${event.index} ${event.label}`}
-              onClick={() => choose(event.index)} className="rounded px-1 text-[var(--accent)] hover:underline">{event.index}</button>
-          </td>
-          <td className="min-w-20 break-words px-2 py-1" style={{ color: operationTone(event.kind) }}>{event.label}{event.conditions.length ? " ⤶" : ""}</td>
-          <td className="min-w-16 break-words px-2 py-1">{event.lane}</td>
-          <td className="whitespace-nowrap px-2 py-1">{event.start === undefined ? "—" : `${formatValue(event.start)} ${event.unit}`}</td>
-          <td className="whitespace-nowrap px-2 py-1">{event.duration === undefined ? "—" : `${formatValue(event.duration)} ${event.unit}`}</td>
-        </tr>)}</tbody>
+        <tbody>{visible.map(event => {
+          const broadcast = broadcastQudits(event);
+          return <tr key={event.index} data-addr={event.index}
+            className={event.index === active ? "bg-[var(--panel)]" : "hover:bg-[var(--panel)]/50"}>
+            <td className="px-2 py-1 text-right">
+              <button type="button" aria-pressed={active === event.index}
+                aria-label={`Inspect instruction ${event.index} ${event.label}${broadcast ? ` broadcast to ${broadcast}` : ""}`}
+                onClick={() => choose(event.index)} className="rounded px-1 text-[var(--accent)] hover:underline">{event.index}</button>
+            </td>
+            <td className="min-w-20 break-words px-2 py-1" style={{ color: operationTone(event.kind) }}>{event.label}{event.conditions.length ? " ⤶" : ""}</td>
+            <td className="min-w-16 break-words px-2 py-1">{event.lane}
+              {broadcast && <span className="block text-[var(--muted)]">Broadcast · {broadcast}</span>}
+            </td>
+            <td className="whitespace-nowrap px-2 py-1">{event.start === undefined ? "—" : `${formatValue(event.start)} ${event.unit}`}</td>
+            <td className="whitespace-nowrap px-2 py-1">{event.duration === undefined ? "—" : `${formatValue(event.duration)} ${event.unit}`}</td>
+          </tr>;
+        })}</tbody>
       </table>
     </div>
     {count > 1 && <div className="flex items-center justify-between gap-2 font-mono text-[10px] text-[var(--muted)]">
@@ -193,6 +208,7 @@ export default function RecordedController({ run, runs, loading, selectRun, refr
   const schedule = point?.schedule ?? (runOnly ? run?.schedule : undefined);
   const names = useMemo(() => getArtifacts(point?.artifacts ?? (runOnly ? run?.artifacts : undefined)), [point?.artifacts, run?.artifacts, runOnly]);
   const events = useMemo(() => scheduleEvents(schedule), [schedule]);
+  const moves = useMemo(() => events.filter(event => event.kind === "move"), [events]);
   const shown = useMemo(() => channel === undefined ? events : events.filter(event => event.lane === channel), [channel, events]);
   const timeline = useMemo(() => buildTimeline(shown, schedule), [schedule, shown]);
   const channels = useMemo(() => {
@@ -231,25 +247,34 @@ export default function RecordedController({ run, runs, loading, selectRun, refr
   const defaultArtifact = names.includes("controller") ? "controller" : names[0];
   const selectedArtifact = pickedArtifact && names.includes(pickedArtifact) ? pickedArtifact : defaultArtifact;
   const measurementName = names.includes(MEASUREMENT_ARTIFACT) ? MEASUREMENT_ARTIFACT : undefined;
+  const acquisitionName = names.includes(ACQUISITION_ARTIFACT) ? ACQUISITION_ARTIFACT : undefined;
   const shotsName = names.includes(SHOT_ARTIFACT) ? SHOT_ARTIFACT : undefined;
   const iqName = names.includes(IQ_ARTIFACT) ? IQ_ARTIFACT : undefined;
+  const densityName = names.includes(DENSITY_ARTIFACT) ? DENSITY_ARTIFACT : undefined;
   const shotKey = shotsName && run ? JSON.stringify([run.id, point?.index]) : undefined;
   const [requestedShots, setRequestedShots] = useState<string>();
   const shotsOpen = shotKey !== undefined && shotKey === requestedShots;
   const controller = useArtifact(run?.id, names.includes("controller") ? "controller" : undefined, point?.index);
   const measurements = useArtifact(run?.id, measurementName, point?.index);
+  const acquisition = useArtifact(run?.id, acquisitionName, point?.index);
   const shots = useArtifact(run?.id, shotsOpen || selectedArtifact === shotsName ? shotsName : undefined, point?.index);
   const iq = useArtifact(run?.id, iqName, point?.index);
-  const sharedArtifact = selectedArtifact === "controller" || selectedArtifact === measurementName || selectedArtifact === shotsName ||
-    selectedArtifact === iqName;
+  const density = useArtifact(run?.id, densityName, point?.index);
+  const sharedArtifact = selectedArtifact === "controller" || selectedArtifact === measurementName ||
+    selectedArtifact === acquisitionName || selectedArtifact === shotsName || selectedArtifact === iqName || selectedArtifact === densityName;
   const inspected = useArtifact(run?.id, sharedArtifact ? undefined : selectedArtifact, point?.index);
   const artifact = selectedArtifact === "controller" ? controller : selectedArtifact === measurementName ? measurements :
-    selectedArtifact === shotsName ? shots : selectedArtifact === iqName ? iq : inspected;
+    selectedArtifact === acquisitionName ? acquisition : selectedArtifact === shotsName ? shots :
+    selectedArtifact === iqName ? iq : selectedArtifact === densityName ? density : inspected;
   const controllerProgram = useMemo(() => {
     if (controller.value?.encoding !== "utf-8") return;
     try { return JSON.parse(controller.value.text) as unknown; } catch { return undefined; }
   }, [controller.value]);
-  const readoutRoutes = useMemo(() => controllerReadoutRoutes(controllerProgram), [controllerProgram]);
+  const partition = recordedControllerPartition(controllerProgram);
+  const requestedPartition = requestedControllerPartition(run?.recipe?.routine?.options);
+  const driveOutputs = useMemo(() => recordedSharedOutputs(controllerProgram, "drive"), [controllerProgram]);
+  const readoutOutputs = useMemo(() => recordedSharedOutputs(controllerProgram, "readout"), [controllerProgram]);
+  const readoutRoutes = useMemo(() => controllerReadoutRoutes(controllerProgram, schedule), [controllerProgram, schedule]);
   const selectedRoute = selected?.kind === "readout"
     ? readoutRoutes.find(route => route.logicalLine === selected.raw.line) : undefined;
 
@@ -327,15 +352,21 @@ export default function RecordedController({ run, runs, loading, selectRun, refr
       <section id="pulse-timeline" className="scroll-mt-36">
         <SectionHeader label="Schedule" title="Recorded pulse timeline" />
         <div className="mt-2"><RecordedPulseTimeline timeline={timeline} selection={selected} onSelect={selectInstruction} /></div>
+        {run && moves.length > 0 && <RecordedMotionRoutes key={`${run.id}:${index}`}
+          run={run} schedule={schedule} moves={moves} selected={selected} onSelect={instruction => {
+            if (channel && moves.find(move => move.index === instruction)?.lane !== channel) setChannel(undefined);
+            selectInstruction(instruction);
+          }} />}
       </section>
 
       <section id="program" className="scroll-mt-36">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <SectionHeader label="Program" title="Recorded program overview" />
-          {run?.action === "run" && run.status === "succeeded" && points.length > 0 && (
+          {run?.action === "run" && run.status === "succeeded" && !run.recorded_iq && points.length > 0 && (
             <Link className={controlStyle} to={{
               pathname: "/calibration",
-              search: new URLSearchParams({ run: run.id, ...(run.recipe_path ? { recipe: run.recipe_path } : {}) }).toString(),
+              search: new URLSearchParams({ run: run.id, ...(run.recipe_path ? { recipe: run.recipe_path } : {}),
+                ...(point ? { point: String(point.index) } : {}) }).toString(),
               hash: "heatmap",
             }}>Analyze in Calibration</Link>
           )}
@@ -344,23 +375,30 @@ export default function RecordedController({ run, runs, loading, selectRun, refr
           {run ? <>
             <Facts values={[
               ["Recorded experiment", run.recipe?.name ?? run.recipe_path],
-              ["Run ID", run.id],
+              ["Run ID", run.recorded_iq?.id ?? run.id],
               ["Target", run.recipe?.target],
               ["Adapter", engine ?? run.recipe?.routine?.kind],
               ["Action", run.action],
               ["Execution", run.execution?.backend ?? run.execution?.mode],
               ["Source revision", run.source_revision?.slice(0, 12)],
-              ["Input revision", run.input_revision?.slice(0, 12)],
+              ["Input revision", (run.recorded_iq?.input_revision ?? run.input_revision)?.slice(0, 12)],
               ["Source", run.editor_draft ? "Compiled editor draft" : undefined],
               ["Points", `${run.completed_points ?? points.length} / ${run.point_count ?? points.length}`],
               ["Clock (GHz)", record(schedule).clock_ghz],
               ["Duration (ns)", record(schedule).duration_ns],
+              ["Controller export partition", partition?.index],
+              ["Export clock", partition?.clockGHz === undefined ? undefined : `${formatValue(partition.clockGHz)} GHz`],
+              ["Export sample rate", partition?.sampleRateGHz === null ? "No samples" :
+                partition?.sampleRateGHz === undefined ? undefined : `${formatValue(partition.sampleRateGHz)} GSa/s`],
+              ["Requested controller partition", partition || snapshotsLoading || controller.loading ? undefined : requestedPartition],
             ]} />
             <RecordedSimulationRun key={run.id} run={run} point={point} disabled={loading} refresh={refresh} />
             {point && <div className="space-y-2 border-t border-[var(--border)] pt-3">
               <h3 className="text-xs font-semibold">Point bindings and results</h3>
               <Facts values={Object.entries({ ...(point.display_point ?? point.point), ...point.metrics } as Fields)} />
             </div>}
+            {densityName && <RecordedDensityMatrix key={`${run.id}:${point?.index}`} artifact={density.value}
+              loading={density.loading} error={density.error} download={artifactHref(run, densityName, point?.index)} />}
             {!schedule && !snapshotsLoading && point && <p className="text-xs text-[var(--muted)]">No schedule export was retained for this point.</p>}
           </> : <p className="text-xs text-[var(--muted)]">{snapshotsLoading ? "Loading recorded program…" : "Select a recorded run."}</p>}
         </div>
@@ -370,12 +408,17 @@ export default function RecordedController({ run, runs, loading, selectRun, refr
         <SectionHeader label="Measurements" title="Readout and feedback" />
         <div className={panelStyle + " mt-2 space-y-3"}>
           <RecordedReadoutRouting routes={readoutRoutes} />
-          <RecordedMeasurements key={`${runId ?? "empty"}:${index}`} point={point} artifact={measurements.value}
+          <RecordedSharedOutputs key={`readout:${runId}:${index}`} role="readout" outputs={readoutOutputs} />
+          {run && acquisitionName && <RecordedAcquisitionWindows artifact={acquisition.value}
+            loading={acquisition.loading} error={acquisition.error} download={artifactHref(run, acquisitionName, point?.index)} />}
+          {!run?.recorded_iq && <RecordedMeasurements key={`${runId ?? "empty"}:${index}`} point={point} artifact={measurements.value}
             loading={snapshotsLoading || measurements.loading} error={measurements.error}
             download={run && measurementName ? artifactHref(run, measurementName, point?.index) : undefined}
-            shotsDownload={run && shotsName ? artifactHref(run, shotsName, point?.index) : undefined} />
+            shotsDownload={run && shotsName ? artifactHref(run, shotsName, point?.index) : undefined} />}
           {run && iqName && <RecordedIqScatter key={`${run.id}:${point?.index}`} artifact={iq.value}
-            loading={iq.loading} error={iq.error} download={artifactHref(run, iqName, point?.index)} />}
+            loading={iq.loading} error={iq.error} download={artifactHref(run, iqName, point?.index)}
+            origin={run.recorded_iq} transfer={!browserRuntime && run.input_revision && point && run.status === "succeeded"
+              ? { id: run.id, input_revision: run.input_revision, index: point.index } : undefined} />}
           {shotKey && <div className="space-y-2 text-xs">
             <button type="button" className={controlStyle} aria-expanded={shotsOpen} aria-controls="shot-counts"
               onClick={() => setRequestedShots(shotsOpen ? undefined : shotKey)}>{shotsOpen ? "Hide shot counts" : "Show shot counts"}</button>
@@ -388,7 +431,7 @@ export default function RecordedController({ run, runs, loading, selectRun, refr
 
       <section id="board" className="scroll-mt-36">
         <SectionHeader label="Channels" title="Recorded control channels" />
-        <div className={panelStyle + " mt-2"}>
+        <div className={panelStyle + " mt-2 space-y-3"}>
           {channels.size > 0 ? <div className="flex flex-wrap gap-2">
             <button type="button" className={controlStyle} aria-pressed={channel === undefined}
               onClick={() => { setChannel(undefined); setPlaying(false); }}>All channels</button>
@@ -396,6 +439,7 @@ export default function RecordedController({ run, runs, loading, selectRun, refr
               className={controlStyle + " break-words"} aria-pressed={channel === key}
               onClick={() => { setChannel(key); setPlaying(false); setActive(undefined); }}>{key} · {entries.length}</button>)}
           </div> : <p className="text-xs text-[var(--muted)]">The recorded export has no channels for this selection.</p>}
+          <RecordedSharedOutputs key={`${runId}:${index}`} role="drive" outputs={driveOutputs} />
         </div>
       </section>
 
@@ -466,4 +510,3 @@ export default function RecordedController({ run, runs, loading, selectRun, refr
     </section>
   );
 }
-import { browserRuntime } from "../../pulse/runtimeMode";

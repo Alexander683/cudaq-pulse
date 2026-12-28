@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 // Sweep the returned delay. The entry already allocates its physical carrier.
 module @parity_classical_numeric attributes {classical.links = {"0" = {bytes_per_ns = 0.000000e+00 : f64, feedback_ns = 5.000000e+01 : f64, fixed_ns = 0.000000e+00 : f64, slot_bytes = 1024 : i64, slots = 64 : i64}}, pulse.control_system = #pulse.control_system<clock_period_fs = 500000>, pulse.param_names = ["delay_command"], pulse.quantum_system = #pulse.quantum_system<qudit_frequency_hz = [3884968867.2938495]>, pulse.qudit_count = 1 : i64} {
   classical.callable @provide_delay {args = ["f64"], device = 0 : i64, dispatch_key = 1399124986 : i64, latency_max_ns = 1.200000e+02 : f64, latency_min_ns = 8.000000e+00 : f64, latency_nominal_ns = 1.200000e+02 : f64, mode = "bounded", results = ["f64"], submit = "eager"}

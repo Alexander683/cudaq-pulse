@@ -1,39 +1,14 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 import { useEffect, useMemo, useRef, useState } from "react";
-import { formatValue, record, type RecordedArtifact } from "./recordedTypes";
-
-type IqSample = [i: number, q: number, level: number];
-
-interface ReadoutWindow {
-  readout: number;
-  qudit: number;
-  iteration: number[];
-  start_ns: number;
-  end_ns: number;
-}
+import { decodeIqSamples, type IqRecording, type IqSample } from "../../pulse/recordedIq";
+import { rpc } from "../../pulse/rpc";
+import { formatValue, type RecordedArtifact } from "./recordedTypes";
 
 const palette = ["#76b900", "#38bdf8", "#fb923c", "#c084fc", "#f472b6", "#2dd4bf", "#facc15", "#a3a3a3"];
 const colorFor = (level: number) => palette[level] ?? `hsl(${(level * 137.508) % 360} 70% 55%)`;
 const tickText = new Intl.NumberFormat("en-US", { maximumSignificantDigits: 4, useGrouping: false });
-const finite = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
-const index = (value: unknown): value is number => finite(value) && Number.isSafeInteger(value) && value >= 0;
-const measurement = (value: unknown): value is ReadoutWindow => {
-  const item = record(value);
-  return index(item.readout) && index(item.qudit) && Array.isArray(item.iteration) && item.iteration.every(index) &&
-    finite(item.start_ns) && finite(item.end_ns) && item.end_ns >= item.start_ns;
-};
-const sample = (value: unknown): value is IqSample => Array.isArray(value) && value.length === 3 &&
-  finite(value[0]) && finite(value[1]) && index(value[2]);
-
-function readIq(artifact?: RecordedArtifact) {
-  if (artifact?.encoding !== "utf-8") return;
-  try {
-    const { format, measurements, shots } = record(JSON.parse(artifact.text));
-    if (format !== "pulse-lab.readout-iq/1" || !Array.isArray(measurements) || !measurements.every(measurement) ||
-        !Array.isArray(shots) || !shots.every(row => Array.isArray(row) && row.length === measurements.length &&
-          row.every(cell => cell === null || sample(cell)))) return;
-    return { measurements, shots: shots as Array<Array<IqSample | null>> };
-  } catch { /* The saved artifact remains available for download. */ }
-}
 
 function drawScatter(canvas: HTMLCanvasElement, samples: IqSample[]) {
   const width = canvas.clientWidth;
@@ -91,14 +66,18 @@ function drawScatter(canvas: HTMLCanvasElement, samples: IqSample[]) {
   }
 }
 
-export default function RecordedIqScatter({ artifact, download, loading, error }: {
+export default function RecordedIqScatter({ artifact, download, loading, error, transfer, origin }: {
   artifact?: RecordedArtifact;
   download?: string;
   loading: boolean;
   error?: string;
+  transfer?: { id: string; index: number; input_revision: string };
+  origin?: IqRecording["origin"];
 }) {
-  const payload = useMemo(() => readIq(artifact), [artifact]);
+  const payload = useMemo(() => artifact?.encoding === "utf-8" ? decodeIqSamples(artifact.text) : undefined, [artifact]);
   const [selected, setSelected] = useState(0);
+  const [exportPending, setExportPending] = useState(false);
+  const [exportError, setExportError] = useState("");
   const active = Math.min(selected, (payload?.measurements.length ?? 1) - 1);
   const series = useMemo(() => {
     const points: IqSample[] = [];
@@ -128,14 +107,38 @@ export default function RecordedIqScatter({ artifact, download, loading, error }
     return () => { size.disconnect(); theme.disconnect(); };
   }, [series]);
 
+  async function downloadRecording() {
+    if (!transfer || exportPending) return;
+    setExportError("");
+    setExportPending(true);
+    try {
+      const bundle = await rpc("export_iq_recording", transfer);
+      const url = URL.createObjectURL(new Blob([JSON.stringify(bundle)], { type: "application/json" }));
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = `pulse-iq-${transfer.id.slice(0, 12)}-point-${transfer.index + 1}.json`;
+      anchor.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (cause) { setExportError(cause instanceof Error ? cause.message : String(cause)); }
+    finally { setExportPending(false); }
+  }
+
   return <section aria-label="Recorded IQ samples" className="space-y-3 border-t border-[var(--border)] pt-3 text-xs">
     <div className="flex flex-wrap items-start justify-between gap-2">
       <div>
         <h3 className="font-semibold text-[var(--text)]">IQ samples</h3>
-        <p className="mt-0.5 text-[var(--muted)]">CUDA-Q Pulse CPU simulation</p>
+        <p className="mt-0.5 text-[var(--muted)]">CUDA-Q Pulse CPU simulation
+          {origin && ` · Read-only ${origin.adapter === "rust" ? "Rust" : "Python"} recording`}
+        </p>
       </div>
-      {download && <a className="text-[var(--accent)] underline underline-offset-2" href={download}>Download IQ samples</a>}
+      <div className="flex flex-wrap items-center gap-3">
+        {download && <a className="text-[var(--accent)] underline underline-offset-2" href={download}>Download IQ samples</a>}
+        {transfer && <button type="button" disabled={exportPending || artifact?.encoding === "download"}
+          className="rounded border border-[var(--border)] px-2 py-1 hover:border-[var(--accent)] disabled:opacity-40"
+          onClick={() => void downloadRecording()}>{exportPending ? "Preparing…" : "Download browser I/Q recording"}</button>}
+      </div>
     </div>
+    {exportError && <p role="alert" className="break-words text-[var(--danger)]">{exportError}</p>}
     {error ? <p role="alert" className="break-words text-rose-400">Could not read IQ samples. {error}</p> :
       loading ? <p role="status" className="text-[var(--muted)]">Loading recorded IQ samples…</p> :
       !payload ? <p className="text-[var(--muted)]">IQ samples cannot be plotted from this export.</p> :

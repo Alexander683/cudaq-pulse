@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { rpc } from "../../pulse/rpc";
@@ -103,6 +106,43 @@ describe("project experiment authoring", () => {
     }) })));
   });
 
+  it("validates and saves a measured drive curve without overwriting other calibrations", async () => {
+    const sourcePath = "programs/circuit.pulse.json";
+    const originalOptions = {
+      language: "mlir", clock_ghz: 2, area_drives: {
+        1: { rate_rad_per_ns: 0.46, anharmonicity_hz: -300e6 }, 2: { rate_rad_per_ns: 0.5 },
+      },
+    };
+    const recipe: Recipe = { ...existing, recipe: { ...existing.recipe, routine: {
+      kind: "visual", source: sourcePath, options: originalOptions,
+    } } };
+    vi.mocked(rpc).mockResolvedValueOnce(recipe);
+    render(<ExperimentDialog {...sharedProps} existing={recipe} sourcePath={sourcePath} onSaved={vi.fn()}
+      sourceText={JSON.stringify({ channels: [{ id: "drive", kind: "drive", carrier: 1 }] })} />);
+    const samples = screen.getByLabelText("Measured samples");
+    const carrier = screen.getByLabelText("Physical carrier ID");
+    expect(carrier).toHaveValue("1");
+    fireEvent.change(samples, { target: { value: "0, 0\n0.1, 0.2\n0.2, 0.12" } });
+    expect(screen.getByText(/rates must not decrease/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Apply curve" })).toBeDisabled();
+    submit("Save experiment");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Apply or discard");
+    expect(rpc).not.toHaveBeenCalled();
+
+    fireEvent.change(samples, { target: { value: "0, 0\n0.1, 0.08\n0.2, 0.14" } });
+    fireEvent.change(screen.getByLabelText("Calibrated peak amplitude (automatic duration)"), { target: { value: "0.2" } });
+    fireEvent.click(screen.getByRole("button", { name: "Apply curve" }));
+    expect(screen.getByText("Rabi rate (rad/ns)")).toBeInTheDocument();
+    await waitFor(() => expect(carrier).toBeEnabled());
+    submit("Save experiment");
+    await waitFor(() => expect(rpc).toHaveBeenCalledWith("write_recipe", expect.objectContaining({
+      recipe: expect.objectContaining({ routine: expect.objectContaining({ options: { ...originalOptions, area_drives: {
+        1: { ...originalOptions.area_drives[1], response_curve: [[0, 0], [0.1, 0.08], [0.2, 0.14]], peak_amplitude: 0.2 },
+        2: originalOptions.area_drives[2],
+      } } }) }),
+    })));
+  });
+
   it("infers an entry from the selected source while honoring independent adapter and entry changes", async () => {
     let resolveRust: (value: unknown) => void = () => undefined;
     const rust = new Promise(resolve => { resolveRust = resolve; });
@@ -135,6 +175,33 @@ describe("project experiment authoring", () => {
     expect(adapter).toHaveValue("command");
     expect(entry).toHaveValue("my_entry");
   });
+
+  it("writes a classical reply table and rejects duplicate inputs", async () => {
+    const sourcePath = "programs/wait.mlir";
+    const recipe: Recipe = { ...existing, recipe: { ...existing.recipe, routine: {
+      kind: "mlir", source: sourcePath, entry: "main",
+      options: { classical_handlers: { delay: { kind: "identity" }, invert: { kind: "not_bit" } } },
+    } } };
+    vi.mocked(rpc).mockResolvedValueOnce(recipe);
+    render(<ExperimentDialog {...sharedProps} existing={recipe} sourcePath={sourcePath} onSaved={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText("Response for delay"), { target: { value: "lookup" } });
+    fireEvent.change(screen.getByLabelText("Input 1 for delay"), { target: { value: "4" } });
+    fireEvent.change(screen.getByLabelText("Reply 1 for delay"), { target: { value: "16" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add reply for delay" }));
+    fireEvent.change(screen.getByLabelText("Input 2 for delay"), { target: { value: "4" } });
+    submit("Save experiment");
+    expect(await screen.findByRole("alert")).toHaveTextContent("distinct inputs");
+    expect(rpc).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByLabelText("Input 2 for delay"), { target: { value: "16" } });
+    fireEvent.change(screen.getByLabelText("Reply 2 for delay"), { target: { value: "4" } });
+    submit("Save experiment");
+    await waitFor(() => expect(rpc).toHaveBeenCalledWith("write_recipe", expect.objectContaining({
+      recipe: expect.objectContaining({ routine: expect.objectContaining({ options: {
+        classical_handlers: { delay: { kind: "lookup", values: [[4, 16], [16, 4]] }, invert: { kind: "not_bit" } },
+      } }) }),
+    })));
+  });
 });
 afterAll(() => {
   HTMLDialogElement.prototype.showModal = originalModal;
@@ -160,6 +227,24 @@ it("saves the complete recorded MLIR as an editable project source", async () =>
 });
 
 describe("project target profiles in the experiment dialog", () => {
+  it("toggles direct C ABI density capture while retaining simulator options", () => {
+    const existing: Recipe = {
+      path: "experiments/existing.lab.json", revision: "pinned-revision", text: "",
+      recipe: { version: 1, name: "Coherence", target: "q0", axes: [], routine: {
+        source: "routines/coherence.mlir", kind: "mlir", entry: "main",
+        options: { simulation: { backend: "cpu", branches: "all" } },
+      } },
+    };
+    render(<ExperimentDialog {...sharedProps} existing={existing} sourcePath="routines/coherence.mlir" onSaved={vi.fn()} />);
+    const toggle = screen.getByRole("checkbox", { name: "Record final density matrix" });
+    const options = screen.getByLabelText<HTMLTextAreaElement>("Routine options (JSON object)");
+    expect(toggle).not.toBeChecked();
+    fireEvent.click(toggle);
+    expect(JSON.parse(options.value).simulation).toEqual({ backend: "cpu", branches: "all", record_density_matrix: true });
+    fireEvent.click(toggle);
+    expect(JSON.parse(options.value).simulation).toEqual({ backend: "cpu", branches: "all" });
+  });
+
   it("toggles simulator I/Q capture without changing other SDK simulation options", () => {
     const existing: Recipe = {
       path: "experiments/existing.lab.json", revision: "pinned-revision", text: "",
@@ -225,6 +310,14 @@ describe("project target profiles in the experiment dialog", () => {
     expect(partition).toBeDisabled();
     expect(JSON.parse(options.value).controller).toEqual({ version: 2, sample_rate_ghz: 4 });
     expect(screen.getByText("Format v2 requires one controller on the program clock without line delays.")).toBeVisible();
+    const exportController = screen.getByLabelText("Export controller program");
+    expect(exportController).toBeChecked();
+    fireEvent.click(exportController);
+    expect(format).toBeDisabled();
+    expect(JSON.parse(options.value).controller_export).toBe(false);
+    fireEvent.click(exportController);
+    expect(format).toBeEnabled();
+    expect(JSON.parse(options.value).controller_export).toBeUndefined();
     fireEvent.change(format, { target: { value: "1" } });
     expect(partition).toBeEnabled();
     expect(JSON.parse(options.value).controller).toEqual({ version: 1, sample_rate_ghz: 4 });

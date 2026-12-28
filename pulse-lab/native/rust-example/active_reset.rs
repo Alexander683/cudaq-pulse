@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 use cudaq_pulse::{BuildResult, Gate, Kernel, Target, kernel};
 
 /// Prepare a superposition, measure it, and correct the excited branch.

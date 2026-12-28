@@ -1,11 +1,21 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 import type { AxisValue, Recipe, SweepAxis, SweepRun } from "../../components/sweeps/sweepData";
 import { PulseRpcError, workspaceId } from "../rpc";
 import { runEngine, type EnginePoint, type EngineRequest } from "./engine";
 import { BrowserStore } from "./storage";
 import { analyzePoints } from "./analysis";
+import { assistantPrompt, editPulse, editSweep, isPulseEdit } from "./assistant";
+import { linearAreaDrives } from "./gaussianArea";
+import { compositionControls } from "./compositionControls";
+import { deriveElectronics } from "./electronics";
 import { decodeShare, portableExperiment } from "./portable";
+import { compositionExtension } from "../../components/topology/controlComposition";
 import { parseTargetProfile, parseVisualChannels } from "../../components/topology/workspaceHardware";
 import type { WorkspaceEntry } from "../Workspace";
+import { readWorkspaceBundle, workspaceFormat } from "../workspaceTransfer";
+import { validateIqRecording, type IqRecording } from "../recordedIq";
 import {
   browserVisualCatalog, emitGraph, encodeGraph, graphExtension, matchingVisualLink, parseGraph, sourceLinkPath,
   unifiedVisualDiff, visualLink, type VisualEmission, type VisualLink,
@@ -15,20 +25,26 @@ const catalog = [
   { id: "transmon-rabi", name: "Transmons", root: "browser/transmons", starter: "transmons",
     description: "Drive a transmon and inspect the Rabi response.", experiment: "Rabi pulse · Pulse MLIR",
     files: ["experiments/browser-rabi.lab.json", "routines/rabi.mlir", "devices/transmon-system.json",
+      "experiments/browser-visual-rabi.lab.json", "routines/visual_rabi.pulse.json",
       "experiments/browser-chevron.lab.json", "routines/chevron.mlir", "devices/chevron-target.json",
       "experiments/browser-visual-chevron.lab.json", "routines/visual_chevron.pulse.json",
       "experiments/browser-reset.lab.json", "routines/active-reset.mlir",
       "experiments/browser-visual-reset.lab.json", "routines/visual_active_reset.pulse.json",
       "experiments/browser-classical-reset.lab.json", "routines/classical-reset.mlir",
       "experiments/browser-classical-wait.lab.json", "routines/classical-wait.mlir",
-      "experiments/browser-visual-wait.lab.json", "routines/visual_adaptive_delay.pulse.json"], directory: "" },
+      "experiments/browser-visual-wait.lab.json", "routines/visual_adaptive_delay.pulse.json"], directory: "",
+    sdkRoutines: ["transmon-drive", "transmon-ramsey"] },
   { id: "neutral-atoms", name: "Neutral Atoms", root: "browser/neutral-atoms", starter: "neutral-atoms",
     description: "Inspect a Rydberg laser pulse and its site.", experiment: "Rydberg Rabi pulse · Pulse MLIR",
-    files: ["experiments/starter.lab.json", "routines/pulse.mlir", "devices/system.json"], directory: "neutral-atoms/" },
+    files: ["experiments/starter.lab.json", "routines/pulse.mlir", "devices/system.json",
+      "experiments/visual-rabi.lab.json", "routines/visual_rabi.pulse.json"], directory: "neutral-atoms/",
+    sdkRoutines: ["rydberg-rabi", "rydberg-ramsey"] },
   { id: "cat-qubits", name: "Cat Qubits", root: "browser/cat-qubits", starter: "cat-qubits",
     description: "Drive a storage mode and inspect its simulated population.", experiment: "Storage-mode displacement · Pulse MLIR",
     files: ["experiments/starter.lab.json", "routines/pulse.mlir", "devices/system.json",
-      "experiments/storage-checkpoints.lab.json", "routines/storage-checkpoints.mlir"], directory: "cat-qubits/" },
+      "experiments/visual-displacement.lab.json", "routines/visual_displacement.pulse.json",
+      "experiments/storage-checkpoints.lab.json", "routines/storage-checkpoints.mlir"], directory: "cat-qubits/",
+    sdkRoutines: ["storage-displacement", "displacement-cancellation"] },
 ];
 const starter = workspaceId === null ? catalog[0] : catalog.find(project => project.id === workspaceId);
 const registry = new BrowserStore();
@@ -42,8 +58,27 @@ interface SourceFile {
   revision: string;
 }
 
+type FileRevision = { path: string; revision: string | null };
+interface BrowserProposal {
+  id: string;
+  state: "prepared" | "applied";
+  path: string;
+  experiment_path: string;
+  base_revision: string;
+  applied_revision?: string;
+  created_at: number;
+  summary: string;
+  diff: string;
+  recipe?: Recipe;
+  visual_program?: ReturnType<typeof parseGraph>;
+  preflight: { target: string; backend: string; point_count: number; check: string };
+  checked: FileRevision[];
+  change: SourceFile;
+}
+
 interface UserWorkspace extends WorkspaceEntry {
   default_recipe?: string;
+  preferred_recipe?: string;
 }
 
 interface BrowserPoint extends EnginePoint {
@@ -57,6 +92,7 @@ interface BrowserRun {
   source: SourceFile;
   recipe: SourceFile;
   profile?: SourceFile;
+  composition?: SourceFile;
   graph?: SourceFile;
   sourceLink?: SourceFile;
   visual?: Pick<VisualLink, "path" | "revision" | "source"> & { link: string };
@@ -64,6 +100,8 @@ interface BrowserRun {
   displayed: Array<Record<string, AxisValue>>;
   results: BrowserPoint[];
 }
+
+type ArchivedIq = Omit<IqRecording, "artifact"> & { id: string; artifact_size: number; artifact_revision: string };
 
 type BrowserStatus = SweepRun & { point_index?: number; editor_draft?: boolean };
 export interface BrowserDeviceProfile {
@@ -88,6 +126,11 @@ function fail(message: string, code = "invalid_request"): never {
   throw new PulseRpcError(message, code);
 }
 
+function calibrationOptions(value: unknown, label: string): Record<string, unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) fail(`${label} must be a JSON object.`);
+  return value as Record<string, unknown>;
+}
+
 function projectPath(path: unknown): string {
   if (typeof path !== "string" || path.includes("\\") || path.includes("\0") ||
       path.split("/").some(part => !part || part.startsWith("."))) fail("Choose a project-relative file path.");
@@ -104,22 +147,40 @@ async function file(path: string, text: string): Promise<SourceFile> {
   return { path, text, revision: await revision(text) };
 }
 
-let seeded: Promise<string | undefined> | undefined;
+let seeded: Promise<void> | undefined;
+let sharedOpening: { link: string; result: Promise<{ shared?: string; share_error?: string }> } | undefined;
 
 function seed() {
   seeded ??= (async () => {
+    if (!starter) return;
     const root = new URL(import.meta.env.BASE_URL, location.href);
-    const prepared = await Promise.all((starter?.files ?? []).map(async path => {
-      const response = await fetch(new URL("starter/" + starter?.directory + path, root));
+    const sources = [
+      ...starter.files.map(path => ({ path, asset: starter.directory + path })),
+      ...starter.sdkRoutines.flatMap(name => ["py", "rs"].map(extension => ({
+        path: `routines/${name}.${extension}`,
+        asset: `sdk-sources/${starter.starter}/${name}.${extension}`,
+      }))),
+    ];
+    const prepared = await Promise.all(sources.map(async ({ path, asset }) => {
+      const response = await fetch(new URL("starter/" + asset, root));
       if (!response.ok) fail(`The public lab is missing ${path}.`, "starter_unavailable");
       return file(path, await response.text());
     }));
-    await Promise.all(prepared.map(input => store.update<SourceFile>("file/" + input.path, saved => saved ?? input)));
-    const query = location.hash.split("?")[1];
-    const share = new URLSearchParams(query).get("share");
-    return share ? await importBundle(decodeShare(share)) : undefined;
+    await store.seedFiles(prepared);
   })();
   return seeded;
+}
+
+async function openSharedExperiment() {
+  const query = location.hash.split("?")[1]?.split("#")[0];
+  const link = new URLSearchParams(query).get("share");
+  if (!link) return {};
+  if (sharedOpening?.link !== link) {
+    const result = Promise.resolve().then(async () => ({ shared: await importBundle(decodeShare(link)) }))
+      .catch(error => ({ share_error: error instanceof Error ? error.message : "Unable to open the shared experiment." }));
+    sharedOpening = { link, result };
+  }
+  return sharedOpening.result;
 }
 
 async function read(path: unknown): Promise<SourceFile> {
@@ -188,6 +249,83 @@ function deviceProfile(saved: Pick<SourceFile, "path" | "text">): BrowserDeviceP
   } catch { return undefined; }
 }
 
+function toneReference(document?: Record<string, unknown>) {
+  const frequencies = Array.isArray(document?.qudits)
+    ? document.qudits.map((row: { frequency_hz?: unknown } | null) => row?.frequency_hz) : [];
+  const ownsFrequency = frequencies.length > 0 && frequencies.every(value => value == null);
+  return {
+    own_carrier: typeof document?.own_carrier === "boolean" ? document.own_carrier : ownsFrequency,
+    frequency_frame: frequencies.some(value => value != null && typeof value === "object") ? "shared_reference" : undefined,
+  };
+}
+
+async function composedOptions(document: unknown, settings: Record<string, unknown>, profile?: SourceFile) {
+  const derived = await deriveElectronics(document);
+  const profileDocument = profile && JSON.parse(profile.text) as Record<string, unknown>;
+  const target = profileDocument && parseTargetProfile(profileDocument);
+  const fallback = typeof settings.clock_ghz === "number" ? settings.clock_ghz : target?.clockGHz;
+  const control = compositionControls(derived.control_system, fallback);
+  const carriers = [...new Set(control.control_attributes.lines.map(line => line.qudit))].sort((a, b) => a - b);
+  const device = profile && deviceProfile(profile);
+  if (device && carriers.some(carrier => !device.carriers.includes(carrier))) {
+    fail("The rack contains carriers that are absent from the selected device profile.");
+  }
+  const control_system = { ...derived.control_system, controllers: derived.control_system.controllers?.map(limits => ({ limits })) };
+  const options = { ...toneReference(profileDocument), ...settings, ...control, control_system };
+  if (control.controller_sample_rates_ghz) delete options.sample_rate_ghz;
+  else delete options.controller_sample_rates_ghz;
+  if (!control.shared_drive_lines) delete options.shared_drive_lines;
+  if (!control.shared_readout_lines) delete options.shared_readout_lines;
+  return { derived, carriers, control, options };
+}
+
+async function compositionFile(path: unknown) {
+  const name = projectPath(path);
+  if (!name.endsWith(compositionExtension)) fail("Choose a saved .electronics.json composition.");
+  return read(name);
+}
+
+function compositionDocument(saved: SourceFile): unknown {
+  try { return JSON.parse(saved.text.replace(/^\uFEFF/, "")); }
+  catch { return fail("The saved control composition must be valid JSON."); }
+}
+
+async function previewComposition(params: Record<string, unknown>) {
+  const saved = typeof params.recipe_path === "string" ? await read(params.recipe_path) : undefined;
+  const recipe = saved && recipeFrom(saved);
+  const settings = recipe?.routine.options ?? {};
+  const profile = typeof settings.target_profile === "string" ? await read(settings.target_profile) : undefined;
+  const { derived, carriers, control } = await composedOptions(params.document, settings, profile);
+  const program = "module { func.func @main() { return } }";
+  const [compiled] = await runEngine({ action: "compile", source: program, entry: "main", points: [{}],
+    options: { ...control, place_qudits: false, carriers: carriers.length ? carriers : [0] } }, new AbortController().signal);
+  const mlir = compiled?.artifacts?.scheduled_mlir;
+  if (!mlir) fail("The browser compiler returned no control system MLIR.");
+  return { ...derived, device: { name: recipe?.target ?? "Composed control system", clock_ghz: control.clock_ghz, carriers },
+    mlir };
+}
+
+async function attachComposition(params: Record<string, unknown>) {
+  const [recipeFile, composition] = await Promise.all([read(params.path), compositionFile(params.composition)]);
+  if (params.revision !== recipeFile.revision) fail("The experiment changed. Reload it before attaching a composition.", "conflict");
+  if (params.composition_revision !== undefined && params.composition_revision !== composition.revision) {
+    fail("The saved composition changed. Reopen it before attaching.", "conflict");
+  }
+  const recipe = recipeFrom(recipeFile);
+  const options = { ...recipe.routine.options, control_composition: composition.path };
+  const updated = { ...recipe, routine: { ...recipe.routine, options } };
+  const validated = await plan(updated, undefined, undefined, composition);
+  await runEngine({ action: "compile", target: recipe.target, points: validated.points.slice(0, 1),
+    source: validated.emitted?.text ?? validated.source.text, entry: validated.emitted?.entry ?? recipe.routine.entry,
+    options: validated.options }, new AbortController().signal);
+  const next = await file(recipeFile.path, JSON.stringify(updated, null, 2) + "\n");
+  const inputs = [recipeFile, composition, validated.source, ...(validated.profile ? [validated.profile] : [])];
+  await store.writeFiles(inputs.map(({ path, revision }) => ({ path, revision,
+    conflict: () => fail(`${path} changed during validation. Reload it before attaching the composition.`, "conflict"),
+  })), [next]);
+  return { ...next, recipe: updated };
+}
+
 function emitProfileGraph(language: unknown, program: unknown, settings: Record<string, unknown>, profile?: SourceFile) {
   const document = profile && JSON.parse(profile.text) as Record<string, unknown>;
   const target = document && parseTargetProfile(document);
@@ -206,10 +344,21 @@ function emitProfileGraph(language: unknown, program: unknown, settings: Record<
     }
   }
   const controlSystem = document?.control_system as { links?: unknown } | undefined;
+  const areaDrives = linearAreaDrives(document);
+  if (options.area_drives !== undefined) {
+    for (const [carrier, override] of Object.entries(calibrationOptions(options.area_drives, "Area drive calibrations"))) {
+      if (!/^(0|[1-9]\d*)$/.test(carrier) || Number(carrier) > 2147483647) fail("Area drive calibrations need physical carrier IDs.");
+      areaDrives[carrier] = {
+        ...areaDrives[carrier] as object | undefined, ...calibrationOptions(override, `Drive calibration q${carrier}`),
+      };
+    }
+  }
   const emitted = emitGraph(language, program, { clock_ghz: target?.clockGHz,
     gate_calibrations: document?.gate_calibrations, line_tones: document?.line_tones,
-    classical_links: controlSystem?.links, ...options });
+    derived_numeric: document?.derived_numeric, ...toneReference(document),
+    control_system: controlSystem, classical_links: controlSystem?.links, ...options, area_drives: areaDrives });
   const resolved = { ...emitted.routine_options, ...options };
+  if (emitted.routine_options.place_qudits === false) resolved.place_qudits = false;
   if (emitted.routine_options.classical_handlers) {
     resolved.classical_handlers = { ...emitted.routine_options.classical_handlers as object,
       ...options.classical_handlers as object | undefined };
@@ -226,8 +375,10 @@ async function visualContext(graphPath: unknown, recipePath: unknown) {
   const { language: _language, visual_observations: _observations, ...settings } = routine.options ?? {};
   const profile = typeof settings.target_profile === "string" ? await read(settings.target_profile) : undefined;
   if (profile && !deviceProfile(profile)) fail("Choose a saved CUDA-Q Pulse target profile for this graph.");
-  const files = [saved, ...(profile ? [profile] : [])];
-  return { options: settings, profile, files,
+  const composition = settings.control_composition === undefined ? undefined : await compositionFile(settings.control_composition);
+  const options = composition ? (await composedOptions(compositionDocument(composition), settings, profile)).options : settings;
+  const files = [saved, ...(profile ? [profile] : []), ...(composition ? [composition] : [])];
+  return { options, profile, files,
     revision: await revision(files.map(input => input.revision).join("")) };
 }
 
@@ -292,23 +443,27 @@ async function prepareBundle(payload: string) {
   const extension = portable.recipe.routine.kind === "visual" ? graphExtension : ".mlir";
   const sourcePath = `routines/shared-${hash}${extension}`;
   const targetPath = `devices/shared-${hash}.json`;
+  const compositionPath = `devices/shared-${hash}${compositionExtension}`;
   const recipePath = `experiments/shared-${hash}.lab.json`;
   const options = { ...portable.recipe.routine.options };
   delete options.system_file;
   delete options.target_json;
   if (portable.target !== undefined) options.target_profile = targetPath;
   else delete options.target_profile;
+  if (portable.electronics !== undefined) options.control_composition = compositionPath;
+  else delete options.control_composition;
   const recipe = { ...portable.recipe, routine: { ...portable.recipe.routine, source: sourcePath, options } };
   const source = await file(sourcePath, portable.source);
   const target = portable.target === undefined ? undefined : await file(targetPath, portable.target);
-  await plan(recipe, source, target);
+  const composition = portable.electronics === undefined ? undefined : await file(compositionPath, portable.electronics);
+  await plan(recipe, source, target, composition);
   const saved = await file(recipePath, JSON.stringify(recipe, null, 2) + "\n");
-  return { recipePath, files: target ? [source, target, saved] : [source, saved] };
+  return { recipePath, files: [source, ...(target ? [target] : []), ...(composition ? [composition] : []), saved] };
 }
 
 async function importBundle(payload: string) {
   const prepared = await prepareBundle(payload);
-  for (const input of prepared.files) await store.update<SourceFile>("file/" + input.path, current => current ?? input);
+  await store.seedFiles(prepared.files);
   return prepared.recipePath;
 }
 
@@ -327,17 +482,21 @@ function userWorkspaceKey(id: unknown): string {
   return "workspace/" + id;
 }
 
-async function prepareFolder(inputs: unknown) {
-  if (!Array.isArray(inputs) || !inputs.length) fail("Choose a folder containing readable project files.");
+async function prepareFolder(inputs: unknown, allowEmpty = false, preferred?: string) {
+  if (!Array.isArray(inputs) || (!allowEmpty && !inputs.length)) fail("Choose a folder containing readable project files.");
   const files: SourceFile[] = [];
   const paths = new Set<string>();
   for (const input of inputs) {
-    const expected = input as { path?: unknown; text?: unknown } | null;
+    const expected = input as { path?: unknown; text?: unknown; revision?: unknown } | null;
     const path = projectPath(expected?.path);
     if (paths.has(path)) fail(`The folder contains the same project path twice: ${path}.`);
     if (typeof expected?.text !== "string") fail(`The file ${path} must be readable UTF-8 text.`);
     paths.add(path);
-    files.push(await file(path, expected.text));
+    const saved = await file(path, expected.text);
+    if (expected.revision !== undefined && saved.revision !== expected.revision) {
+      fail(`Workspace file does not match its saved revision: ${path}.`, "conflict");
+    }
+    files.push(saved);
   }
   const recipes = files.filter(input => {
     if (!input.path.endsWith(".lab.json")) return false;
@@ -350,25 +509,58 @@ async function prepareFolder(inputs: unknown) {
   });
   const project = files.find(input => input.path === "pulse-lab.json");
   let requested: unknown;
-  try { requested = project && JSON.parse(project.text)?.default_recipe; }
+  try { requested = project && JSON.parse(project.text.replace(/^\uFEFF/, ""))?.default_recipe; }
   catch { /* A project can still be opened to repair its configuration. */ }
-  const recipePath = (recipes.find(input => input.path === requested) ?? recipes[0])?.path;
-  return { files, recipePath };
+  const choice = preferred ?? (typeof requested === "string" ? requested : undefined);
+  const recipePath = (recipes.find(input => input.path === choice) ?? recipes[0])?.path;
+  const preferredRecipe = choice?.endsWith(".lab.json") && paths.has(choice) ? choice : undefined;
+  return { files, recipePath, preferredRecipe };
 }
 
 async function createWorkspace(params: Record<string, unknown>) {
   const name = requiredName(params.name);
   const id = "project-" + crypto.randomUUID();
-  const prepared = params.mode === "folder" ? await prepareFolder(params.files) :
+  const transfer = params.mode === "workspace" ? readWorkspaceBundle(params.bundle) : undefined;
+  const prepared: { files: SourceFile[]; recipePath?: string; preferredRecipe?: string } =
+    transfer ? await prepareFolder(transfer.files, true, transfer.default_recipe) :
+    params.mode === "folder" ? await prepareFolder(params.files) :
     params.mode === "bundle" ? await prepareBundle(checkedBundle(params.payload)) :
     params.mode === "blank" ? { files: [], recipePath: undefined } : fail("Choose how to initialize the browser workspace.");
-  const workspace = { id, name, root: `browser/projects/${id}`, default_recipe: prepared.recipePath };
+  const workspace: UserWorkspace = { id, name, root: `browser/projects/${id}`, default_recipe: prepared.recipePath,
+    preferred_recipe: prepared.preferredRecipe };
   await registry.createWorkspace(workspace, prepared.files);
   return workspace;
 }
 
+async function exportWorkspace(id: unknown) {
+  let project: UserWorkspace;
+  let snapshot: SourceFile[];
+  if (starter && starter.id === id) {
+    await seed();
+    project = { ...starter, default_recipe: starter.files[0] };
+    snapshot = await store.list<SourceFile>("file/");
+  } else {
+    userWorkspaceKey(id);
+    const [saved, files] = await registry.projectSnapshot<UserWorkspace, SourceFile>(id as string);
+    if (!saved) fail("This browser project was removed.", "workspace_not_found");
+    project = saved;
+    snapshot = files;
+  }
+  const omitted: string[] = [];
+  const files = snapshot.filter(saved => {
+    if (saved.path.toLowerCase() === "pulse-lab.json") return false;
+    if (!saved.text.includes("\0")) return true;
+    omitted.push(saved.path);
+    return false;
+  });
+  const defaultRecipe = project.preferred_recipe ?? project.default_recipe;
+  const bundle = readWorkspaceBundle({ format: workspaceFormat, name: project.name, files,
+    default_recipe: files.some(input => input.path === defaultRecipe) ? defaultRecipe : undefined });
+  return { bundle, omitted };
+}
+
 function recipeFrom(saved: SourceFile): Recipe {
-  try { return JSON.parse(saved.text) as Recipe; }
+  try { return JSON.parse(saved.text.replace(/^\uFEFF/, "")) as Recipe; }
   catch { return fail(`${saved.path} must contain a JSON experiment.`); }
 }
 
@@ -403,6 +595,9 @@ function samplingOptions(recipe: Recipe, options: Record<string, unknown>) {
   const nested = options.simulation;
   if (nested !== undefined && (!nested || typeof nested !== "object" || Array.isArray(nested))) fail("Choose a simulation settings object.");
   const simulation = nested as Record<string, unknown> | undefined;
+  if (simulation?.record_density_matrix !== undefined && typeof simulation.record_density_matrix !== "boolean") {
+    fail("Choose true or false to record the final density matrix.");
+  }
   const nestedShots = simulation?.shots_count;
   const shots = recipe.shots ?? nestedShots ?? 1;
   if (typeof shots !== "number" || !Number.isSafeInteger(shots) || shots < 0 || shots > 1_000_000) {
@@ -421,7 +616,7 @@ function samplingOptions(recipe: Recipe, options: Record<string, unknown>) {
   return { shots, seed };
 }
 
-async function plan(recipe: Recipe, suppliedSource?: SourceFile, suppliedProfile?: SourceFile) {
+async function plan(recipe: Recipe, suppliedSource?: SourceFile, suppliedProfile?: SourceFile, suppliedComposition?: SourceFile) {
   if (!recipe?.name?.trim() || !recipe.target?.trim() || !recipe.routine?.source?.trim() ||
       !Array.isArray(recipe.axes) || recipe.axes.length > 12) fail("Give the experiment a name, target and routine.");
   const graphRoutine = recipe.routine.kind === "visual";
@@ -429,12 +624,29 @@ async function plan(recipe: Recipe, suppliedSource?: SourceFile, suppliedProfile
     fail("The browser runs visual programs and Pulse MLIR on the CPU simulator. Select a host runtime for other routines or hardware.", "unsupported_adapter");
   }
   if (!graphRoutine && !recipe.routine.entry?.trim()) fail("Choose a Pulse MLIR entry point.");
+  let options = { ...recipe.routine.options };
+  if (options.compile_only !== undefined) {
+    const { bindings, clock_ghz: clock } = options;
+    if (options.compile_only !== true || graphRoutine || recipe.routine.entry !== "main" ||
+        options.concrete !== true || options.place_qudits !== false || options.control_composition !== undefined ||
+        recipe.axes.length || Object.keys(recipe.parameters ?? {}).length ||
+        !bindings || typeof bindings !== "object" || Array.isArray(bindings) || Object.keys(bindings).length ||
+        typeof clock !== "number" || !Number.isFinite(clock) || clock <= 0) {
+      fail("A motion inspection bundle needs concrete Pulse MLIR at main, a positive clock, and empty sweep bindings.");
+    }
+  }
   const sourcePath = graphRoutine ? visualPath(recipe.routine.source) : recipe.routine.source;
   const source = suppliedSource ?? await read(sourcePath);
-  let options = { ...recipe.routine.options };
   const profilePath = options.target_profile;
   const candidate = suppliedProfile ?? (typeof profilePath === "string" ? await store.get<SourceFile>("file/" + projectPath(profilePath)) : undefined);
   const profile = candidate && deviceProfile(candidate) ? candidate : undefined;
+  const composition = options.control_composition === undefined ? undefined
+    : suppliedComposition ?? await compositionFile(options.control_composition);
+  if (composition) {
+    if (options.concrete) fail("A saved composition needs an experiment that can be scheduled again.");
+    if (profilePath !== undefined && !profile) fail("Choose a saved CUDA-Q Pulse target profile for this composition.");
+    options = (await composedOptions(compositionDocument(composition), options, profile)).options;
+  }
   let emitted: VisualEmission | undefined;
   let parameters = { ...recipe.parameters };
   if (graphRoutine) {
@@ -482,7 +694,7 @@ async function plan(recipe: Recipe, suppliedSource?: SourceFile, suppliedProfile
   if (options.concrete && points.some(point => Object.keys(point).length)) fail("A concrete Pulse MLIR program has no parameters to bind.");
   const { shots, seed } = samplingOptions(recipe, options);
   return {
-    source, profile, emitted, axes, displayed, points, options, seed,
+    source, profile, candidateProfile: candidate, composition, emitted, axes, displayed, points, options, seed,
     execution: { mode: "simulator", backend: "simulator", target: recipe.target, shots,
       point_count: points.length, total_shots: points.length * shots },
   };
@@ -497,13 +709,58 @@ function publicPoint(point: BrowserPoint) {
 
 function publicRun(run: BrowserRun, summary = false) {
   const first = run.results[0];
-  const files = [run.source, run.recipe, run.profile, run.graph, run.sourceLink].flatMap(input =>
+  const files = [run.source, run.recipe, run.profile, run.composition, run.graph, run.sourceLink].flatMap(input =>
     input ? [[input.path, { revision: input.revision, size: bytes(input.text).byteLength }]] : []);
   return { ...run.status, input_revision: run.input_revision,
     source_revision: (run.graph ?? run.source).revision, files: Object.fromEntries(files),
     ...(run.visual && { visual_source: run.visual }),
     ...(!summary && { schedule: first?.schedule, artifacts: artifactIndex(first),
       results: run.results.map(({ index, display_point, point, metrics }) => ({ index, display_point, point, metrics })) }) };
+}
+
+function archivedIqRun(archived: ArchivedIq, summary = false) {
+  const { id, origin, point, artifact_size } = archived;
+  return {
+    id, status: "succeeded", action: "run", created_at: origin.created_at, recorded_iq: origin,
+    recipe: { name: origin.name, target: origin.target, routine: { kind: origin.adapter }, axes: [] },
+    execution: { mode: "recorded", backend: "CUDA-Q Pulse CPU simulation" },
+    point_count: 1, completed_points: 1, point_index: point.index,
+    ...(!summary && { results: [point], artifacts: { iq_samples: { path: "iq_samples", size: artifact_size } } }),
+  };
+}
+
+async function importIqRecording(value: unknown) {
+  const { recording, metadata } = validateIqRecording(value);
+  const { artifact, ...captured } = recording;
+  const [artifactRevision, metadataRevision] = await Promise.all([revision(artifact.text), revision(metadata.text)]);
+  if (artifactRevision !== artifact.revision || metadataRevision !== metadata.revision) {
+    fail("The I/Q recording does not match its captured revisions.", "conflict");
+  }
+  const id = "iq-" + metadataRevision.slice(0, 32);
+  await store.saveRecording<ArchivedIq>(id, {
+    ...captured, id, artifact_size: bytes(artifact.text).byteLength, artifact_revision: artifact.revision,
+  }, artifact);
+  return { id, point: captured.point.index };
+}
+
+async function recordedIqRpc(method: string, params: Record<string, unknown>, id: string) {
+  const archived = await store.get<ArchivedIq>("archive/" + id);
+  if (!archived) fail("The recorded I/Q point is unavailable in this browser project.", "not_found");
+  if (method === "get_run") return archivedIqRun(archived);
+  if (method === "get_point" && params.index === archived.point.index) {
+    return { ...archived.point, artifacts: { iq_samples: { path: "iq_samples", size: archived.artifact_size } } };
+  }
+  if (method === "read_artifact" && params.name === "iq_samples" && (params.index === undefined || params.index === archived.point.index)) {
+    const artifact = await store.get<Pick<SourceFile, "text" | "revision">>("archive-artifact/" + id);
+    if (!artifact || await revision(artifact.text) !== archived.artifact_revision) fail("The captured I/Q artifact is unavailable.", "not_found");
+    const query = new URLSearchParams({ id, name: "iq_samples", index: String(archived.point.index) });
+    return { name: "iq_samples", text: artifact.text, encoding: "utf-8", size: archived.artifact_size,
+      downloadUrl: "/artifact?" + query };
+  }
+  if (["reproduce_run", "cancel_run", "propose_calibration"].includes(method)) {
+    fail("Imported I/Q recordings are read-only.", "unsupported_action");
+  }
+  return fail("That detail was not included in the I/Q recording.", "not_found");
 }
 
 function currentCalibration(records: BrowserCalibration[], target: string, parameter: string) {
@@ -517,6 +774,107 @@ function coordinate(point: BrowserPoint) {
 async function getRun(id: unknown) {
   if (typeof id !== "string") fail("Choose a recorded run.");
   return await store.get<BrowserRun>("job/" + id) ?? fail("Run unavailable in this browser.", "not_found");
+}
+
+function proposalKey(id: unknown) {
+  if (typeof id !== "string" || !/^[a-f0-9]{32}$/.test(id)) fail("Enter a valid browser proposal ID.");
+  return "assistant/" + id;
+}
+
+async function getProposal(id: unknown) {
+  return await store.get<BrowserProposal>(proposalKey(id)) ??
+    fail("Proposal unavailable in this browser workspace.", "not_found");
+}
+
+function publicProposal({ checked: _checked, change: _change, ...proposal }: BrowserProposal) {
+  return proposal;
+}
+
+function proposalConflict(path: string): never {
+  return fail(`${path} changed. Prepare a new proposal from the current workspace.`, "conflict");
+}
+
+function checkedInputs(saved: SourceFile, recipe: Recipe, input: SourceFile, validated: Awaited<ReturnType<typeof plan>>, map?: SourceFile) {
+  const { candidateProfile, composition, emitted } = validated;
+  const profilePath = recipe.routine.options?.target_profile;
+  const revisions: FileRevision[] = [saved, input].map(({ path, revision }) => ({ path, revision }));
+  if (typeof profilePath === "string") revisions.push({ path: profilePath, revision: candidateProfile?.revision ?? null });
+  if (composition) revisions.push({ path: composition.path, revision: composition.revision });
+  if (!emitted && input.path.endsWith(".mlir")) {
+    revisions.push({ path: sourceLinkPath(input.path), revision: map?.revision ?? null });
+  }
+  return revisions;
+}
+
+function checkedFiles(revisions: FileRevision[]) {
+  return revisions.map(input => ({ ...input, conflict: () => proposalConflict(input.path) }));
+}
+
+async function prepareProposal(params: Record<string, unknown>) {
+  const prompt = assistantPrompt(params.prompt);
+  const saved = await read(params.path);
+  if (!saved.path.endsWith(".lab.json")) fail("Choose a registered experiment.");
+  if (params.revision !== saved.revision) proposalConflict(saved.path);
+  let recipe = recipeFrom(saved);
+  if (recipe.routine?.options?.compile_only) fail("Choose a simulatable experiment for the browser assistant.");
+  const input = await read(recipe.routine?.source);
+  const pulse = isPulseEdit(prompt);
+  const base = pulse ? input : saved;
+  let summary: string;
+  let visual_program: BrowserProposal["visual_program"];
+  let change: SourceFile;
+  if (pulse) {
+    if (recipe.routine.kind !== "visual") fail("Choose an experiment that uses a Pulse Builder program to edit an operation.");
+    const result = editPulse(input.text, prompt);
+    visual_program = result.program;
+    summary = result.summary;
+    change = await file(input.path, result.text);
+  } else {
+    let coordinates: Record<string, AxisValue> | undefined;
+    if (params.run_id !== undefined || params.point_index !== undefined) {
+      const run = await getRun(params.run_id);
+      if (run.status.recipe_path !== saved.path) fail("The selected point belongs to another experiment.");
+      const point = run.results.find(point => point.index === params.point_index);
+      if (!point) fail("The selected result point has no recorded coordinates.");
+      coordinates = point.display_point;
+    }
+    ({ recipe, summary } = editSweep(recipe, prompt, params.axis_name, coordinates));
+    change = await file(saved.path, JSON.stringify(recipe, null, 2) + "\n");
+  }
+  const [validated, map] = await Promise.all([
+    plan(recipe, pulse ? change : input),
+    input.path.endsWith(".mlir") ? store.get<SourceFile>("file/" + sourceLinkPath(input.path)) : undefined,
+  ]);
+  const diff = unifiedVisualDiff(change.path, base.text, change.text);
+  const proposal: BrowserProposal = {
+    id: crypto.randomUUID().replace(/-/g, ""),
+    state: "prepared", created_at: Date.now(), path: change.path, experiment_path: saved.path,
+    base_revision: base.revision, checked: checkedInputs(saved, recipe, input, validated, map), change,
+    summary, diff, ...(visual_program ? { visual_program } : { recipe }),
+    preflight: { target: recipe.target, backend: "simulator", point_count: validated.points.length,
+      check: visual_program ? "Visual program validated" : "Sweep inputs validated" },
+  };
+  await store.updateWithFiles<BrowserProposal, SourceFile>(
+    proposalKey(proposal.id), () => proposal, checkedFiles(proposal.checked), [],
+  );
+  return publicProposal(proposal);
+}
+
+async function applyProposal(id: unknown) {
+  const proposal = await getProposal(id);
+  const saved = await store.updateWithFiles<BrowserProposal, SourceFile>(proposalKey(proposal.id), current => {
+    if (current?.state !== "prepared") fail("This proposal has already been applied.", "conflict");
+    return { ...current, state: "applied", applied_revision: proposal.change.revision };
+  }, checkedFiles(proposal.checked), [proposal.change]);
+  return { path: saved.path, revision: saved.applied_revision };
+}
+
+async function simulateProposal(id: unknown) {
+  const proposal = await getProposal(id);
+  if (proposal.state !== "applied") fail("Apply the reviewed change before simulating it.");
+  const reviewed = proposal.checked.map(input => input.path === proposal.path
+    ? { path: proposal.path, revision: proposal.change.revision } : input);
+  return submit({ path: proposal.experiment_path, action: "run" }, false, reviewed);
 }
 
 async function start(input: Omit<BrowserRun, "status" | "results">, status: Omit<BrowserStatus, "id" | "status" | "completed_points">) {
@@ -558,10 +916,14 @@ async function start(input: Omit<BrowserRun, "status" | "results">, status: Omit
   }
 }
 
-async function submit(params: Record<string, unknown>, draft = false) {
+async function submit(params: Record<string, unknown>, draft = false, reviewed?: FileRevision[]) {
   const saved = await read(params.path);
   if (params.revision !== undefined && params.revision !== saved.revision) fail("The experiment changed.", "conflict");
   const recipe = recipeFrom(saved);
+  const action = draft || params.action === "compile" ? "compile" : "run";
+  if (action === "run" && recipe.routine?.options?.compile_only === true) {
+    fail("This motion capture is compile-only. Use Compile to inspect its schedule.", "unsupported_action");
+  }
   const current = await read(recipe.routine?.source);
   let input = current;
   if (draft) {
@@ -571,16 +933,16 @@ async function submit(params: Record<string, unknown>, draft = false) {
     input = await file(current.path, params.text);
   }
   const validated = await plan(recipe, input);
-  const action = draft || params.action === "compile" ? "compile" : "run";
   const index = action === "compile" ? Number(params.point_index ?? 0) : undefined;
   if (index !== undefined && (!Number.isInteger(index) || index < 0 || index >= validated.points.length)) fail("Choose a valid experiment point.");
   const points = index === undefined ? validated.points : [validated.points[index]];
   const displayed = index === undefined ? validated.displayed : [validated.displayed[index]];
-  const { profile, emitted } = validated;
+  const { profile, composition, emitted } = validated;
   let source = input;
   let graph: SourceFile | undefined;
   let sourceLink: SourceFile | undefined;
   let origin: VisualLink | undefined;
+  let possibleLink: SourceFile | undefined;
   if (emitted) {
     graph = input;
     const key = (await revision(graph.path)).slice(0, 16);
@@ -588,9 +950,16 @@ async function submit(params: Record<string, unknown>, draft = false) {
     origin = visualLink(emitted, graph, source);
     sourceLink = await file(sourceLinkPath(source.path), JSON.stringify(origin, null, 2) + "\n");
   } else if (source.path.endsWith(".mlir")) {
-    const possibleLink = await store.get<SourceFile>("file/" + sourceLinkPath(source.path));
+    possibleLink = await store.get<SourceFile>("file/" + sourceLinkPath(source.path));
     origin = possibleLink && matchingVisualLink(possibleLink.text, source);
     if (origin) sourceLink = possibleLink;
+  }
+  if (reviewed) {
+    const currentInputs = new Map(checkedInputs(saved, recipe, input, validated, possibleLink)
+      .map(({ path, revision }) => [path, revision]));
+    for (const expected of reviewed) {
+      if (currentInputs.get(expected.path) !== expected.revision) proposalConflict(expected.path);
+    }
   }
   const visual = origin && sourceLink ? { path: origin.path, revision: origin.revision, source: origin.source, link: sourceLink.path } : undefined;
   const shots = validated.execution.shots;
@@ -598,9 +967,9 @@ async function submit(params: Record<string, unknown>, draft = false) {
   const seed = action === "run" && shots > 0 ? validated.seed ?? crypto.getRandomValues(new Uint32Array(1))[0] : undefined;
   const options = seed === undefined ? validated.options : { ...validated.options, seed };
   return start({
-    source, recipe: saved, profile, graph, sourceLink, visual,
+    source, recipe: saved, profile, composition, graph, sourceLink, visual,
     input_revision: await revision(saved.revision + source.revision + (profile?.revision ?? "") +
-      (graph?.revision ?? "") + (sourceLink?.revision ?? "") + (seed ?? "")), displayed,
+      (composition?.revision ?? "") + (graph?.revision ?? "") + (sourceLink?.revision ?? "") + (seed ?? "")), displayed,
     engine: { action, source: source.text, entry: emitted?.entry ?? recipe.routine.entry, options, points, shots },
   }, {
     recipe, recipe_path: saved.path, recipe_revision: saved.revision, action,
@@ -618,6 +987,7 @@ export async function browserRpc(method: string, params: Record<string, unknown>
       ({ id, name, description, experiment, simulated: true, opened: id === starter?.id }));
     case "open_starter": return catalog.find(project => project.id === params.id) ?? fail("Choose a bundled QPU workspace.");
     case "create_browser_workspace": return createWorkspace(params);
+    case "export_workspace_bundle": return exportWorkspace(params.id);
     case "rename_browser_workspace": return registry.update<UserWorkspace>(userWorkspaceKey(params.id), current => {
       if (!current) fail("This browser project was removed.", "workspace_not_found");
       return { ...current, name: requiredName(params.name) };
@@ -633,10 +1003,15 @@ export async function browserRpc(method: string, params: Record<string, unknown>
 
   const workspace = starter ?? (workspaceId && await registry.get<UserWorkspace>(userWorkspaceKey(workspaceId)));
   if (!workspace) fail("This browser project is unavailable. Choose a workspace to continue.", "workspace_not_found");
-  const shared = await seed();
+  await seed();
+  const { shared, share_error } = await openSharedExperiment();
+  if (typeof params.id === "string" && /^iq-[a-f0-9]{32}$/.test(params.id)) {
+    return recordedIqRpc(method, params, params.id);
+  }
   switch (method) {
     case "workspace": return { id: workspace.id, name: workspace.name, root: workspace.root,
-      default_recipe: shared ?? ("files" in workspace ? workspace.files[0] : workspace.default_recipe), environment: {}, hardware_backends: {} };
+      default_recipe: shared ?? ("files" in workspace ? workspace.files[0] : workspace.default_recipe),
+      share_error, environment: {}, hardware_backends: {} };
     case "capabilities": return { api_version: 1, compiler_explorer: { source_drafts: true }, visual_program_version: 2,
       routine_adapters: { visual: { execution: "Pulse MLIR in WebAssembly", lowerings: ["mlir"], source_editing: true },
         mlir: { execution: "Pulse C ABI in WebAssembly", source_editing: true } },
@@ -678,23 +1053,26 @@ export async function browserRpc(method: string, params: Record<string, unknown>
       return profile;
     }
     case "configure_browser_device": return configureDevice(params);
+    case "preview_control_composition": return previewComposition(params);
+    case "attach_control_composition": return attachComposition(params);
     case "export_browser_experiment": {
       const saved = await read(params.path);
       const recipe = recipeFrom(saved);
       const validated = await plan(recipe);
-      const profile = validated.options.target_profile;
-      const target = typeof profile === "string" ? (await read(profile)).text : undefined;
-      return { format: "cudaq-pulse.lab.experiment/1", recipe, source: validated.source.text, target };
+      return { format: "cudaq-pulse.lab.experiment/1", recipe, source: validated.source.text, target: validated.profile?.text,
+        electronics: validated.composition?.text };
     }
     case "import_browser_experiment": {
-      return { path: await importBundle(checkedBundle(params.payload)) };
+      const payload = checkedBundle(params.payload);
+      const document = JSON.parse(payload);
+      return document?.format === "cudaq-pulse.lab.iq-recording/1" ? importIqRecording(document) : { path: await importBundle(payload) };
     }
     case "list_files": return (await store.list<SourceFile>("file/")).map(({ path, text }) => ({ path, size: bytes(text).byteLength }));
     case "read_file": return read(params.path);
     case "write_file": return write(params.path, params.text, params.revision);
     case "create_file": return write(params.path, params.text, null);
     case "list_recipes": return (await store.list<SourceFile>("file/")).filter(saved => saved.path.endsWith(".lab.json")).flatMap(saved => {
-      try { const recipe = recipeFrom(saved); return [{ path: saved.path, name: recipe.name, ...recipe.routine }]; }
+      try { const recipe = recipeFrom(saved); return [{ path: saved.path, name: recipe.name, backend: recipe.backend, ...recipe.routine }]; }
       catch { return []; }
     });
     case "read_recipe": {
@@ -718,8 +1096,11 @@ export async function browserRpc(method: string, params: Record<string, unknown>
     case "toolchain_readiness": return { adapter: "mlir", status: "ready", checks: [] };
     case "submit": return submit(params);
     case "compile_source": return submit(params, true);
-    case "list_runs": return (await store.list<BrowserRun>("job/"))
-      .sort((a, b) => (b.status.created_at ?? "").localeCompare(a.status.created_at ?? "")).map(run => publicRun(run, true));
+    case "list_runs": {
+      const [runs, recordings] = await Promise.all([store.list<BrowserRun>("job/"), store.list<ArchivedIq>("archive/")]);
+      return [...runs.map(run => publicRun(run, true)), ...recordings.map(archived => archivedIqRun(archived, true))]
+        .sort((a, b) => (b.created_at ?? "").localeCompare(a.created_at ?? ""));
+    }
     case "get_run": return publicRun(await getRun(params.id));
     case "get_point": {
       const run = await getRun(params.id);
@@ -728,7 +1109,7 @@ export async function browserRpc(method: string, params: Record<string, unknown>
     }
     case "read_snapshot_file": {
       const run = await getRun(params.id);
-      return [run.source, run.recipe, run.profile, run.graph, run.sourceLink].find(input => input?.path === params.path) ??
+      return [run.source, run.recipe, run.profile, run.composition, run.graph, run.sourceLink].find(input => input?.path === params.path) ??
         fail("Captured file unavailable.", "not_found");
     }
     case "read_run_visual": {
@@ -807,7 +1188,14 @@ export async function browserRpc(method: string, params: Record<string, unknown>
       return { matched_points: points.length, points };
     }
     case "list_calibrations": return await store.get<BrowserCalibration[]>("calibrations") ?? [];
-    case "agent_tools": return { protocol: "Browser", capabilities: [] };
+    case "agent_tools": return { protocol: "Browser", capabilities: ["agent_propose", "agent_list", "agent_status", "agent_apply", "agent_simulate"] };
+    case "agent_propose": return prepareProposal(params);
+    case "agent_status": return publicProposal(await getProposal(params.id));
+    case "agent_list": return (await store.list<BrowserProposal>("assistant/"))
+      .sort((left, right) => right.created_at - left.created_at)
+      .map(({ id, path, state, summary }) => ({ id, path, state, summary }));
+    case "agent_apply": return applyProposal(params.id);
+    case "agent_simulate": return simulateProposal(params.id);
     default: return fail("This operation needs the Pulse Lab host runtime.", "unsupported_browser_operation");
   }
 }

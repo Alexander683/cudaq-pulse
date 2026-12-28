@@ -1,0 +1,55 @@
+diff --git a/rust/cudaq-pulse/src/gpu.rs b/rust/cudaq-pulse/src/gpu.rs
+--- a/rust/cudaq-pulse/src/gpu.rs
++++ b/rust/cudaq-pulse/src/gpu.rs
+@@ -6,7 +6,6 @@
+ use std::{
+     ffi::CString,
+     fmt, mem,
+-    os::unix::ffi::OsStrExt,
+     path::Path,
+     ptr::{self, NonNull},
+ };
+@@ -85,7 +84,7 @@
+ unsafe impl Sync for GpuRuntime {}
+
+ fn path_string(path: &Path) -> Result<CString, GpuRuntimeError> {
+-    CString::new(path.as_os_str().as_bytes()).map_err(|error| {
++    CString::new(path.as_os_str().as_encoded_bytes()).map_err(|error| {
+         GpuRuntimeError::Load(Error::InteriorNul {
+             argument: "GPU library path",
+             position: error.nul_position(),
+diff --git a/rust/cudaq-pulse/src/export.rs b/rust/cudaq-pulse/src/export.rs
+--- a/rust/cudaq-pulse/src/export.rs
++++ b/rust/cudaq-pulse/src/export.rs
+@@ -13,6 +13,9 @@ mod expression;
+ pub(crate) mod metadata;
+ mod waveform;
+
++#[cfg(target_arch = "wasm32")]
++pub use metadata::decorate_flat_shared_outputs;
++
+ pub use expression::{
+     Expression, ExpressionError, ExpressionOp, ExpressionTerm, Scalar, ScalarKind,
+     evaluate_expression,
+diff --git a/rust/cudaq-pulse/src/export/metadata.rs b/rust/cudaq-pulse/src/export/metadata.rs
+--- a/rust/cudaq-pulse/src/export/metadata.rs
++++ b/rust/cudaq-pulse/src/export/metadata.rs
+@@ -12,6 +12,18 @@ mod sharing;
+
+ const ON_LINE: &[&str] = &["play", "drive", "readout", "wait", "frame_update"];
+
++/// Attach shared line metadata and tone slots to a validated flat export.
++#[cfg(target_arch = "wasm32")]
++#[doc(hidden)]
++pub fn decorate_flat_shared_outputs(
++    program: &mut Value,
++    drive_lines: Value,
++    readout_lines: Value,
++) -> Result<(), Error> {
++    let own = json!({"limits": {"drive_lines": drive_lines, "readout_lines": readout_lines}});
++    sharing::decorate_flat(program, &own)
++}
++
+ fn controller(target: &Target) -> Result<Option<&Value>, Error> {
+     let controllers = items(&target.export_control_system()["controllers"]);
+     match controllers {

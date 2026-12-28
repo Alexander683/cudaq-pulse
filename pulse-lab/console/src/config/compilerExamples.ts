@@ -16,8 +16,6 @@ export const COMPILE_TARGETS: Array<{
   { id: "quake", label: "Quake IR", description: "Gate-level MLIR (Quake dialect)", monacoLang: "plaintext" },
   { id: "qir", label: "QIR (LLVM IR)", description: "Quantum Intermediate Representation", monacoLang: "plaintext" },
   { id: "pulse", label: "Pulse IR", description: "Pulse-lowered MLIR (pulse dialect)", monacoLang: "plaintext" },
-  { id: "qubic-asm", label: "QubiC ISA", description: "QubiC RFSoC assembly (128-bit instructions)", monacoLang: "plaintext" },
-  { id: "qblox-q1asm", label: "Qblox Q1ASM", description: "Qblox Q1ASM sequencer assembly", monacoLang: "plaintext" },
 ];
 
 export const SOURCE_LANGUAGES: Array<{

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 // The registered decode_bit handler inverts the measured bit. The recorded branch shows the call, its reply and the next pulse.
 module @parity_classical attributes {classical.links = {"0" = {bytes_per_ns = 0.000000e+00 : f64, feedback_ns = 5.000000e+01 : f64, fixed_ns = 0.000000e+00 : f64, slot_bytes = 1024 : i64, slots = 64 : i64}}, pulse.control_system = #pulse.control_system<clock_period_fs = 500000>, pulse.quantum_system = #pulse.quantum_system<qudit_frequency_hz = [3884968867.2938495]>, pulse.qudit_count = 1 : i64} {
   classical.callable @decode_bit {args = ["bits:1"], device = 0 : i64, dispatch_key = 3628230875 : i64, latency_max_ns = 1.200000e+02 : f64, latency_min_ns = 0.000000e+00 : f64, latency_nominal_ns = 1.200000e+02 : f64, mode = "bounded", results = ["bits:1"], submit = "eager"}

@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Compare direct C ABI feedback with Rust on the same compiled program."""
 
 import argparse
@@ -23,7 +26,7 @@ def association(point):
     return {tuple(branch["levels"]): branch["probability"] for branch in point["branches"]}
 
 
-def run_concrete(engine, rust, stem, index=0):
+def run_concrete(engine, rust, stem, index=0, handlers=None):
     artifact = engine.call("read_artifact", id=rust["id"], index=index, name="scheduled_mlir")
     source = f"routines/{stem}-concrete.mlir"
     engine.call("create_file", path=source, text=artifact["text"])
@@ -31,6 +34,8 @@ def run_concrete(engine, rust, stem, index=0):
     options = recipe["routine"]["options"]
     options.pop("target_json", None)
     options["concrete"] = True
+    if handlers is not None:
+        options["classical_handlers"] = handlers
     recipe["axes"] = []
     recipe["parameters"] = {}
     recipe.update(name=f"{rust['recipe']['name']} · Native C ABI", routine={
@@ -106,6 +111,13 @@ def check_classical_numeric(engine):
     early, late = points
     assert early["population"] < 0.05 and late["population"] > 0.5
     assert late["simulated_duration_ns"] > early["simulated_duration_ns"]
+    remapped, point = run_concrete(engine, rust, "lookup-delay", handlers={
+        "provide_delay": {"kind": "lookup", "values": [[4, 16], [16, 4]]},
+    })
+    trace = engine.artifact_json(remapped, "measurement_branches")["branches"][0]["calls"][0]
+    assert trace["inputs"] == [[4]] and trace["answer"] == [[16]]
+    assert math.isclose(point["metrics"]["population"], late["population"], abs_tol=1e-8)
+    assert point["metrics"]["simulated_duration_ns"] == late["simulated_duration_ns"]
     return points
 
 

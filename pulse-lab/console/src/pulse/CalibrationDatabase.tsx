@@ -1,9 +1,13 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 import { useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import Panel from "../components/common/Panel";
+import MeasuredDriveFields from "../components/compiler/MeasuredDriveFields";
 import type { RecipeFile, RecipeSummary } from "../components/sweeps/sweepData";
 import CarrierGraph from "../components/topology/CarrierGraph";
-import type { HardwareId } from "../components/topology/workspaceHardware";
+import { parseVisualChannels, type HardwareId } from "../components/topology/workspaceHardware";
 import {
   calibrationForCarrier, calibrationSourcePath, collectDefinitionCalls, parseCalibrationProfile,
   type CalibrationProfile, type DefinitionCall, type GateCalibration, type MlirDefinition,
@@ -14,7 +18,7 @@ import type { Workspace } from "./Workspace";
 type FileRow = { path: string; size: number };
 type FileRecord = { path: string; text: string; revision: string };
 type Catalog = { root: string; recipes: RecipeSummary[]; files: FileRow[]; errors: string[] };
-type RecipeContext = { root: string; path: string; recipe?: RecipeFile; calls: DefinitionCall[]; error?: string };
+type RecipeContext = { root: string; path: string; recipe?: RecipeFile; calls: DefinitionCall[]; drives?: number[]; error?: string };
 type Document = { root: string; path: string; file?: FileRecord; data?: CalibrationProfile; error?: string };
 
 const quiet = "text-xs text-[var(--muted)]";
@@ -82,7 +86,12 @@ function Details({ entry }: { entry: Entry }) {
   </div>;
 }
 
-export default function CalibrationDatabase({ workspace, showExperimentPicker = true }: { workspace: Workspace; showExperimentPicker?: boolean }) {
+export default function CalibrationDatabase({ workspace, showExperimentPicker = true, recipeRevision, onRecipeSaved }: {
+  workspace: Workspace;
+  showExperimentPicker?: boolean;
+  recipeRevision?: number;
+  onRecipeSaved?: () => void;
+}) {
   const [search, setSearch] = useSearchParams();
   const [catalog, setCatalog] = useState<Catalog>();
   const [context, setContext] = useState<RecipeContext>();
@@ -91,6 +100,7 @@ export default function CalibrationDatabase({ workspace, showExperimentPicker = 
   const [selection, setSelection] = useState<number[]>([]);
   const [entry, setEntry] = useState<string>();
   const [reload, setReload] = useState(0);
+  const [curveStatus, setCurveStatus] = useState("");
   const library = catalog?.root === workspace.root ? catalog : undefined;
   const recipes = library?.recipes ?? [];
   const recipePath = [search.get("recipe"), workspace.default_recipe].find(value => recipes.some(row => row.path === value)) ?? recipes[0]?.path;
@@ -109,6 +119,7 @@ export default function CalibrationDatabase({ workspace, showExperimentPicker = 
     setSelection(requestedCarrier === undefined ? [] : [requestedCarrier,
       ...(requestedPeer !== undefined && requestedPeer !== requestedCarrier ? [requestedPeer] : [])]);
     setEntry(undefined);
+    setCurveStatus("");
   }, [recipePath, source, requestedCarrier, requestedPeer]);
 
   useEffect(() => {
@@ -128,19 +139,27 @@ export default function CalibrationDatabase({ workspace, showExperimentPicker = 
       });
     });
     return () => { current = false; };
-  }, [workspace.root, reload]);
+  }, [workspace.root, reload, recipeRevision]);
 
   useEffect(() => {
     if (!recipePath) return;
     let current = true;
     void rpc<RecipeFile>("read_recipe", { path: recipePath }).then(async recipe => {
       if (!current) return;
-      setContext({ root: workspace.root, path: recipePath, recipe, calls: noCalls });
       const routine = recipe.recipe.routine;
+      setContext(previous => {
+        const sameGraph = previous?.root === workspace.root && previous.path === recipePath && previous.recipe &&
+          previous.recipe.recipe.routine.source === routine?.source &&
+          calibrationSourcePath(previous.recipe.recipe) === calibrationSourcePath(recipe.recipe);
+        return { root: workspace.root, path: recipePath, recipe,
+          calls: sameGraph ? previous.calls : noCalls, drives: sameGraph ? previous.drives : undefined };
+      });
       if (routine?.kind !== "visual" || !calibrationSourcePath(recipe.recipe)) return;
       try {
         const graph = await rpc<{ program: unknown }>("read_visual", { path: routine.source });
-        if (current) setContext({ root: workspace.root, path: recipePath, recipe, calls: collectDefinitionCalls(graph.program) });
+        if (current) setContext({ root: workspace.root, path: recipePath, recipe, calls: collectDefinitionCalls(graph.program),
+          drives: parseVisualChannels(graph.program).filter(channel => channel.kind === "drive" && !channel.targetLine)
+            .flatMap(channel => channel.carriers ?? []).filter((carrier): carrier is number => typeof carrier === "number") });
       } catch (reason) {
         if (current) setContext({ root: workspace.root, path: recipePath, recipe, calls: noCalls, error: `Could not read recipe bindings. ${message(reason)}` });
       }
@@ -148,7 +167,7 @@ export default function CalibrationDatabase({ workspace, showExperimentPicker = 
       if (current) setContext({ root: workspace.root, path: recipePath, calls: noCalls, error: message(reason) });
     });
     return () => { current = false; };
-  }, [recipePath, workspace.root, reload]);
+  }, [recipePath, workspace.root, reload, recipeRevision]);
 
   useEffect(() => {
     if (!source) return;
@@ -209,6 +228,22 @@ export default function CalibrationDatabase({ workspace, showExperimentPicker = 
   const templates = (view?.templates ?? []).map(data => ({ id: data.id, label: data.name, context: "Unbound template", data }));
   const entries = [...definitions, ...gates, ...templates];
   const chosen = entries.find(item => item.id === entry) ?? definitions[0] ?? gates[0] ?? (selected === undefined ? templates[0] : undefined);
+  const measureDrive = recipe && recipePath && selected !== undefined && peer === undefined && source === attached &&
+    recipe.recipe.routine?.kind === "visual" && recipe.recipe.routine.options?.language === "mlir" &&
+    boundRecipe?.drives?.includes(selected);
+
+  async function saveMeasuredDrive(value: Record<string, unknown> | undefined) {
+    if (!boundRecipe?.recipe || !recipePath || selected === undefined) return;
+    const { recipe, revision } = boundRecipe.recipe;
+    const options = { ...recipe.routine.options };
+    if (value === undefined) delete options.area_drives;
+    else options.area_drives = value;
+    const saved = await rpc<RecipeFile>("write_recipe", { path: recipePath, revision,
+      recipe: { ...recipe, routine: { ...recipe.routine, options } } });
+    setContext(current => current === boundRecipe ? { ...current, recipe: saved } : current);
+    setCurveStatus(`Saved q${selected} drive calibration to ${recipe.name}.`);
+    onRecipeSaved?.();
+  }
 
   function selectRecipe(path: string) {
     setSelection([]);
@@ -264,11 +299,18 @@ export default function CalibrationDatabase({ workspace, showExperimentPicker = 
               couplings={graphCouplings} sites={profile.topology.sites}
               selected={visibleSelection} countByCarrier={carrierCounts} regionLabel="Calibration carrier graph"
               title={fromCalls ? "Carriers in recipe calls" : "Physical carriers"}
-              onSelect={value => { setSelection(value.filter((id): id is number => typeof id === "number")); setEntry(undefined); }} />
+              onSelect={value => {
+                setSelection(value.filter((id): id is number => typeof id === "number"));
+                setEntry(undefined);
+                setCurveStatus("");
+              }} />
               : <p className={quiet}>No physical carriers are declared in this source.</p>}
             <div className="min-w-0 space-y-3">
               <p className="text-xs font-semibold" aria-live="polite">{peer !== undefined && selected !== undefined ? `Coupling ${carrierLabel(selected)}–${carrierLabel(peer)}`
                 : selected === undefined ? "All carriers" : `Carrier ${selected}`}</p>
+              {measureDrive && <MeasuredDriveFields key={`${recipePath}:${selected}`} physicalCarrier={selected}
+                value={recipe.recipe.routine.options?.area_drives} onChange={saveMeasuredDrive} />}
+              {measureDrive && curveStatus && <p role="status" className={quiet}>{curveStatus}</p>}
               <EntryList label="Published gates" rows={gates} active={chosen?.id} select={setEntry} />
               <EntryList label="MLIR called by this experiment" rows={definitions} active={chosen?.id} select={setEntry} />
               {chosen && <Details key={`${loaded.file.revision}:${chosen.id}`} entry={chosen} />}

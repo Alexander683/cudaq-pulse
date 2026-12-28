@@ -31,6 +31,7 @@ export const SECTION_NAV: Record<string, Array<{ id: string; label: string }>> =
   ],
   "/qec": [
     { id: "decoder", label: "Decoder health" },
+    { id: "detector-simulation", label: "Memory simulation" },
     { id: "detector-examples", label: "Detector examples" },
     { id: "telemetry", label: "Telemetry" },
     { id: "decoder-artifacts", label: "Artifacts" },

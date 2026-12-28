@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 module @storage_displacement attributes {pulse.control_system = #pulse.control_system<clock_period_fs = 1000000>, pulse.param_names = ["drive_amplitude"], pulse.quantum_system = #pulse.quantum_system<qudit_frequency_hz = [4.000000e+09]>, pulse.qudit_count = 1 : i64} {
   func.func @main() attributes {pulse.schedule_state = #pulse.schedule_state<timed>} {
     %cst = arith.constant 3.500000e-01 : f64

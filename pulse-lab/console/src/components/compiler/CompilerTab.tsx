@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-import type { KeyboardEvent, PointerEvent } from "react";
+import type { CSSProperties, KeyboardEvent, PointerEvent } from "react";
 import "../../pulse/monaco";
 import { useCompilerStore } from "../../stores/compilerStore";
 import { useCircuitStore } from "../../stores/circuitStore";
@@ -11,6 +11,7 @@ import ToolchainReadiness, { type ToolchainAccess } from "../../pulse/ToolchainR
 import SourceEditor, { GateSourceEditor, type SourceJump } from "./SourceEditor";
 import OutputPanel from "./OutputPanel";
 import CompilerToolbar from "./CompilerToolbar";
+import RustRecorderBuild from "./RustRecorderBuild";
 import WorkspaceFiles from "./WorkspaceFiles";
 import BrowserPulseControls from "./BrowserPulseControls";
 import CircuitBuilder from "./CircuitBuilder";
@@ -19,12 +20,18 @@ import { ExperimentDialog, NewSourceDialog } from "./ProjectAuthoring";
 import type { GeneratedRoutine } from "./authoring";
 import "./compiler.css";
 
+const BrowserPythonCompile = import.meta.env.VITE_PULSE_PYTHON_RUNTIME === "1"
+  ? lazy(() => import("./BrowserPythonCompile")) : undefined;
 const MIN_PANE_WIDTH = 300;
 const MIN_EDITOR_HEIGHT = 200;
 const MIN_BUILDER_HEIGHT = 200;
 const STACK_WIDTH = 650;
 const DEFAULT_HORIZONTAL = .5;
 const DEFAULT_VERTICAL = .4;
+const FILES_WIDTH_KEY = "pulse-console-compiler-files-width";
+const MIN_FILES_WIDTH = 160;
+const DEFAULT_FILES_WIDTH = 232;
+const MAX_FILES_WIDTH = 352;
 const stripButton = "rounded border border-[var(--border)] px-1.5 py-0.5 text-[10px] text-[var(--muted)] hover:text-[var(--text)]";
 
 function savedRatio(key: string, fallback: number) {
@@ -37,8 +44,17 @@ function savedRatio(key: string, fallback: number) {
   }
 }
 
-function clampRatio(value: number, min: number, max: number) {
+function clamp(value: number, min: number, max: number) {
   return Math.min(Math.max(value, min), Math.max(min, max));
+}
+
+function initialFilesWidth() {
+  try {
+    const width = Number(localStorage.getItem(FILES_WIDTH_KEY));
+    return width >= MIN_FILES_WIDTH && width <= MAX_FILES_WIDTH ? width : DEFAULT_FILES_WIDTH;
+  } catch {
+    return DEFAULT_FILES_WIDTH;
+  }
 }
 
 const CompilerTab = ({ active = true, toolchain, savedRevision }: {
@@ -100,12 +116,14 @@ const CompilerTab = ({ active = true, toolchain, savedRevision }: {
     navigate({ pathname: "/", search: intent.toString() }, { replace: true });
   }, [active, compiler.loading, compiler.recipe, navigate, search]);
   const containerRef = useRef<HTMLDivElement>(null);
+  const sidebarDrag = useRef({ x: 0, width: DEFAULT_FILES_WIDTH });
   const leftPaneRef = useRef<HTMLDivElement>(null);
   const explorerRef = useRef<HTMLDivElement>(null);
   const [dimensions, setDimensions] = useState({ width: 920, height: 600 });
   const [verticalBudget, setVerticalBudget] = useState(640);
   const [hSplitRatio, setHSplitRatio] = useState(() => savedRatio("pulse-console-compiler-horizontal", DEFAULT_HORIZONTAL));
   const [vSplitRatio, setVSplitRatio] = useState(() => savedRatio("pulse-console-compiler-vertical", DEFAULT_VERTICAL));
+  const [filesWidth, setFilesWidth] = useState(initialFilesWidth);
   const [dragging, setDragging] = useState(false);
   const stacked = dimensions.width < STACK_WIDTH * fontScale;
   const minPaneWidth = MIN_PANE_WIDTH * fontScale;
@@ -139,8 +157,9 @@ const CompilerTab = ({ active = true, toolchain, savedRevision }: {
     try {
       localStorage.setItem("pulse-console-compiler-horizontal", String(hSplitRatio));
       localStorage.setItem("pulse-console-compiler-vertical", String(vSplitRatio));
+      localStorage.setItem(FILES_WIDTH_KEY, String(filesWidth));
     } catch { /* Private browsing can block local storage. */ }
-  }, [hSplitRatio, vSplitRatio]);
+  }, [filesWidth, hSplitRatio, vSplitRatio]);
 
   const { compile, save, canCompile, compileKey, busy, dirty, lastAttempt, externalLine, text: sourceText } = compiler;
   const recipePath = compiler.recipe?.path ?? compiler.result?.run.recipe_path;
@@ -173,10 +192,10 @@ const CompilerTab = ({ active = true, toolchain, savedRevision }: {
   const split = useCallback((ratio: number, vertical: boolean) => {
     if (vertical) {
       const height = leftPaneRef.current?.clientHeight ?? MIN_BUILDER_HEIGHT + MIN_EDITOR_HEIGHT;
-      setVSplitRatio(clampRatio(ratio, MIN_BUILDER_HEIGHT / height, 1 - MIN_EDITOR_HEIGHT / height));
+      setVSplitRatio(clamp(ratio, MIN_BUILDER_HEIGHT / height, 1 - MIN_EDITOR_HEIGHT / height));
     } else {
       const width = containerRef.current?.clientWidth ?? STACK_WIDTH;
-      setHSplitRatio(clampRatio(ratio, minPaneWidth / width, 1 - minPaneWidth / width));
+      setHSplitRatio(clamp(ratio, minPaneWidth / width, 1 - minPaneWidth / width));
     }
   }, [minPaneWidth]);
 
@@ -200,8 +219,24 @@ const CompilerTab = ({ active = true, toolchain, savedRevision }: {
     const current = vertical ? actualVertical : actualHorizontal;
     split(event.key === "Home" ? 0 : event.key === "End" ? 1 : current + (event.key === increase ? .03 : -.03), vertical);
   };
-  const actualHorizontal = clampRatio(hSplitRatio, minPaneWidth / dimensions.width, 1 - minPaneWidth / dimensions.width);
-  const actualVertical = clampRatio(vSplitRatio, MIN_BUILDER_HEIGHT / dimensions.height, 1 - MIN_EDITOR_HEIGHT / dimensions.height);
+  const resizeFiles = (width: number) => setFilesWidth(Math.round(clamp(width, MIN_FILES_WIDTH, MAX_FILES_WIDTH)));
+  const startFilesDrag = (event: PointerEvent<HTMLDivElement>) => {
+    sidebarDrag.current = { x: event.clientX, width: filesWidth };
+    startDrag(event);
+  };
+  const dragFiles = (event: PointerEvent<HTMLDivElement>) => {
+    if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
+    resizeFiles(sidebarDrag.current.width + event.clientX - sidebarDrag.current.x);
+  };
+  const keyResizeFiles = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+    event.preventDefault();
+    if (event.key === "Home") resizeFiles(MIN_FILES_WIDTH);
+    else if (event.key === "End") resizeFiles(MAX_FILES_WIDTH);
+    else resizeFiles(filesWidth + (event.key === "ArrowRight" ? 16 : -16));
+  };
+  const actualHorizontal = clamp(hSplitRatio, minPaneWidth / dimensions.width, 1 - minPaneWidth / dimensions.width);
+  const actualVertical = clamp(vSplitRatio, MIN_BUILDER_HEIGHT / dimensions.height, 1 - MIN_EDITOR_HEIGHT / dimensions.height);
   const jump = useMemo(() => localJump ?? (externalLine ? { line: externalLine, sequence: 0 } : undefined), [localJump, externalLine]);
   const toggleBuilder = () => setBuilderActive(!builderActive);
   const closeAuthoring = () => setAuthoring(undefined);
@@ -228,6 +263,12 @@ const CompilerTab = ({ active = true, toolchain, savedRevision }: {
         {isPulse && <div className="flex flex-wrap gap-2">
           <button type="button" className="rounded-md border border-[var(--border)] px-3 py-1.5 text-xs hover:border-[var(--accent)]"
             aria-expanded={filesOpen} aria-controls="compiler-workspace-files" onClick={() => showFiles(open => !open)}>Workspace files</button>
+          {!browserRuntime && active && !compiler.snapshot && <RustRecorderBuild path={compiler.path} paths={compiler.paths}
+            drafts={compiler.draftPaths} onCreated={compiler.openCreatedSource} onOpen={compiler.selectPath} />}
+          {browserRuntime && BrowserPythonCompile && active && !compiler.snapshot && <Suspense fallback={null}>
+            <BrowserPythonCompile path={compiler.path} paths={compiler.paths} source={sourceText} loading={compiler.loading}
+              onCreated={compiler.openCreatedSource} onOpen={compiler.selectPath} />
+          </Suspense>}
           {hasPulseControls && <button type="button" className="rounded-md border border-[var(--border)] px-3 py-1.5 text-xs hover:border-[var(--accent)] aria-expanded:border-[var(--accent)] aria-expanded:text-[var(--accent)]"
             aria-expanded={pulseControlsOpen} aria-controls="browser-pulse-controls" disabled={compiler.loading}
             onClick={() => showPulseControls(open => !open)}>Pulse controls</button>}
@@ -258,12 +299,21 @@ const CompilerTab = ({ active = true, toolchain, savedRevision }: {
         <ToolchainReadiness path={compiler.recipe.path} revision={compiler.recipe.revision} action="compile" access={toolchain} />
       )}
 
-      <div className="compiler-workbench flex min-h-0 min-w-0 flex-1 gap-2">
-        {isPulse && filesOpen && <WorkspaceFiles paths={compiler.paths} experiments={compiler.allRecipes}
+      <div className="compiler-workbench flex min-h-0 min-w-0 flex-1 gap-2"
+        style={{ "--compiler-files-width": `${filesWidth}px` } as CSSProperties}>
+        {isPulse && filesOpen && <><WorkspaceFiles paths={compiler.paths} experiments={compiler.allRecipes}
           activePath={compiler.snapshot ? "" : compiler.path} activeExperiment={compiler.recipe?.path} drafts={compiler.draftPaths}
           onOpen={source => { if (source !== compiler.path || compiler.snapshot) compiler.selectPath(source); }}
           onExperiment={compiler.selectRecipe} onNew={() => setAuthoring({ type: "source" })} onClose={() => showFiles(false)}
-          onImport={(file, folder) => setAuthoring({ type: "source", imported: { file, folder } })} />}
+          onImport={(file, folder) => setAuthoring({ type: "source", imported: { file, folder } })} />
+          <div className="compiler-files-separator pulse-compiler-separator group -mx-1 hidden w-1.5 shrink-0 cursor-col-resize items-center justify-center rounded hover:bg-[var(--accent)]/30"
+            onPointerDown={startFilesDrag} onPointerMove={dragFiles} onLostPointerCapture={() => setDragging(false)}
+            onKeyDown={keyResizeFiles} onDoubleClick={() => setFilesWidth(DEFAULT_FILES_WIDTH)} tabIndex={0}
+            role="separator" aria-orientation="vertical" aria-label="Resize workspace files" aria-controls="compiler-workspace-files"
+            aria-valuemin={MIN_FILES_WIDTH} aria-valuemax={MAX_FILES_WIDTH} aria-valuenow={filesWidth}>
+            <div className="h-8 w-0.5 rounded-full bg-[var(--muted)]/30 transition-colors group-hover:bg-[var(--accent)]" />
+          </div>
+        </>}
         <div ref={containerRef} className="pulse-compiler-panes flex min-w-0 flex-1 overflow-hidden rounded-lg border border-[var(--border)]">
         <div ref={leftPaneRef} className="pulse-compiler-left flex min-w-0 flex-col overflow-hidden"
           style={stacked ? undefined : { width: `${actualHorizontal * 100}%` }}>

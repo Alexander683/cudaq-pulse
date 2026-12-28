@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Exercise saved visual programs against real Python and Rust Pulse runtimes."""
 
 import argparse
@@ -223,11 +226,28 @@ def assert_case(engine, case, runs):
             assert run["schedule"]["duration_ns"] == 72
         return "72 ns; two physical drives overlap and the following pulse starts at the join"
     if case == "waveforms":
+        outputs = {}
+        durations = [64] * 5 + [8]
         for language, run in runs.items():
             events = controller_drives(engine, run)
-            assert [event["duration_cycles"] for event in events] == [64] * 5 + [8], (language, events)
-            assert math.isfinite(engine.point(run)["metrics"]["population"])
-        return "six emitted drive waveforms including conditional-free composition and sampled-rate playback"
+            assert [event["duration_cycles"] for event in events] == durations, (language, events)
+            assert [event["waveform"]["shape"] for event in events] == [
+                "drag", "tanh_ramp", "gaussian_square", "add", "neg", "custom_samples",
+            ], language
+            envelopes = [event["samples"] for event in events]
+            for samples, duration in zip(envelopes, durations):
+                assert len(samples["re"]) == len(samples["im"]) == duration, (language, samples)
+            assert envelopes[-1] == {"re": [0, .05, .08, .1, .1, .08, .05, 0], "im": [0] * 8}, language
+            assert max(map(abs, envelopes[3]["im"])) > 0, language
+            outputs[language] = envelopes, engine.point(run)["metrics"]["population"]
+        python, python_population = outputs["python"]
+        rust, rust_population = outputs["rust"]
+        for index, (left, right) in enumerate(zip(python, rust)):
+            for quadrature in ("re", "im"):
+                assert all(math.isclose(a, b, rel_tol=0, abs_tol=1e-12)
+                           for a, b in zip(left[quadrature], right[quadrature])), (index, quadrature, left, right)
+        assert math.isclose(python_population, rust_population, rel_tol=0, abs_tol=1e-8)
+        return "all 328 complex samples across six waveforms match, including quadrature arithmetic and authored samples"
     if case == "frames":
         persisted = engine.call("read_run_visual", id=runs["python"]["id"])
         source_path = persisted["source"]
@@ -246,7 +266,7 @@ def assert_case(engine, case, runs):
             populations[language] = [row["metrics"]["population"] for row in run["results"]]
         difference = max(abs(python - rust) for python, rust in zip(populations["python"], populations["rust"]))
         assert difference < 1e-9, difference
-        return f"absolute + relative frame update, three bound sweep points, population delta {difference:.3g}"
+        return f"absolute and relative tone updates, three bound sweep points, population delta {difference:.3g}"
     if case == "repeat":
         for language, run in runs.items():
             starts = [event["start_cycles"] for event in controller_drives(engine, run)]
@@ -362,7 +382,7 @@ def assert_case(engine, case, runs):
             assert starts == [(0, 40), (40, 24)], (language, starts)
             assert math.isclose(exported[0]["amplitude"]["re"], 0.16)
             assert run["schedule"]["duration_ns"] == 32
-        return "same named target definition plays 20 ns of square drive before the caller’s 12 ns pulse"
+        return "same named target definition drives a 20 ns square pulse before the caller’s 12 ns pulse"
     if case == "scalar_expression":
         for language, run in runs.items():
             assert run["schedule"]["duration_ns"] == 48

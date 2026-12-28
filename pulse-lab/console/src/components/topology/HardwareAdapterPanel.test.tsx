@@ -1,0 +1,90 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+import { fireEvent, render, screen } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { expect, it, vi } from "vitest";
+import { rpc } from "../../pulse/rpc";
+import HardwareAdapterPanel from "./HardwareAdapterPanel";
+
+vi.mock("../../pulse/rpc", () => ({ rpc: vi.fn() }));
+
+it("captures a selected project's Python script in the saved adapter configuration", async () => {
+  const script = "instrument mock/adapter.py";
+  const python = "/scratch/project/.venv/bin/python";
+  const profile = { revision: "profile", python, adapters: {} };
+  const workspace = { root: "/scratch/project", name: "Partner integration", environment: {} };
+  const experiment = { path: "experiments/partner.lab.json", revision: "recipe",
+    recipe: { name: "Partner", target: "qpu", axes: [], routine: { kind: "rust", source: "kernels/rust.rs", entry: "run" } } };
+  const expected = { command: [python, script, "--offline"],
+    targets: ["qpu"], max_points: 1, max_shots: 1, dependencies: ["instrument mock/helper.py", script] };
+  vi.mocked(rpc).mockImplementation(async method => {
+    if (method === "hardware_adapters") return profile as never;
+    if (method === "list_files") return [{ path: script }, { path: "kernels/rust.rs" }] as never;
+    if (method === "save_hardware_adapter") return { ...profile, revision: "saved", adapters: { mock: expected } } as never;
+    throw new Error(method);
+  });
+
+  render(<MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+    <HardwareAdapterPanel workspace={workspace} experiment={experiment} />
+  </MemoryRouter>);
+  fireEvent.click(screen.getByRole("button", { name: "+ Add adapter" }));
+  const picker = await screen.findByRole("combobox", { name: "Workspace Python script" });
+  expect(screen.queryByRole("option", { name: "kernels/rust.rs" })).not.toBeInTheDocument();
+  fireEvent.change(picker, { target: { value: script } });
+  fireEvent.change(screen.getByRole("textbox", { name: "Adapter name" }), { target: { value: "mock" } });
+  fireEvent.change(screen.getByRole("textbox", { name: /Additional workspace files/ }), { target: { value: "instrument mock/helper.py" } });
+  fireEvent.click(screen.getByRole("button", { name: "+ Argument" }));
+  fireEvent.change(screen.getByRole("textbox", { name: "Argument 1" }), { target: { value: "--offline" } });
+  const useScript = screen.getByRole("button", { name: "Use script and capture file" });
+  fireEvent.click(useScript);
+  fireEvent.click(useScript);
+  fireEvent.click(screen.getByRole("button", { name: "Save adapter" }));
+
+  expect(await screen.findByText("Saved mock.")).toBeInTheDocument();
+  expect(rpc).toHaveBeenCalledWith("save_hardware_adapter", {
+    name: "mock", replace: false, revision: profile.revision, adapter: expected,
+  });
+  expect(rpc).not.toHaveBeenCalledWith("submit", expect.anything());
+});
+
+it("creates an editable Python adapter before registering it", async () => {
+  vi.mocked(rpc).mockClear();
+  const script = "adapters/partner-test.py";
+  const python = "/scratch/project/.venv/bin/python";
+  const profile = { revision: "profile", python, adapters: {} };
+  const adapter = { command: [python, script], targets: ["qpu"], max_points: 1, max_shots: 1, dependencies: [script] };
+  const workspace = { root: "/scratch/project", name: "Partner integration", environment: {} };
+  const experiment = { path: "experiments/partner.lab.json", revision: "recipe",
+    recipe: { name: "Partner", target: "qpu", axes: [], routine: { kind: "python", source: "routines/run.py", entry: "run" } } };
+  vi.mocked(rpc).mockImplementation(async method => {
+    if (method === "hardware_adapters") return profile as never;
+    if (method === "list_files") return [] as never;
+    if (method === "create_hardware_adapter_script") return { path: script } as never;
+    if (method === "save_hardware_adapter") return { ...profile, adapters: { "partner-test": adapter } } as never;
+    throw new Error(method);
+  });
+
+  render(<MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+    <HardwareAdapterPanel workspace={workspace} experiment={experiment} />
+  </MemoryRouter>);
+  fireEvent.click(screen.getByRole("button", { name: "+ Add adapter" }));
+  const name = await screen.findByRole("textbox", { name: "Adapter name" });
+  const create = screen.getByRole("button", { name: "Create Python adapter script" });
+  expect(create).toBeDisabled();
+  fireEvent.change(name, { target: { value: "partner-test" } });
+  fireEvent.click(create);
+  expect(await screen.findByRole("option", { name: script })).toBeInTheDocument();
+  expect(screen.getByRole("textbox", { name: "Executable" })).toHaveValue(python);
+  expect(screen.getByRole("textbox", { name: "Argument 1" })).toHaveValue(script);
+  expect(rpc).not.toHaveBeenCalledWith("save_hardware_adapter", expect.anything());
+
+  fireEvent.click(screen.getByRole("button", { name: "Save adapter" }));
+  expect(await screen.findByRole("link", { name: "Open Python source" })).toHaveAttribute(
+    "href", "/?source=adapters%2Fpartner-test.py",
+  );
+  expect(rpc).toHaveBeenCalledWith("save_hardware_adapter", {
+    name: "partner-test", adapter, revision: "profile", replace: false,
+  });
+  expect(rpc).not.toHaveBeenCalledWith("submit", expect.anything());
+});

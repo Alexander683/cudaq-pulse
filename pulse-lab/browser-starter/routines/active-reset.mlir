@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 module @active_reset attributes {pulse.control_system = #pulse.control_system<clock_period_fs = 500000>, pulse.quantum_system = #pulse.quantum_system<qudit_frequency_hz = [3884968867.2938495]>, pulse.qudit_count = 1 : i64} {
   func.func @main() attributes {pulse.schedule_state = #pulse.schedule_state<timed>} {
     %cst = arith.constant 0.13130586525163929 : f64

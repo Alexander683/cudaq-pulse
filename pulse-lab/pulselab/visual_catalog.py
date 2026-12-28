@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Editable operation signatures for the shared visual pulse program."""
 
 import copy
@@ -62,7 +65,7 @@ OPERATIONS = [
     op("drag", "DRAG drive", "Drive", [channel(["drive"]), DRIVE_TONE, *WAVEFORM_FIELDS, SIGMA, BETA]),
     op("tanh_ramp", "Tanh ramp", "Drive", [channel(DRIVE), DRIVE_TONE, *WAVEFORM_FIELDS, SIGMA]),
     op("gaussian_square", "Gaussian square drive", "Drive", [channel(DRIVE), DRIVE_TONE, *WAVEFORM_FIELDS, SIGMA, WIDTH]),
-    op("play", "Play waveform", "Drive", [channel(DRIVE), DRIVE_TONE, reference("waveform", "Waveform", "waveform", "")]),
+    op("drive_waveform", "Drive waveform", "Drive", [channel(DRIVE), DRIVE_TONE, reference("waveform", "Waveform", "waveform", "")]),
     op("pumped_coupling", "Cat two-photon pump", "Drive", [
        channel(["coupling"], "Pump coupling line"),
        field("storage", "Storage drive", "channel", "", channel_kinds=["drive"], unnamed=True),
@@ -70,7 +73,7 @@ OPERATIONS = [
        reference("waveform", "Pump envelope", "waveform", ""),
        reference("follower_waveform", "Buffer envelope", "waveform", "")],
        requires_profile="cudaq-pulse-0.35",
-       description="Align a Cat two-photon pump with its buffer drive. The pump follows the storage and buffer frames and the three lanes rejoin after the pulses."),
+       description="Align a Cat two-photon pump with its buffer drive. The pump follows the storage and buffer tone state, and the three lanes rejoin after the pulses."),
     op("calibrated_gate", "Calibrated gate", "Drive", [channel(["drive"]), field("gate", "Gate", "choice", "X90", choices=GATES), TRANSITION]),
     op("gaussian_area", "Gaussian rotation area", "Drive", [channel(["drive"]),
        field("mode", "Solve envelope", "choice", "duration", choices=["duration", "ceiling", "automatic"]),
@@ -94,10 +97,10 @@ OPERATIONS = [
        {**reference("right", "Second waveform", "waveform", ""), "show_when": {"action": ["add", "subtract", "multiply"]}},
        {**scalar("gain", "Real gain", 1.0), "show_when": {"action": ["scale"]}},
        {**scalar("gain_q", "Imaginary gain", 0.0), "show_when": {"action": ["scale"]}}]),
-    op("frequency", "Shift frequency", "Frames", [channel(TONE), DRIVE_TONE, scalar("hz", "Offset", 0.0, "Hz")]),
-    op("set_frequency", "Set frequency", "Frames", [channel(TONE), DRIVE_TONE, scalar("hz", "Frequency", 5.0e9, "Hz")]),
-    op("phase", "Shift phase", "Frames", [channel(TONE), DRIVE_TONE, scalar("radians", "Offset", 0.0, "rad")]),
-    op("set_phase", "Set phase", "Frames", [channel(TONE), DRIVE_TONE, scalar("radians", "Phase", 0.0, "rad")]),
+    op("frequency", "Shift frequency", "Tone state", [channel(TONE), DRIVE_TONE, scalar("hz", "Offset", 0.0, "Hz")]),
+    op("set_frequency", "Set frequency", "Tone state", [channel(TONE), DRIVE_TONE, scalar("hz", "Frequency", 5.0e9, "Hz")]),
+    op("phase", "Shift phase", "Tone state", [channel(TONE), DRIVE_TONE, scalar("radians", "Offset", 0.0, "rad")]),
+    op("set_phase", "Set phase", "Tone state", [channel(TONE), DRIVE_TONE, scalar("radians", "Phase", 0.0, "rad")]),
     op("wait", "Delay", "Timing", [channel(TIMED), time(default=16)]),
     op("sync", "Synchronize channels", "Timing", [channels()]),
     op("sequence", "Group operations", "Timing", regions=REGION,
@@ -125,7 +128,7 @@ OPERATIONS = [
        reference("weights_q", "Quadrature weights", "waveform", "", optional=True),
        scalar("offset_cycles", "Offset", 0, "cycles"),
        field("levels", "Discriminator coefficients", "json", LEVELS, editor="coefficient_rows", min_rows=2, max_rows=32)]),
-    op("expectation", "Simulation observation", "Simulation", [
+    op("expectation", "Expectation", "Simulation", [
        field("carrier", "Physical carrier", "integer", 0, min=0, max=1_000_000),
        field("operator", "Observable", "choice", "number", choices=["number", "parity"]),
        field("metric", "Metric name", "identifier", "observation")],

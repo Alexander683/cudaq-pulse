@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 import { scheduleEvents, showTimeline } from "./charts.js";
 
 const emptyProgram = name => ({version: 2, name, channels: [], parameters: [], operations: []});
@@ -31,12 +34,69 @@ const tileLabels = {
   variable_wait: "Runtime delay",
   move: "Move carriers",
   definition_call: "Call calibration",
-  expectation: "Observe",
+  expectation: "Expectation",
 };
 const arithmetic = new Map([
   ["+", {label: "Add", mark: "+"}], ["-", {label: "Subtract", mark: "−"}],
   ["*", {label: "Multiply", mark: "×"}], ["/", {label: "Divide", mark: "÷"}], ["neg", {label: "Negate", mark: "−"}],
 ]);
+
+const literalTimed = new Set(["square", "gaussian", "drag", "cosine", "tanh_ramp", "gaussian_square", "wait"]);
+const toneChanges = new Set(["frequency", "set_frequency", "phase", "set_phase"]);
+
+export function draftLaneTiming(items, channels, clock, describe, affected) {
+  const lanes = new Map(channels.map(channel => [channel.id, {end: 0, delay: undefined}]));
+  const waveforms = new Map();
+  const events = [];
+  const cycles = value => typeof value === "number" && Number.isSafeInteger(Math.round(value * clock))
+    ? Math.round(value * clock) : undefined;
+  for (const op of items) {
+    const profile = describe(op);
+    const duration = op.duration_ns ?? profile.fields.find(field => field.name === "duration_ns")?.default;
+    if (op.kind === "waveform") {
+      if (op.result && literalTimed.has(op.shape)) waveforms.set(op.result, cycles(duration));
+      continue;
+    }
+    if (["waveform_math", "round_period", "expectation"].includes(op.kind)) continue;
+    if (op.kind === "sync") {
+      const synchronized = (op.channels ?? []).map(channel => lanes.get(channel)).filter(Boolean);
+      const end = synchronized.every(lane => lane.end !== undefined) ? Math.max(0, ...synchronized.map(lane => lane.end)) : undefined;
+      for (const lane of synchronized) Object.assign(lane, {end, delay: undefined});
+      continue;
+    }
+    const lane = lanes.get(op.channel);
+    if (lane && toneChanges.has(op.kind)) {
+      lane.delay = undefined;
+      continue;
+    }
+    const literal = literalTimed.has(op.kind);
+    const envelope = ["play", "drive_waveform", "measure", "probe"].includes(op.kind);
+    const length = literal ? cycles(duration) : envelope ? waveforms.get(op.waveform) : undefined;
+    if (lane && length > 0 && lane.end !== undefined && Number.isSafeInteger(lane.end + length)) {
+      const priorDelay = lane.delay;
+      const width = op.kind === "gaussian_square" ? cycles(op.width_ns ?? 16) : undefined;
+      const resizable = literal && typeof duration === "number" && (op.kind !== "gaussian_square" || width !== undefined);
+      const start = lane.end;
+      events.push({op, start, length, priorDelay, resizable, width, name: profile.label});
+      lane.end += length;
+      lane.delay = op.kind === "wait" ? {op, start} : undefined;
+      continue;
+    }
+    for (const id of affected(op)) {
+      const item = lanes.get(id);
+      if (item) Object.assign(item, {end: undefined, delay: undefined});
+    }
+  }
+  return events;
+}
+
+export function snappedTiming(event, field, cycles) {
+  if (!Number.isSafeInteger(cycles)) throw new Error("Enter a finite time on the controller clock.");
+  if (field === "start") return Math.max(event.priorDelay ? event.priorDelay.start + 1 : event.start, cycles);
+  if (!event.resizable) return event.length;
+  if (event.width === undefined) return Math.max(1, cycles);
+  return event.width + 2 * Math.max(1, Math.round((cycles - event.width) / 2));
+}
 
 function isExpression(value) {
   return value !== null && typeof value === "object" && arithmetic.has(value.op);
@@ -187,6 +247,7 @@ export function installVisualEditor(root, hooks) {
   let refreshFlag = false;
   let phase = "";
   let generationRequest = 0;
+  let openRequest = 0;
   let disconnectWaveform = null;
   let disconnectSamplePreview = null;
   let embedded = false;
@@ -197,6 +258,7 @@ export function installVisualEditor(root, hooks) {
     browse: "operation", preview: null, previewKey: null, emitted: null, run: null, scheduleSelected: null,
     filter: "", collapsed: new Set(), libraryPath: "", libraryAlias: "",
     gridScope: "root", placing: null, outlineOpen: false, inspectorOpen: false, outputTab: "source",
+    boardView: "steps", timingClock: null, lastCompileClock: null,
   };
   const title = node("h2", "", "Pulse program");
   const location = node("p", "quiet mono");
@@ -250,7 +312,7 @@ export function installVisualEditor(root, hooks) {
   function revealOutput() {
     if (embedded) {
       outputDisclosure.open = true;
-      outputSummary.scrollIntoView?.({block: "nearest"});
+      window.scrollTo(0, 0);
     } else output.scrollIntoView?.({block: "nearest"});
   }
 
@@ -279,6 +341,7 @@ export function installVisualEditor(root, hooks) {
     if (phase) return;
     phase = text;
     renderTop();
+    if (state.boardView === "timing") renderLanes();
     try {
       await action();
     } catch (error) {
@@ -286,6 +349,7 @@ export function installVisualEditor(root, hooks) {
     } finally {
       phase = "";
       renderTop();
+      if (state.boardView === "timing") renderLanes();
     }
   }
 
@@ -702,6 +766,168 @@ export function installVisualEditor(root, hooks) {
     else (lanes.querySelector(".visual-add-operation:not(:disabled)") ?? lanes.querySelector(".visual-crumb"))?.focus();
   }
 
+  function timingContextKey() {
+    return JSON.stringify([state.language, state.saved?.path, visualContext?.(state.saved?.path)?.recipe_path]);
+  }
+
+  async function resolveTimingClock() {
+    const key = timingContextKey();
+    const request = {key, pending: true};
+    state.timingClock = request;
+    const path = visualContext?.(state.saved?.path)?.recipe_path;
+    const compiled = state.lastCompileClock?.key === key ? state.lastCompileClock.clock : undefined;
+    let clock;
+    try {
+      if (path) {
+        const {recipe} = await rpc("read_recipe", {path});
+        const options = recipe.routine?.options ?? {};
+        const language = options.language ?? state.language;
+        const profile = language === "mlir" ? options.target_profile : options.system_file ?? options.target_json;
+        if (options.control_composition) clock = compiled;
+        else if (profile) {
+          const file = await rpc("read_file", {path: profile});
+          clock = JSON.parse(file.text).clock_ghz ?? compiled;
+        } else clock = options.clock_ghz ?? compiled ?? (language === "mlir" ? 2 : undefined);
+      } else clock = compiled ?? (state.language === "mlir" ? 2 : undefined);
+    } catch { clock = compiled; }
+    if (state.timingClock !== request || timingContextKey() !== key) return;
+    state.timingClock = {key, clock: Number.isFinite(clock) && clock > 0 ? clock : undefined};
+    if (state.boardView === "timing") renderLanes();
+  }
+
+  function affectedTimingChannels(op, channels) {
+    const used = operationChannels(op, channels).map(channel => channel.id);
+    for (const region of regions(op)) {
+      for (const child of op[region.name] ?? []) used.push(...affectedTimingChannels(child, channels));
+    }
+    if (op.kind === "move" || op.kind === "include" && !used.length) return channels.map(channel => channel.id);
+    return used;
+  }
+
+  function updateTiming(context, row, field, next, clock, focus) {
+    if (state.snapshot || phase || scopeDetails(context.key).items !== context.items) return;
+    if (field === "start" ? next === row.start : next === row.length) return;
+    if (field === "duration") {
+      row.op.duration_ns = next / clock;
+    } else if (row.priorDelay) {
+      row.priorDelay.op.duration_ns = (next - row.priorDelay.start) / clock;
+    } else {
+      const index = context.items.indexOf(row.op);
+      if (index < 0) return;
+      const wait = initializeOperation(profiles.operations.get("wait"));
+      context.items.splice(index, 0, {...wait, channel: row.op.channel, duration_ns: (next - row.start) / clock});
+    }
+    state.selected = row.op.id;
+    dirty();
+    Array.from(lanes.querySelectorAll("[data-timing-control]")).find(control =>
+      control.dataset.timingControl === focus && control.dataset.operation === row.op.id)?.focus({preventScroll: true});
+  }
+
+  function renderTiming(context, channels) {
+    const view = node("div", "visual-timing");
+    const {clock, pending} = state.timingClock?.key === timingContextKey() ? state.timingClock : {};
+    if (!clock) {
+      view.append(node("p", "inline-status", pending ? "Reading the target clock…" : "Compile the selected experiment or attach a target profile to use its clock."));
+      return view;
+    }
+    const rows = draftLaneTiming(context.items, channels, clock, operationProfile, op => affectedTimingChannels(op, channels));
+    if (!rows.length) {
+      view.append(node("p", "inline-status", "Add a pulse with a literal duration to edit its timing here."));
+      return view;
+    }
+    const chart = node("div");
+    const controls = node("div", "visual-timing-controls");
+    const selected = rows.findIndex(row => row.op.id === state.selected);
+    const active = Math.max(0, selected);
+    const editable = !state.snapshot && !phase;
+    const tip = editable ? "Drag a pulse to move its start. Drag its end to resize. Use the fields for exact values." : "Recorded timing preview";
+    view.append(node("p", "quiet visual-timing-hint", `${clock} GHz · ${context.owner ? "Region timing" : "Draft timing"} · ${tip}`), chart, controls);
+    const current = rows[active];
+    const original = (row, field) => field === "start" ? row.start : row.length;
+    const editableField = (row, field) => editable && (field === "start" || row.resizable);
+    const commit = (row, field, value, focus) => updateTiming(context, row, field, snappedTiming(row, field, value), clock, focus);
+    for (const [field, label] of [["start", "Start (ns)"], ["duration", "Duration (ns)"]]) {
+      const input = textField(controls, label, original(current, field) / clock, value => {
+        if (!Number.isFinite(value) || value < 0) throw new Error("Enter a nonnegative time in nanoseconds.");
+        const snapped = snappedTiming(current, field, Math.round(value * clock));
+        input.value = snapped / clock;
+        commit(current, field, snapped, `field-${field}`);
+      }, {number: true, min: 0});
+      input.disabled = !editableField(current, field);
+      input.dataset.timingControl = `field-${field}`;
+      input.dataset.operation = current.op.id;
+      input.addEventListener("keydown", key => {
+        if (key.key === "Enter") { key.preventDefault(); input.blur(); }
+        if (key.key === "Escape") { input.value = original(current, field) / clock; input.setCustomValidity(""); }
+      });
+    }
+    const events = rows.map(({op, start, length, name}, index) => ({
+      index, name, kind: op.kind, lane: op.channel, start: start / clock, duration: length / clock, unit: "ns",
+    }));
+    const extent = Math.max(...events.map(event => event.start + event.duration)) * 1.25;
+    showTimeline(chart, events, active, index => selectOperation(rows[index].op), {extent, decorate: (event, bar, track, total, tier) => {
+      const row = rows[event.index];
+      bar.dataset.operation = row.op.id;
+      if (!editable) return;
+      bar.dataset.timingControl = "start";
+      const handle = row.resizable ? control("", () => {}, "visual-timing-handle") : null;
+      const percent = value => `${100 * value / (clock * total)}%`;
+      function preview(start, length) {
+        bar.style.setProperty("--event-start", percent(start));
+        bar.style.setProperty("--event-span", percent(length));
+        if (handle) handle.style.setProperty("--event-start", percent(start + length));
+      }
+      if (handle) {
+        handle.setAttribute("aria-label", `Resize ${row.name} on ${event.lane}`);
+        handle.title = "Drag to resize; arrow keys change the duration by one cycle";
+        handle.dataset.timingControl = "duration";
+        handle.dataset.operation = row.op.id;
+        handle.style.setProperty("--event-tier", tier);
+        track.append(handle);
+        preview(row.start, row.length);
+      }
+      for (const [control, field] of [[bar, "start"], [handle, "duration"]]) {
+        if (!control) continue;
+        let gesture;
+        control.addEventListener("pointerdown", pointer => {
+          if (pointer.button !== 0 || !pointer.isPrimary) return;
+          gesture = {id: pointer.pointerId, x: pointer.clientX, width: track.getBoundingClientRect().width, value: original(row, field)};
+          control.setPointerCapture(pointer.pointerId);
+        });
+        control.addEventListener("pointermove", pointer => {
+          if (gesture?.id !== pointer.pointerId || !gesture.width) return;
+          const delta = pointer.clientX - gesture.x;
+          if (!gesture.moved && Math.abs(delta) < 3) return;
+          gesture.moved = true;
+          gesture.value = snappedTiming(row, field, original(row, field) + Math.round(delta * total * clock / gesture.width));
+          preview(field === "start" ? gesture.value : row.start, field === "duration" ? gesture.value : row.length);
+        });
+        control.addEventListener("pointerup", pointer => {
+          if (gesture?.id !== pointer.pointerId) return;
+          const {moved, value} = gesture;
+          gesture = undefined;
+          if (!moved) return;
+          control.addEventListener("click", click => click.stopImmediatePropagation(), {capture: true, once: true});
+          commit(row, field, value, field);
+        });
+        const cancel = () => {
+          if (!gesture) return;
+          gesture = undefined;
+          preview(row.start, row.length);
+        };
+        control.addEventListener("pointercancel", cancel);
+        control.addEventListener("lostpointercapture", cancel);
+        control.addEventListener("keydown", key => {
+          if (key.key !== "ArrowLeft" && key.key !== "ArrowRight" || key.altKey || key.ctrlKey || key.metaKey) return;
+          key.preventDefault();
+          key.stopPropagation();
+          commit(row, field, original(row, field) + (key.key === "ArrowRight" ? 1 : -1) * (key.shiftKey ? 10 : 1), field);
+        });
+      }
+    }});
+    return view;
+  }
+
   function channelFields(profile) {
     return profile.fields.filter(field => field.type === "channel" || field.type === "channels");
   }
@@ -865,7 +1091,13 @@ export function installVisualEditor(root, hooks) {
     }, "button small subtle visual-inspector-toggle");
     toggle.setAttribute("aria-controls", inspector.id);
     toggle.setAttribute("aria-expanded", String(state.inspectorOpen));
-    const add = control("Add operation", () => showPalette(context.key), "button small visual-add-operation");
+    const add = control("Add operation", () => {
+      if (state.boardView === "timing") {
+        state.boardView = "steps";
+        renderLanes();
+      }
+      showPalette(context.key);
+    }, "button small visual-add-operation");
     add.disabled = Boolean(state.snapshot);
     add.setAttribute("aria-expanded", String(!hiddenPalette.hidden));
     add.setAttribute("aria-controls", hiddenPalette.id);
@@ -873,8 +1105,28 @@ export function installVisualEditor(root, hooks) {
 
     const quickBar = node("div", "visual-quickbar");
     quickBar.setAttribute("aria-label", "Quick operations");
-    if (embedded && !state.snapshot) quickBar.append(node("span", "visual-tool-label", "Pulses"));
-    if (!state.snapshot) for (const entry of quickOperations) {
+    const editingTime = !state.snapshot && state.boardView === "timing";
+    if (!state.snapshot) {
+      const modes = node("div", "visual-board-modes");
+      modes.setAttribute("role", "group");
+      modes.setAttribute("aria-label", "Program view");
+      for (const [value, name] of [["steps", "Steps"], ["timing", "Timing"]]) {
+        const mode = control(name, () => {
+          state.boardView = value;
+          state.placing = null;
+          hiddenPalette.hidden = true;
+          if (value === "timing") void resolveTimingClock();
+          renderLanes();
+          lanes.querySelector(`[data-board-view="${value}"]`)?.focus({preventScroll: true});
+        }, "button small subtle");
+        mode.dataset.boardView = value;
+        mode.setAttribute("aria-pressed", String(state.boardView === value));
+        modes.append(mode);
+      }
+      quickBar.append(modes);
+    }
+    if (embedded && !state.snapshot && !editingTime) quickBar.append(node("span", "visual-tool-label", "Pulses"));
+    if (!state.snapshot && !editingTime) for (const entry of quickOperations) {
       const profile = profiles.operations.get(entry.kind);
       if (!profile) continue;
       const pick = control(entry.label, () => {
@@ -901,6 +1153,15 @@ export function installVisualEditor(root, hooks) {
       quickBar.append(boardActions);
       toolbar.hidden = context.key === "root";
       hint.hidden = !placing;
+    }
+    if (editingTime) {
+      const clockKey = timingContextKey();
+      if (state.timingClock?.key !== clockKey) {
+        state.timingClock = {key: clockKey, pending: true};
+        queueMicrotask(() => { if (state.boardView === "timing" && timingContextKey() === clockKey) void resolveTimingClock(); });
+      }
+      lanes.replaceChildren(toolbar, quickBar, hiddenPalette, renderTiming(context, channels));
+      return;
     }
     quickBar.append(hint);
 
@@ -2047,7 +2308,11 @@ export function installVisualEditor(root, hooks) {
         ch.id = label;
         dirty();
       });
-      for (const field of profiles.channels.get(ch.kind)?.fields ?? []) renderField(fields, field, ch, value => { ch[field.name] = value; dirty(); });
+      for (const field of profiles.channels.get(ch.kind)?.fields ?? []) {
+        const update = value => { ch[field.name] = value; dirty(); };
+        if (ch.kind === "broadcast_drive" && field.name === "carriers") renderBroadcastMembers(fields, ch.carriers, update);
+        else renderField(fields, field, ch, update);
+      }
       const remove = control("Remove channel", () => {
         if (rewriteReferences(ch.id, null, ["channel", "channels"])) {
           report("Change the operations that still use " + ch.id + " before removing it.", true);
@@ -2067,6 +2332,32 @@ export function installVisualEditor(root, hooks) {
       dirty();
     }));
     target.append(group, footer);
+  }
+
+  function renderBroadcastMembers(parent, value, update) {
+    const members = Array.isArray(value) ? value : [];
+    const group = node("fieldset", "visual-field visual-channel-choice visual-broadcast-members");
+    group.append(node("legend", "", "Member carriers"));
+    members.forEach((member, index) => {
+      const row = node("div", "visual-broadcast-member");
+      textField(row, "Carrier " + (index + 1), member, next => {
+        if (!Number.isSafeInteger(next)) throw new Error("Enter a whole carrier ID.");
+        if (members.some((other, position) => index !== position && other === next)) throw new Error("Each carrier must be distinct.");
+        update(members.map((other, position) => position === index ? next : other));
+      }, {number: true, integer: true, min: 0, max: 1_000_000});
+      const remove = control("Remove", () => update(members.filter((_member, position) => position !== index)), "link-button");
+      remove.disabled = members.length <= 2;
+      remove.setAttribute("aria-label", `Remove carrier ${member}`);
+      row.append(remove);
+      group.append(row);
+    });
+    group.append(control("Add carrier", () => {
+      const used = new Set(members);
+      let next = 0;
+      while (used.has(next)) next++;
+      update([...members, next]);
+    }));
+    parent.append(group);
   }
 
   function renderParameters(target) {
@@ -2336,6 +2627,11 @@ export function installVisualEditor(root, hooks) {
     const request = ++generationRequest;
     const program = state.program;
     const activeKey = key();
+    if (!passive && state.preview && state.previewKey === activeKey) {
+      state.outputTab = "source";
+      renderOutput();
+      revealOutput();
+    }
     const graph = state.saved?.path;
     const context = visualContext?.(graph);
     const preview = await rpc("generate_visual", {language: state.language, program: copy(program),
@@ -2498,9 +2794,12 @@ export function installVisualEditor(root, hooks) {
     }
     if (!sourceMap && run.visual_source) sourceMap = (await rpc("read_run_visual", {id: run.id})).source_map;
     state.run = {...run, visualMap: sourceMap, stale: compiledKey !== key()};
+    const clock = run.schedule?.clock_ghz ?? run.results?.[0]?.schedule?.clock_ghz;
+    if (!state.run.stale && Number.isFinite(clock)) state.lastCompileClock = {key: timingContextKey(), clock};
     state.scheduleSelected = null;
     state.outputTab = "schedule";
     renderOutput();
+    if (state.boardView === "timing") void resolveTimingClock();
     if (!embedded) revealOutput();
     report("Recorded compile " + String(run.id).slice(0, 12) + ".");
     await refresh();
@@ -2508,6 +2807,7 @@ export function installVisualEditor(root, hooks) {
   }
 
   function prepareProgram(name) {
+    openRequest++;
     state.program = emptyProgram(name);
     state.saved = null;
     state.snapshot = null;
@@ -2517,6 +2817,8 @@ export function installVisualEditor(root, hooks) {
     state.scope = "root";
     state.gridScope = "root";
     state.placing = null;
+    state.boardView = "steps";
+    state.timingClock = null;
     state.outlineOpen = false;
     state.inspectorOpen = false;
     state.outputTab = "source";
@@ -2559,6 +2861,8 @@ export function installVisualEditor(root, hooks) {
       }
       catalog = result;
       profiles = {channels: new Map(catalog.channels.map(ch => [ch.kind, ch])), operations: new Map(catalog.operations.map(op => [op.kind, op]))};
+      const driveWaveform = profiles.operations.get("drive_waveform");
+      if (driveWaveform) profiles.operations.set("play", driveWaveform);
     }).finally(() => { pendingCatalog = null; });
     return pendingCatalog;
   }
@@ -2583,10 +2887,20 @@ export function installVisualEditor(root, hooks) {
   }
 
   async function open(path, {force = false, snapshot = null, operation = null, run = null} = {}) {
+    const request = ++openRequest;
     if (!snapshot && !state.snapshot && state.saved?.path === path && !force) { render(); return; }
     if (state.dirty && !window.confirm("Discard unsaved visual program edits?")) return;
+    const previousProgram = JSON.stringify(state.program);
     await ensureCatalog();
     const saved = snapshot ? await rpc("read_run_visual", {id: snapshot}) : await rpc("read_visual", {path});
+    const capturedSource = snapshot && saved.source
+      ? await rpc("read_snapshot_file", {id: snapshot, path: saved.source})
+      : null;
+    if (request !== openRequest) return;
+    if (state.dirty && JSON.stringify(state.program) !== previousProgram) {
+      report("The graph changed while opening another program. Save your edits before switching.", true);
+      return;
+    }
     prepareProgram(saved.program.name);
     state.saved = saved;
     state.snapshot = snapshot;
@@ -2600,10 +2914,9 @@ export function installVisualEditor(root, hooks) {
     }
     state.dirty = false;
     if (snapshot) {
-      if (saved.source) {
-        const source = await rpc("read_snapshot_file", {id: snapshot, path: saved.source});
+      if (capturedSource) {
         state.language = saved.language ?? state.language;
-        state.preview = {text: source.text, source_map: saved.source_map};
+        state.preview = {text: capturedSource.text, source_map: saved.source_map};
         state.previewKey = key();
       }
       if (run) state.run = {...run, visualMap: saved.source_map};
@@ -2616,10 +2929,13 @@ export function installVisualEditor(root, hooks) {
 
   async function detectChanges() {
     if (!state.saved || state.snapshot || refreshFlag || phase) return;
+    const request = openRequest;
+    const current = state.saved;
     refreshFlag = true;
     try {
-      const saved = await rpc("read_visual", {path: state.saved.path});
-      if (saved.revision !== state.saved.revision) {
+      const saved = await rpc("read_visual", {path: current.path});
+      if (request !== openRequest || current !== state.saved || phase) return;
+      if (saved.revision !== current.revision) {
         if (state.dirty) report("The visual file changed on disk. Keep this draft or reload the saved file before continuing.", true);
         else await open(saved.path, {force: true});
       }

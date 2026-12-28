@@ -1,4 +1,7 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -70,5 +73,53 @@ describe("calibration database workspace view", () => {
     fireEvent.click(screen.getByRole("button", { name: "x_q13 Unbound template" }));
     expect(screen.getByLabelText("Stored Pulse MLIR").textContent).toBe(systemFile.calibrations.definitions.x_q13.join("\n"));
     expect(screen.getByText('calibrations.definitions["x_q13"]')).toBeInTheDocument();
+  });
+
+  it("keeps a measured curve draft when an external edit changes the recipe revision", async () => {
+    const path = "devices/surface17-system.json";
+    const recipePath = "experiments/gate.lab.json";
+    const recipe = { name: "Calibrated Gaussian", target: "surface17", axes: [], routine: {
+      kind: "visual", source: "visual/gate.pulse.json",
+      options: { language: "mlir", target_profile: path, area_drives: { 13: { rate_rad_per_ns: 0.6 } } },
+    } };
+    const updated = vi.fn();
+    let revision = "old";
+    vi.mocked(rpc).mockImplementation(async (method, params) => {
+      switch (method) {
+        case "list_recipes": return [{ name: recipe.name, path: recipePath }] as never;
+        case "list_files": return [{ path, size: 5427 }] as never;
+        case "read_recipe": return { path: recipePath, revision, recipe } as never;
+        case "read_file": return { path, text: JSON.stringify(systemFile), revision: "profile" } as never;
+        case "read_visual": return { program: { channels: [{ id: "drive", kind: "drive", carrier: 0 }] } } as never;
+        case "write_recipe": {
+          if (params?.revision !== revision) throw new Error("The experiment changed. Reload it.");
+          return { path: recipePath, revision: "saved", recipe: params.recipe } as never;
+        }
+        default: throw new Error(method);
+      }
+    });
+    render(<MemoryRouter initialEntries={["/calibration?carrier=0"]} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+      <CalibrationDatabase workspace={{ name: "Device lab", root: "/lab", default_recipe: recipePath, environment: {} }} onRecipeSaved={updated} />
+    </MemoryRouter>);
+    const heading = await screen.findByText("Measured Rabi response · q0");
+    fireEvent.click(heading);
+    const samples = screen.getByLabelText("Measured samples");
+    fireEvent.change(samples, { target: { value: "0, 0\n0.1, 0.08" } });
+    revision = "external";
+    fireEvent.click(screen.getByRole("button", { name: "Save curve to experiment" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("The experiment changed");
+    expect(samples).toHaveValue("0, 0\n0.1, 0.08");
+    expect(updated).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Reload sources" }));
+    await waitFor(() => expect(vi.mocked(rpc).mock.calls.filter(([method]) => method === "read_recipe")).toHaveLength(2));
+    fireEvent.click(screen.getByRole("button", { name: "Save curve to experiment" }));
+    expect(await screen.findByText("Saved q0 drive calibration to Calibrated Gaussian.")).toBeInTheDocument();
+    expect(rpc).toHaveBeenCalledWith("write_recipe", { path: recipePath, revision: "external", recipe: {
+      ...recipe, routine: { ...recipe.routine, options: { ...recipe.routine.options, area_drives: {
+        0: { response_curve: [[0, 0], [0.1, 0.08]] }, 13: { rate_rad_per_ns: 0.6 },
+      } } },
+    } });
+    expect(updated).toHaveBeenCalledOnce();
   });
 });

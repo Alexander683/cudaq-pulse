@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Bundled, simulator-only starting projects for the shipped Pulse QPU families."""
 
 from __future__ import annotations
@@ -47,7 +50,7 @@ STARTERS = (
     Starter("cat-qubits", "Cat Qubits", "Sweep a resonant drive on the cat’s storage mode.", "Storage-mode displacement · Python"),
 )
 
-TOOLCHAIN_PATHS = ("python", "capi_library", "rust_crate", "cargo", "cargo_home", "cargo_target_dir")
+TOOLCHAIN_PATHS = ("python", "qec_python", "capi_library", "rust_crate", "cargo", "cargo_home", "cargo_target_dir")
 
 
 def read_toolchain(path: Path | None) -> dict:
@@ -64,8 +67,10 @@ def read_toolchain(path: Path | None) -> dict:
         if field not in environment:
             continue
         value = string(environment[field], f"Starter environment {field}")
-        if field not in ("python", "cargo") or "/" in value or value.startswith("~"):
-            environment[field] = str((source.parent / Path(value).expanduser()).resolve())
+        if field not in ("python", "qec_python", "cargo") or "/" in value or value.startswith("~"):
+            executable = source.parent / Path(value).expanduser()
+            # A QEC virtual environment may use a symlink to its base Python.
+            environment[field] = str(executable if field == "qec_python" else executable.resolve())
     return environment
 
 

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 import { useMemo, useState } from "react";
 import { formatValue, record, scalar, type RecordedArtifact } from "./recordedTypes";
 

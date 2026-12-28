@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Inspect the selected recipe's toolchain without launching it."""
 
 from __future__ import annotations
@@ -34,8 +37,8 @@ def worker_profile(profile, root):
     return selected
 
 
-def python_command(profile, root):
-    python = profile.get("python", sys.executable)
+def python_command(profile, root, *, interpreter="python"):
+    python = profile.get(interpreter, profile.get("python", sys.executable))
     return str(root / Path(python).expanduser()) if "/" in python else python
 
 

@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Verify automatic DRAG with native CUDA-Q Pulse 0.35 calibration and sampled I/Q."""
 
 import argparse

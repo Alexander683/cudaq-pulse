@@ -1,4 +1,9 @@
 /*
+ * SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/*
  * Shared light-theme overrides for Tailwind dark-mode utilities.
  * Imported after theme files so these rules win over hardcoded dark-mode classes.
  * Scoped to all light themes via :is().

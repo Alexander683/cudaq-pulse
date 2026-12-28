@@ -10,12 +10,14 @@ interface LayoutFrameProps {
   toolbarAction?: ReactNode;
   inspector?: ReactNode;
   detectorExamples?: boolean;
+  detectorSimulation?: boolean;
 }
 
-const LayoutFrame = ({ children, toolbarAction, inspector, detectorExamples }: LayoutFrameProps) => {
+const LayoutFrame = ({ children, toolbarAction, inspector, detectorExamples, detectorSimulation }: LayoutFrameProps) => {
   const { pathname, search, hash } = useLocation();
   const sections = (SECTION_NAV[pathname] ?? []).filter(section =>
     (section.id !== "detector-examples" || detectorExamples) &&
+    (section.id !== "detector-simulation" || detectorSimulation) &&
     (!browserRuntime || section.id !== "adapters"));
 
   useEffect(() => {

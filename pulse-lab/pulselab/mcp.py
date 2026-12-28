@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """MCP stdio tools for a local Pulse Lab service."""
 
 import json
@@ -31,7 +34,8 @@ TOOLS = [
     tool("read_visual", "Read a saved visual program and its exact revision.", {"path": STRING}, ("path",)),
     tool("read_run_visual", "Read the visual program captured for a historical run.", {"id": STRING}, ("id",)),
     tool("generate_visual", "Inspect Python, Rust, or Pulse MLIR from a visual program without writing a file.",
-         {"language": {"enum": ["python", "rust", "mlir"]}, "program": OBJECT}, ("language", "program")),
+         {"language": {"enum": ["python", "rust", "mlir"]}, "program": OBJECT,
+          "graph_path": STRING, "recipe_path": STRING}, ("language", "program")),
     tool("validate", "Validate a recipe and show its sweep shape.", {"path": STRING, "recipe": OBJECT}),
     tool("list_runs", "List runs and their state."),
     tool("get_run", "Read recorded results and artifacts for a run.", {"id": STRING}, ("id",)),

@@ -1,9 +1,14 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 import { useEffect, useId, useRef, useState } from "react";
 import Panel from "../components/common/Panel";
 import { rpc } from "./rpc";
 import { type WorkspaceEntry, workspaceUrl } from "./Workspace";
 import { browserRuntime } from "./runtimeMode";
 import BrowserWorkspaceManager from "./browser/BrowserWorkspaceManager";
+import LocalWorkspaceImport from "./LocalWorkspaceImport";
+import WorkspaceDownload from "./WorkspaceDownload";
 
 const input = "w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-sm text-[var(--text)]";
 const action = "rounded-md border border-[var(--border)] px-3 py-2 text-xs font-semibold text-[var(--text)] hover:bg-[var(--panel)] disabled:opacity-50";
@@ -38,6 +43,7 @@ export default function WorkspacePicker({ entries, currentRoot, onChanged }: Wor
   const [root, setRoot] = useState("");
   const [name, setName] = useState("");
   const busy = opening !== undefined;
+  const current = entries.find(entry => entry.root === currentRoot);
 
   useEffect(() => {
     mounted.current = true;
@@ -116,8 +122,10 @@ export default function WorkspacePicker({ entries, currentRoot, onChanged }: Wor
           </ul>
         )}
       </section>
+      {browserRuntime && current?.starter && <WorkspaceDownload project={current} className={action} disabled={busy} />}
       {browserRuntime ? <BrowserWorkspaceManager entries={entries} currentRoot={currentRoot} onChanged={onChanged} disabled={busy} /> :
       <div className={entries.length ? "grid items-start gap-4 lg:grid-cols-2" : "grid max-w-2xl"}>
+        <div className="grid min-w-0 gap-3">
         <details className="min-w-0 rounded-lg border border-[var(--border)] bg-[var(--panel)] px-4">
           <summary className="cursor-pointer py-4 text-sm font-semibold">Open or initialize a project folder</summary>
           <form onSubmit={openProject} className="grid gap-3">
@@ -158,6 +166,8 @@ export default function WorkspacePicker({ entries, currentRoot, onChanged }: Wor
             </button>
           </form>
         </details>
+          <LocalWorkspaceImport entries={entries} currentRoot={currentRoot} disabled={busy} />
+        </div>
         {entries.length > 0 && (
           <Panel title="Recent workspaces">
             <ul className="grid gap-1">
@@ -185,6 +195,9 @@ export default function WorkspacePicker({ entries, currentRoot, onChanged }: Wor
                         {details}
                       </a>
                     )}
+                    {current && <div className="px-3 pb-2">
+                      <WorkspaceDownload project={project} className={action} disabled={busy} />
+                    </div>}
                   </li>
                 );
               })}

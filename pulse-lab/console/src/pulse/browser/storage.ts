@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 function result<T>(request: IDBRequest<T>): Promise<T> {
   return new Promise((resolve, reject) => {
     request.onsuccess = () => resolve(request.result);
@@ -10,6 +13,9 @@ const database = () => {
   request.onupgradeneeded = () => request.result.createObjectStore("documents");
   return result(request);
 };
+
+type WorkspaceFile = { path: string; revision: string };
+type ExpectedFile = { path: string; revision: string | null; conflict: () => never };
 
 export class BrowserStore {
   private readonly connection = database();
@@ -32,6 +38,16 @@ export class BrowserStore {
     const db = await this.connection;
     const prefix = this.prefix + directory;
     return result(db.transaction("documents").objectStore("documents").getAll(IDBKeyRange.bound(prefix, prefix + "\uffff")));
+  }
+
+  async projectSnapshot<T, F>(id: string): Promise<[T | undefined, F[]]> {
+    const db = await this.connection;
+    const store = db.transaction("documents").objectStore("documents");
+    const files = this.base + id + "\0file/";
+    return Promise.all([
+      result<T | undefined>(store.get(this.base + "workspace/" + id)),
+      result<F[]>(store.getAll(IDBKeyRange.bound(files, files + "\uffff"))),
+    ]);
   }
 
   private async write<T>(apply: (store: IDBObjectStore) => Promise<T> | T): Promise<T> {
@@ -68,16 +84,41 @@ export class BrowserStore {
     });
   }
 
-  writeFiles<T extends { path: string; revision: string }>(
-    expected: Array<{ path: string; revision: string | null; conflict: () => never }>, files: T[],
-  ) {
+  private async replaceFiles(store: IDBObjectStore, expected: ExpectedFile[], files: WorkspaceFile[]) {
+    const saved = await Promise.all(expected.map(input => result<WorkspaceFile | undefined>(store.get(this.prefix + "file/" + input.path))));
+    expected.forEach((input, index) => {
+      if ((saved[index]?.revision ?? null) !== input.revision) input.conflict();
+    });
+    for (const file of files) store.put(file, this.prefix + "file/" + file.path);
+  }
+
+  writeFiles<T extends WorkspaceFile>(expected: ExpectedFile[], files: T[]) {
     return this.write(async store => {
       await this.requireWorkspace(store);
-      const saved = await Promise.all(expected.map(input => result<T | undefined>(store.get(this.prefix + "file/" + input.path))));
-      expected.forEach((input, index) => {
-        if ((saved[index]?.revision ?? null) !== input.revision) input.conflict();
+      await this.replaceFiles(store, expected, files);
+    });
+  }
+
+  updateWithFiles<T, F extends WorkspaceFile>(
+    key: string, change: (current: T | undefined) => T, expected: ExpectedFile[], files: F[],
+  ): Promise<T> {
+    return this.write(async store => {
+      await this.requireWorkspace(store);
+      const entry = change(await result(store.get(this.prefix + key)));
+      await this.replaceFiles(store, expected, files);
+      store.put(entry, this.prefix + key);
+      return entry;
+    });
+  }
+
+  seedFiles<T extends { path: string }>(files: T[]) {
+    return this.write(async store => {
+      await this.requireWorkspace(store);
+      const keys = files.map(file => this.prefix + "file/" + file.path);
+      const records = await Promise.all(keys.map(key => result(store.get(key))));
+      files.forEach((file, index) => {
+        if (records[index] === undefined) store.add(file, keys[index]);
       });
-      for (const file of files) store.put(file, this.prefix + "file/" + file.path);
     });
   }
 
@@ -85,6 +126,16 @@ export class BrowserStore {
     return this.write(store => {
       store.add(entry, `${this.base}workspace/${entry.id}`);
       for (const file of files) store.add(file, `${this.base}${entry.id}\0file/${file.path}`);
+    });
+  }
+
+  saveRecording<T>(id: string, metadata: T, artifact: { text: string; revision: string }) {
+    return this.write(async store => {
+      await this.requireWorkspace(store);
+      const key = this.prefix + "archive/" + id;
+      if (await result(store.get(key))) return;
+      store.add(metadata, key);
+      store.add(artifact, this.prefix + "archive-artifact/" + id);
     });
   }
 

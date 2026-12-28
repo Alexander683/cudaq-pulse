@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Common visual programs used independently of either language emitter."""
 
 
@@ -46,10 +49,10 @@ def waveform_program():
         node("difference", "waveform_math", result="difference", left="gauss", right="cos", action="subtract"),
         node("product", "waveform_math", result="product", left="difference", right="cos", action="multiply"),
         node("flip", "waveform_math", result="flipped", left="product", action="negate"),
-        node("play_mix", "play", channel="q0", waveform="iqpulse"),
-        node("play_flipped", "play", channel="q0", waveform="flipped"),
+        node("drive_mix", "drive_waveform", channel="q0", waveform="iqpulse"),
+        node("drive_flipped", "drive_waveform", channel="q0", waveform="flipped"),
         node("samples", "waveform", shape="samples", result="samples", samples=[0, .05, .08, .1, .1, .08, .05, 0], sample_rate_ghz=2.0),
-        node("play_samples", "play", channel="q0", waveform="samples"),
+        node("drive_samples", "drive_waveform", channel="q0", waveform="samples"),
     ])
 
 

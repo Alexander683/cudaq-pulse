@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 // Named Surface-17 definition used interchangeably by the test frontends.
 module attributes {pulse.control_system = #pulse.control_system<clock_period_fs = 500000>,
                    pulse.param_names = ["amplitude"]} {

@@ -1,3 +1,8 @@
+/*
+ * SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 .visual-toolbar {
   min-height: 54px;
   padding: 8px 12px;
@@ -37,6 +42,32 @@
 .visual-crumb { padding: 0; border: 0; background: transparent; text-align: left; }
 .visual-crumb:hover { color: var(--accent); }
 .visual-board-actions { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.visual-board-modes { display: flex; gap: 2px; }
+.visual-board-modes button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+.visual-timing { min-width: 0; padding: 8px; }
+.visual-timing-hint { margin: 2px 0 8px; font-size: 11px; }
+.visual-timing-controls { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 8px; }
+.visual-timing-controls input { max-width: 115px; }
+.visual-timing .pulse-event[data-timing-control="start"] { cursor: grab; touch-action: none; }
+.visual-timing .pulse-event[data-timing-control="start"]:active { cursor: grabbing; }
+.visual-timing-handle {
+  position: absolute;
+  z-index: 4;
+  top: calc(4px + var(--event-tier, 0) * var(--lane-row));
+  left: clamp(5px, var(--event-start), calc(100% - 5px));
+  transform: translateX(-50%);
+  width: 11px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: var(--panel);
+  color: var(--muted);
+  cursor: ew-resize;
+  touch-action: none;
+}
+.visual-timing-handle::before { content: ""; display: block; height: 8px; margin: auto 3px; border-inline: 1px solid currentColor; }
+.visual-timing-handle:hover, .visual-timing-handle:focus-visible { border-color: var(--accent); color: var(--accent); }
 .visual-add-operation { color: var(--accent); }
 .visual-quickbar {
   min-height: 41px;
@@ -233,7 +264,7 @@ button.visual-lane-name:hover { background: var(--active); }
 .visual-board-footer .quiet { font-size: 11px; }
 #visual-view [data-family] { --visual-family: var(--accent); }
 #visual-view :is([data-family="Acquisition"], [data-family="Feedback"], [data-family="readout"]) { --visual-family: var(--purple); }
-#visual-view :is([data-family="Frames"], [data-family="Waveforms"], [data-family="Classical links"], [data-family="link"]) { --visual-family: var(--blue); }
+#visual-view :is([data-family="Tone state"], [data-family="Waveforms"], [data-family="Classical links"], [data-family="link"]) { --visual-family: var(--blue); }
 #visual-view :is([data-family="Timing"], [data-family="coupling"], [data-family="Motion"], [data-family="move"]) { --visual-family: var(--orange); }
 #visual-view [data-family="Reusable blocks"] { --visual-family: var(--blue); }
 .visual-empty { padding: 12px; }
@@ -288,6 +319,8 @@ button.visual-lane-name:hover { background: var(--active); }
 .visual-checkbox > input { width: auto; min-width: auto; accent-color: var(--accent); }
 .visual-channel-choice { border: 1px solid var(--border); border-radius: 4px; padding: 4px 6px; }
 .visual-channel-choice legend { padding-inline: 3px; color: var(--dim); }
+.visual-broadcast-members { display: grid; gap: 5px; }
+.visual-broadcast-member { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 6px; }
 .visual-predicate-term, .visual-structured { display: grid; gap: 5px; margin: 0; padding: 6px; min-width: 0; border: 1px solid var(--border); border-radius: 4px; }
 .visual-predicate-term .visual-predicate-term { border-left: 2px solid var(--purple); }
 .visual-predicate-term .link-button, .visual-structured .link-button { justify-self: start; }

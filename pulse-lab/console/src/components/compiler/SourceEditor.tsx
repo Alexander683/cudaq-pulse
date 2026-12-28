@@ -5,6 +5,7 @@ import { toSource, useCircuitStore } from "../../stores/circuitStore";
 import type { SourceLanguage } from "../../stores/compilerStore";
 import type { editor } from "monaco-editor";
 import { monacoLanguage, registerMlir } from "./mlirLanguage";
+import { browserRuntime } from "../../pulse/runtimeMode";
 
 export type SourceJump = { line: number; sequence: number };
 
@@ -40,6 +41,9 @@ const SourceEditor = ({
   const decorations = useRef<editor.IEditorDecorationsCollection | null>(null);
   const [editorReady, setEditorReady] = useState(false);
   const isReadOnly = Boolean(snapshot) || loading;
+  const language = monacoLanguage(path);
+  const sdkSource = browserRuntime && !snapshot && (language === "python" || language === "rust");
+  const browserPython = language === "python" && import.meta.env.VITE_PULSE_PYTHON_RUNTIME === "1";
 
   const handleEditorMount: OnMount = useCallback((ed) => {
     editorRef.current = ed;
@@ -74,8 +78,11 @@ const SourceEditor = ({
       <div className="flex flex-wrap items-center gap-2 border-b border-[var(--border)] bg-[var(--panel)] px-3 py-2">
         <span className="text-[10px] text-[var(--muted)]">
           {snapshot ? `Recorded ${snapshot.slice(0, 8)}` : dirty ? "Draft" :
-            path ? pulseLanguageNames[monacoLanguage(path)] ?? "" : ""}
+            path ? pulseLanguageNames[language] ?? "" : ""}
         </span>
+        {sdkSource && <span className="text-[10px] text-[var(--muted)]">
+          {browserPython ? "Browser capture supports independent drives, waits and tone shifts" : "Runs in the local Pulse Lab"}
+        </span>}
         <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-1.5">
           <button type="button" className={control} onClick={onNewSource} disabled={loading}>New source</button>
           {snapshot
@@ -95,7 +102,7 @@ const SourceEditor = ({
           ? <Editor
               height="100%"
               path={snapshot ? `snapshot/${snapshot}/${path}` : `project/${path}`}
-              language={monacoLanguage(path)}
+              language={language}
               value={value}
               onChange={(next) => { if (!isReadOnly) onEdit(next ?? ""); }}
               beforeMount={registerMlir}

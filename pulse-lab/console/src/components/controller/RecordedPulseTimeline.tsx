@@ -1,9 +1,12 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 import { useEffect, useRef, useState } from "react";
 import { useCanvasResize } from "../../hooks/useCanvasResize";
 import { useCanvasZoom } from "../../hooks/useCanvasZoom";
 import { useExperimentStore } from "../../stores/experimentStore";
 import { getCssVar } from "../../utils/themeColors";
-import { formatValue, operationTone, type RecordedTimeline, type ScheduleEvent } from "./recordedTypes";
+import { broadcastQudits, formatValue, operationTone, type RecordedTimeline, type ScheduleEvent } from "./recordedTypes";
 
 const MONO = "'JetBrains Mono', monospace";
 const AXIS_HEIGHT = 26;
@@ -36,6 +39,11 @@ function timeTicks(start: number, span: number, count: number) {
   const end = start + span;
   return Array.from({ length: count + 2 }, (_, index) => (first + index) * step)
     .filter(tick => tick <= end + step * 1e-9);
+}
+
+function displayLabel(event: ScheduleEvent) {
+  const broadcast = broadcastQudits(event);
+  return broadcast ? `${event.label} · broadcast ${broadcast}` : event.label;
 }
 
 const TimelineCanvas = ({ timeline, selection, onSelect }: TimelineProps) => {
@@ -134,7 +142,7 @@ const TimelineCanvas = ({ timeline, selection, onSelect }: TimelineProps) => {
           ctx.fillStyle = foreground;
           ctx.font = `10px ${MONO}`;
           ctx.textAlign = "left";
-          ctx.fillText(event.label, Math.max(x, gutter) + 5, rowY + 9, labelWidth - 8);
+          ctx.fillText(displayLabel(event), Math.max(x, gutter) + 5, rowY + 9, labelWidth - 8);
         }
         hitAreas.current.push({ event, x: Math.max(gutter, x), y: rowY, end: Math.min(right, x + span) });
       }
@@ -226,8 +234,8 @@ const TimelineCanvas = ({ timeline, selection, onSelect }: TimelineProps) => {
         />
       </div>
       <div className="border-t border-[var(--border)] px-3 py-1.5 font-mono text-[10px] text-[var(--muted)]">
-        {hovered ? `${hovered.label} · ${hovered.lane} · ${formatValue(hovered.start)} ${hovered.unit}${hovered.conditions.length ? " · conditional" : ""}` :
-          selection ? `Selected #${selection.index} · ${selection.label} · ${selection.lane}` : "Select an instruction on the timeline or in the instruction list."}
+        {hovered ? `${displayLabel(hovered)} · ${hovered.lane} · ${formatValue(hovered.start)} ${hovered.unit}${hovered.conditions.length ? " · conditional" : ""}` :
+          selection ? `Selected #${selection.index} · ${displayLabel(selection)} · ${selection.lane}` : "Select an instruction on the timeline or in the instruction list."}
       </div>
     </div>
   );

@@ -1,4 +1,7 @@
-"""Verify that a saved broadcast lane compiles as one physical laser in both frontends."""
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Verify that a saved broadcast lane compiles as one physical laser."""
 
 import argparse
 import json
@@ -10,14 +13,8 @@ from pathlib import Path
 from .engine_fixture import EngineFixture, read_profile
 
 
-def check(directory, profile):
-    fixture = subprocess.run(
-        [profile["python"], str(Path(__file__).with_name("broadcast_system.py"))],
-        env={**os.environ, **profile.get("variables", {})},
-        capture_output=True, text=True, timeout=30, check=False,
-    )
-    assert fixture.returncode == 0, fixture.stderr
-    graph = {
+def graph():
+    return {
         "version": 2, "name": "global_laser", "profile": "cudaq-pulse-0.35",
         "channels": [{"id": "laser", "kind": "broadcast_drive", "carriers": [1, 0], "line": "rydberg"}],
         "operations": [
@@ -27,11 +24,34 @@ def check(directory, profile):
              "amplitude": 0.08, "sigma_ns": 16},
         ],
     }
+
+
+def broadcast_report(engine, run, language):
+    controller = engine.artifact_json(run, "controller")
+    line, = [line for line in controller["lines"] if line["role"] == "drive"]
+    assert line["qudits"] == [0, 1], (language, line)
+    drives = [event for event in controller["events"] if event["kind"] == "drive"]
+    assert [event["line"] for event in drives] == [line["line"], line["line"]], (language, drives)
+    intervals = [(event["start_cycles"], event["duration_cycles"]) for event in drives]
+    assert intervals == [(0, 120), (140, 80)], (language, intervals)
+    scheduled = [event for event in run["schedule"]["events"] if event["operation"] == "drive"]
+    assert len(scheduled) == 2 and len({event["line"] for event in scheduled}) == 1, (language, scheduled)
+    return {"carriers": line["qudits"], "drive_intervals_cycles": intervals, "physical_lanes": 1}
+
+
+def check(directory, profile):
+    fixture = subprocess.run(
+        [profile["python"], str(Path(__file__).with_name("broadcast_system.py"))],
+        env={**os.environ, **profile.get("variables", {})},
+        capture_output=True, text=True, timeout=30, check=False,
+    )
+    assert fixture.returncode == 0, fixture.stderr
+    program = graph()
     report = {}
     with EngineFixture(directory, profile) as engine:
         for kind, document in json.loads(fixture.stdout).items():
             engine.call("create_file", path=f"routines/broadcast-{kind}.json", text=json.dumps(document))
-        saved = engine.call("save_visual", path="visual/global_laser.pulse.json", program=graph)
+        saved = engine.call("save_visual", path="visual/global_laser.pulse.json", program=program)
         for language in ("python", "rust"):
             params = {"path": saved["path"], "revision": saved["revision"], "language": language}
             preview = engine.call("visual_diff", **params)
@@ -42,18 +62,22 @@ def check(directory, profile):
             options = {"system_file": "routines/broadcast-system.json"} if language == "python" else {
                 "target_json": "routines/broadcast-target.json",
             }
-            run = engine.run_source(language, graph["name"], generated, mode="compile",
+            run = engine.run_source(language, program["name"], generated, mode="compile",
                                     carriers=(0, 1), overrides=options)
-            controller = engine.artifact_json(run, "controller")
-            line, = [line for line in controller["lines"] if line["role"] == "drive"]
-            assert line["qudits"] == [0, 1], (language, line)
-            drives = [event for event in controller["events"] if event["kind"] == "drive"]
-            assert [event["line"] for event in drives] == [line["line"], line["line"]], (language, drives)
-            intervals = [(event["start_cycles"], event["duration_cycles"]) for event in drives]
-            assert intervals == [(0, 120), (140, 80)], (language, intervals)
-            scheduled = [event for event in run["schedule"]["events"] if event["operation"] == "drive"]
-            assert len(scheduled) == 2 and len({event["line"] for event in scheduled}) == 1, (language, scheduled)
-            report[language] = {"carriers": line["qudits"], "drive_intervals_cycles": intervals, "physical_lanes": 1}
+            report[language] = broadcast_report(engine, run, language)
+        path = "experiments/global_laser-mlir.lab.json"
+        recipe = {
+            "version": 1, "name": "Global laser", "target": "broadcast-atom-pair", "axes": [],
+            "routine": {
+                "kind": "visual", "source": saved["path"],
+                "options": {"language": "mlir", "target_profile": "routines/broadcast-target.json"},
+            },
+        }
+        created = engine.call("create_recipe", path=path, recipe=recipe)
+        submitted = engine.call("submit", path=path, revision=created["revision"], action="compile")
+        run = engine.service.runs.wait(submitted["id"], 120)
+        assert run["status"] == "succeeded", run.get("error")
+        report["mlir"] = broadcast_report(engine, run, "mlir")
     return report
 
 

@@ -1,6 +1,12 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import Panel from "../components/common/Panel";
+import QecReadoutMappingEditor from "./QecReadoutMappingEditor";
+import QecMemoryPanel from "./QecMemoryPanel";
+import RecordedDetectorRounds from "./RecordedDetectorRounds";
 import StarterDetectorPanel from "./StarterDetectorPanel";
 import { starterDetectorFixture } from "./starterDetectors";
 import {
@@ -98,7 +104,11 @@ function artifactHref(id: string, name: string, index?: number) {
   return scopedUrl("/artifact?" + query);
 }
 
-export default function DecoderHealth({ starter }: { starter?: string }) {
+export default function DecoderHealth({ starter, workspaceRevision, onInterpreterSettings }: {
+  starter?: string;
+  workspaceRevision?: number;
+  onInterpreterSettings?: () => void;
+}) {
   const [search, setSearch] = useSearchParams();
   const requestedRun = search.get("run");
   const discoverDefault = requestedRun === null;
@@ -206,6 +216,7 @@ export default function DecoderHealth({ starter }: { starter?: string }) {
   const source = run && point ? sourceQuery(run, point) : undefined;
   const controller = run && point ? `/run?${new URLSearchParams({ run: run.id, point: String(point.index), view: "measurements" })}#measurements` : undefined;
   const mode = run?.execution?.mode === "hardware" ? "Hardware" : run?.execution?.mode === "simulator" ? "Simulation" : undefined;
+  const readoutMapping = browserRuntime && mode === "Simulation" ? run?.recipe?.routine?.options?.qec_readouts : undefined;
   function chooseRun(id: string) {
     const next = new URLSearchParams(search);
     next.set("run", id);
@@ -223,10 +234,10 @@ export default function DecoderHealth({ starter }: { starter?: string }) {
   return <div className="min-w-0 space-y-3">
     <div id="decoder" className="scroll-mt-24 space-y-3">
       <h1 className="text-lg font-black tracking-tight">Decoder health</h1>
-      {fixture && <>
-        <StarterDetectorPanel key={fixture.name} fixture={fixture} />
-        <h2 className="pt-2 text-sm font-semibold">Recorded runs</h2>
-      </>}
+      {discoverDefault && !search.has("point") && <QecMemoryPanel key={starter ?? "workspace"} starter={starter}
+        workspaceRevision={workspaceRevision} onInterpreterSettings={onInterpreterSettings} />}
+      {fixture && <StarterDetectorPanel key={fixture.name} fixture={fixture} />}
+      {discoverDefault && <h2 className="pt-2 text-sm font-semibold">Recorded runs</h2>}
       <div className="flex flex-wrap items-end gap-2 rounded border border-[var(--border)] bg-[var(--panel)] p-2.5">
         <label className={`min-w-0 grow basis-64 space-y-1 text-xs ${muted}`}>Run
           <select aria-label="Run" className={`${input} block text-[var(--text)]`} value={runId ?? ""}
@@ -301,6 +312,12 @@ export default function DecoderHealth({ starter }: { starter?: string }) {
               {!point ? "Select a run with a recorded point." : metrics.size > 0 || evidence?.report?.status
                 ? "This point has no call-level records." : "This point contains no named decoder feedback or decoder metrics."}
             </p>}
+            {readoutMapping !== undefined && runId && point && run?.status === "succeeded" &&
+              <RecordedDetectorRounds key={`${pointKey}:${revision}`} run={runId} point={point.index}
+                mapping={readoutMapping} hasShots={artifacts.includes("shot_records")} />}
+            {browserRuntime && mode === "Simulation" && run?.status === "succeeded" && run.recipe_path && point &&
+              artifacts.includes("shot_records") && <QecReadoutMappingEditor key={`${pointKey}:${revision}`} run={run}
+                path={run.recipe_path} point={point.index} />}
           </div>
         </Panel>
       </div>

@@ -1,7 +1,7 @@
 import { getGlossaryEntry } from "../../config/educationGlossary";
 import { useExperimentStore } from "../../stores/experimentStore";
+import { renderToString } from "katex";
 import ReactMarkdown from 'react-markdown';
-import { BlockMath } from 'react-katex';
 import 'katex/dist/katex.min.css';
 
 const SectionLabel = ({ children }: { children: React.ReactNode }) => (
@@ -58,9 +58,11 @@ const LearnPanel = () => {
           <>
             <SectionLabel>Key Equations</SectionLabel>
             <div className="space-y-1.5 bg-[var(--bg)] rounded-md border border-[var(--border)] p-3">
-              {entry.keyEquations.map((eq, i) => (
+              {entry.keyEquations.map((equation, i) => (
                 <div key={i} className="text-[var(--accent)] overflow-x-auto overflow-y-hidden">
-                  <BlockMath math={eq} />
+                  <div dangerouslySetInnerHTML={{ __html: renderToString(equation, {
+                    displayMode: true, throwOnError: false, trust: false,
+                  }) }} />
                 </div>
               ))}
             </div>

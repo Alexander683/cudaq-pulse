@@ -16,6 +16,7 @@ interface SweepBuilderProps {
   busy: boolean;
   draft?: SweepDraft;
   hardwareReview: Execution | null;
+  hardwarePreview?: Record<string, unknown>;
   onChange: (axes: AxisDraft[]) => void;
   onRebase: () => void;
   onDiscard: () => void;
@@ -105,10 +106,11 @@ function toAxis(draft: AxisDraft): SweepAxis {
 }
 
 const SweepBuilder = ({
-  record, experimentPicker, run, busy, draft, hardwareReview, onChange, onRebase, onDiscard, onAction, onCancel,
+  record, experimentPicker, run, busy, draft, hardwareReview, hardwarePreview, onChange, onRebase, onDiscard, onAction, onCancel,
   onConfirmHardware, onDismissHardware, message, error, executionOnly = false, readiness,
 }: SweepBuilderProps) => {
   const recipe = record.recipe;
+  const previewText = hardwarePreview ? JSON.stringify(hardwarePreview, null, 2) : "";
   const draftAxes = executionOnly ? undefined : draft?.axes;
   const axes = draftAxes ?? recipe.axes.map(axisDraft);
   const conflicted = Boolean(draftAxes && draft?.revision !== record.revision);
@@ -117,6 +119,7 @@ const SweepBuilder = ({
   const points = pointCount(axes);
   const running = activeRun(run);
   const hardware = recipe.backend?.startsWith("hardware:");
+  const compileOnly = recipe.routine.options?.compile_only === true;
   const completed = run?.completed_points ?? 0;
   const percent = run?.point_count ? Math.round(100 * completed / run.point_count) : 0;
 
@@ -172,7 +175,8 @@ const SweepBuilder = ({
       <div className="sweep-form min-w-0 space-y-4 text-xs">
         {experimentPicker}
         {readiness}
-        {executionOnly && <p className="text-[var(--muted)]">Run uses the saved recipe.{draft && " Your unsaved sweep draft is kept in Calibration."}</p>}
+        {compileOnly && <p className="text-[var(--muted)]">Compile this motion capture to inspect its schedule.</p>}
+        {executionOnly && !compileOnly && <p className="text-[var(--muted)]">Run uses the saved recipe.{draft && " Your unsaved sweep draft is kept in Calibration."}</p>}
         {conflicted && (
           <div className="space-y-2 rounded-md border border-amber-500/50 p-3">
             <p role="alert">The saved recipe changed. Review the saved axes and choose how to continue with your draft.</p>
@@ -269,6 +273,15 @@ const SweepBuilder = ({
             <p className="font-semibold">Review hardware run</p>
             <p className="break-words text-[var(--muted)]">{hardwareReview.backend} · {hardwareReview.target}</p>
             <p>{hardwareReview.point_count} points × {hardwareReview.shots} shots</p>
+            {previewText && <details className="min-w-0 rounded border border-[var(--border)] p-2">
+              <summary className="cursor-pointer font-medium">Adapter request preview</summary>
+              <p className="my-2 text-[var(--muted)]">Includes up to three points in the adapter’s input units. Run supplies the snapshot paths and toolchain environment.</p>
+              <pre aria-label="Preview of adapter input" className="max-h-48 overflow-auto rounded bg-[var(--bg)] p-2 text-xs">
+                {previewText}
+              </pre>
+              <a className={button + " mt-2 inline-flex items-center"} download="pulse-lab-adapter-preview.json"
+                href={`data:application/json;charset=utf-8,${encodeURIComponent(previewText)}`}>Download preview</a>
+            </details>}
             <div className="flex flex-wrap gap-2">
               <button type="button" className={button} onClick={onDismissHardware}>Cancel</button>
               <button type="button" className="rounded-md bg-amber-500 px-2 py-1 font-bold text-black disabled:opacity-50" disabled={busy}
@@ -279,7 +292,7 @@ const SweepBuilder = ({
         {running ? (
           <button type="button" onClick={onCancel} disabled={busy} className="w-full rounded-md bg-red-600 px-3 py-2 font-bold text-white disabled:opacity-50">Cancel run</button>
         ) : (
-          <button type="button" onClick={() => action("run")} disabled={busy || Boolean(draftAxes) || Boolean(hardwareReview)}
+          <button type="button" onClick={() => action("run")} disabled={compileOnly || busy || Boolean(draftAxes) || Boolean(hardwareReview)}
             className="w-full rounded-md bg-[var(--accent)] px-3 py-2 font-bold text-black transition-all hover:brightness-110 disabled:opacity-50">
             {hardware ? "Review hardware run" : executionOnly ? "Run experiment" : "Run sweep"}
           </button>

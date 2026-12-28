@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Command-line interface to Pulse Lab."""
 
 import argparse
@@ -41,6 +44,7 @@ def parser():
     emit = commands.add_parser("visual-emit", help="Generate editable source from a local visual program")
     emit.add_argument("path", type=Path)
     emit.add_argument("--language", choices=("python", "rust", "mlir"), required=True)
+    emit.add_argument("--target-profile", type=Path, help="Captured CUDA-Q Pulse profile for calibrated Pulse MLIR")
     emit.add_argument("--metadata", action="store_true", help="Write JSON with source, bindings, and operation ranges")
     setup = commands.add_parser("init", help="Add a Lab profile to an existing project directory")
     setup.add_argument("project", type=Path)
@@ -100,9 +104,11 @@ def execute(args):
         return create_example(args.destination, args.capi, python=args.python, rust_crate=args.rust_crate,
                               cargo=args.cargo, cargo_home=args.cargo_home, cargo_target_dir=args.cargo_target_dir)
     if args.command == "visual-emit":
+        from .visual_execution import calibrated_options
         from .visual_workspace import VisualWorkspace, parse_visual
         program = parse_visual(args.path.read_text(encoding="utf-8"))
-        generated = VisualWorkspace.generate(args.language, program)
+        options = calibrated_options({}, args.target_profile.read_bytes()) if args.target_profile else None
+        generated = VisualWorkspace.generate(args.language, program, target_options=options)
         if args.metadata:
             return generated
         print(generated["text"], end="")

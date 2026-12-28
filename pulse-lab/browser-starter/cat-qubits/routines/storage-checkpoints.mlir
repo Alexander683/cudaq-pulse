@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 // Ideal storage oscillator. Compare Number and Parity in the vacuum, after a
 // resonant displacement, and after an equal displacement with opposite phase.
 module @oscillator_observations attributes {pulse.control_system = #pulse.control_system<clock_period_fs = 1000000>, pulse.quantum_system = #pulse.quantum_system<qudit_frequency_hz = [4.000000e+09]>, pulse.qudit_count = 1 : i64} {

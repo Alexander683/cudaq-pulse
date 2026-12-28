@@ -2,15 +2,20 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /** Emits unscheduled Pulse MLIR. Resource placement and timing belong to the C ABI. */
+import { gaussianAreaPlan, maxSolvedCycles, solveMeasuredGaussianArea } from "./gaussianArea";
+
 type Fields = Record<string, unknown>;
 type Unit = "" | "ns" | "Hz" | "rad" | "cycles";
 type Parameter = { name: string; type: "float" | "integer"; unit: Unit; default: number };
-type Channel = { id: string; kind: "drive" | "readout" | "coupling"; carriers: number[] };
-type Lane = { line: string; tone?: string };
+type Transition = [lower: number, upper: number];
+type PhysicalLine = { place: number; transition?: Transition };
+type Channel = { id: string; kind: "drive" | "broadcast_drive" | "readout" | "coupling" | "move"; carriers: number[]; name?: string; physical?: PhysicalLine; index?: number };
+type SiteMove = { carrier: number; from: number; to: number };
+type Lane = { line: string; tone?: string; alternateTones?: Record<string, string> };
 type ResultType = "waveform" | "measurement" | "probe" | "decision" | "number_float" | "number_integer";
 type Result = { name: string; type: ResultType } | { name: string; type: "pending"; declaration: ClassicalFunction; waited: boolean };
 type Observation = { carrier: number; operator: "number" | "parity"; metric: string };
-type BlockContext = { channels: Map<string, string>; parameters: Map<string, unknown> };
+type BlockContext = { channels: Map<string, string>; parameters: Map<string, unknown>; carriers: Map<number, number> };
 type BlockExport = { name: string; type: "waveform" | "measurement" | "probe" | "decision"; destination?: string };
 type BlockExpansion = { body: Fields[]; exports: BlockExport[] };
 type Link = { id: string; index: number; name?: string };
@@ -21,21 +26,22 @@ type ClassicalFunction = { name: string; device: number; key: number; reply: Rep
 const quditType = "!pulse.qudit";
 const waveformType = "!pulse.waveform";
 const toneType = "!pulse.tone";
-const lineTypes = { drive: "!pulse.drive_line", readout: "!pulse.readout_line", coupling: "!pulse.coupling_line" };
-const frames = { frequency: "shift_frequency", set_frequency: "set_frequency", phase: "shift_phase", set_phase: "set_phase" } as const;
+const lineTypes = { drive: "!pulse.drive_line", broadcast_drive: "!pulse.drive_line", readout: "!pulse.readout_line", coupling: "!pulse.coupling_line", move: "!pulse.move_line" };
+const toneChanges = { frequency: "shift_frequency", set_frequency: "set_frequency", phase: "shift_phase", set_phase: "set_phase" } as const;
 const arithmetic = { "+": "addf", "-": "subf", "*": "mulf", "/": "divf" } as const;
 const shapes = new Set(["square", "gaussian", "cosine", "tanh_ramp", "drag", "gaussian_square"]);
+const toneOperations = new Set([...shapes, ...Object.keys(toneChanges), "drive_waveform", "play"]);
 const calibratedGates = new Set(["X", "X90", "Y", "Y90", "Z", "S", "T"]);
 const wireTypes = { bit: "bits:1", float: "f64", integer: "i64" } as const;
 const replyTypes = { bit: "i1", float: "f64", integer: "i64" } as const;
-export const browserVisualShapes: ReadonlySet<string> = shapes;
+export const browserVisualShapes: ReadonlySet<string> = new Set([...shapes, "samples"]);
 export const browserVisualOperations: ReadonlySet<string> = new Set([
-  ...shapes, ...Object.keys(frames), "waveform", "waveform_math", "play", "wait", "sync", "sequence", "parallel",
-  "calibrated_gate", "measure", "probe", "acquire", "conditional", "conditional_logic", "repeat", "round_period", "expectation", "include",
-  "classical_submit", "classical_wait", "classical_compare", "variable_wait",
+  ...shapes, ...Object.keys(toneChanges), "waveform", "waveform_math", "drive_waveform", "wait", "sync", "sequence", "parallel",
+  "calibrated_gate", "gaussian_area", "measure", "probe", "acquire", "conditional", "conditional_logic", "repeat", "round_period", "expectation", "include",
+  "classical_submit", "classical_wait", "classical_compare", "variable_wait", "move", "schedule_region",
 ]);
 const units = new Set<unknown>(["", "ns", "Hz", "rad", "cycles"]);
-const scalarFields = ["duration_ns", "amplitude", "sigma_ns", "beta_ns", "width_ns", "hz", "radians", "gain", "gain_q", "offset_cycles"];
+const scalarFields = ["duration_ns", "amplitude", "sigma_ns", "beta_ns", "width_ns", "hz", "radians", "gain", "gain_q", "offset_cycles", "area_rad"];
 
 function object(value: unknown, label: string): Fields {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`${label} must be an object.`);
@@ -66,6 +72,24 @@ function integer(value: unknown, label: string, min: number, max: number): numbe
   return number;
 }
 
+function sampleRateRatio(rate: number, clockPeriodFs: number) {
+  const [decimal, exponent = "0"] = rate.toString().split("e");
+  const [whole, fractional = ""] = decimal.split(".");
+  const power = Number(exponent) - fractional.length;
+  let numerator = BigInt(whole + fractional) * BigInt(clockPeriodFs);
+  let denominator = 1_000_000n;
+  if (power < 0) denominator *= 10n ** BigInt(-power);
+  else numerator *= 10n ** BigInt(power);
+  let left = numerator;
+  let right = denominator;
+  while (right) [left, right] = [right, left % right];
+  numerator /= left;
+  denominator /= left;
+  const limit = 1n << 63n;
+  if (numerator >= limit || denominator >= limit) throw new Error("The sample rate cannot be represented as a controller-clock ratio.");
+  return { numerator, denominator };
+}
+
 function operationList(value: unknown): Fields[] {
   return list(value ?? [], "Operations").map(row => object(row, "Operation"));
 }
@@ -74,17 +98,26 @@ function channel(value: unknown, preserveCarrierOrder = false): Channel {
   const row = object(value, "Channel");
   const id = identifier(row.id, "channel ID", true);
   const kind = row.kind;
-  if (row.line || (kind !== "drive" && kind !== "readout" && kind !== "coupling")) {
-    throw new Error(`Channel ${id} must use an unnamed drive, readout, or coupling line.`);
+  if (kind === "move") {
+    if (row.carrier !== undefined || row.carriers !== undefined) throw new Error(`Motion channel ${id} uses a move line index.`);
+    return { id, kind, carriers: [], index: integer(row.index ?? 0, "Move line index", 0, 1_000_000) };
   }
-  const physical = kind === "coupling" ? list(row.carriers, "Coupling carriers", 2) : [row.carrier];
-  if ((kind === "coupling" && row.carrier !== undefined) || (kind !== "coupling" && row.carriers !== undefined)) {
+  if (kind !== "drive" && kind !== "broadcast_drive" && kind !== "readout" && kind !== "coupling") {
+    throw new Error(`Channel ${id} must use a drive, broadcast drive, readout, coupling, or move line.`);
+  }
+  const name = row.line == null || row.line === "" ? undefined : capturedName(row.line, "line");
+  if (name && kind === "coupling") throw new Error(`Channel ${id} uses coupling carriers to identify its line.`);
+  const multiCarrier = kind === "coupling" || kind === "broadcast_drive";
+  const physical = multiCarrier ? list(row.carriers, kind === "coupling" ? "Coupling carriers" : "Broadcast carriers", kind === "coupling" ? 2 : 128) : [row.carrier];
+  if ((multiCarrier && row.carrier !== undefined) || (!multiCarrier && row.carriers !== undefined)
+      || (kind === "broadcast_drive" && row.index !== undefined)) {
     throw new Error(`Channel ${id} has incompatible carrier fields.`);
   }
   const carriers = physical.map(carrier => integer(carrier, "Physical carrier", 0, 1_000_000));
   if (!preserveCarrierOrder) carriers.sort((a, b) => a - b);
+  if (kind === "broadcast_drive" && carriers.length < 2) throw new Error(`Broadcast drive ${id} needs at least two distinct carriers.`);
   if (!carriers.length || new Set(carriers).size !== carriers.length) throw new Error(`Channel ${id} needs distinct carriers.`);
-  return { id, kind, carriers };
+  return { id, kind, carriers, name };
 }
 
 function parameter(value: unknown): Parameter {
@@ -126,8 +159,101 @@ function rejectUnknown(fields: Fields, names: Iterable<string>, label: string) {
   if (extra !== undefined) throw new Error(`${label} contains unsupported field ${extra}.`);
 }
 
-function defaultTransition(value: unknown): boolean {
-  return Array.isArray(value) && value.length === 2 && value[0] === 0 && value[1] === 1;
+const defaultTransition: Transition = [0, 1];
+
+function transition(value: unknown): Transition {
+  if (!Array.isArray(value) || value.length !== 2) throw new Error("Specify two transition levels.");
+  const lower = integer(value[0], "Lower transition level", 0, 127);
+  const upper = integer(value[1], "Upper transition level", 0, 127);
+  if (lower >= upper) throw new Error("The transition's lower level must be below its upper level.");
+  return [lower, upper];
+}
+
+function sameTransition(value: unknown, expected: Transition): boolean {
+  return Array.isArray(value) && value.length === 2 && value[0] === expected[0] && value[1] === expected[1];
+}
+
+function transitionLabel(levels: Transition) { return `[${levels.join(", ")}]`; }
+
+function physicalLine(channel: Channel, options: Fields): PhysicalLine | undefined {
+  if (channel.kind !== "drive" && channel.kind !== "readout") return;
+  const system = object(options.control_system ?? {}, "Captured control system");
+  const carrier = channel.carriers[0];
+  const matching = [];
+  for (const value of list(system.controllers ?? [], "Captured controllers", 1024)) {
+    const limits = object(object(value, "Captured controller").limits ?? {}, "Captured controller limits");
+    for (const row of list(limits[`${channel.kind}_lines`] ?? [], "Captured physical lines", 8192)) {
+      if (typeof row === "number") {
+        if (row === carrier) matching.push({ qudit: carrier } as Fields);
+      } else {
+        const capture = object(row, "Captured physical line");
+        if (capture.qudit === carrier || Array.isArray(capture.qudits) && capture.qudits.includes(carrier)) matching.push(capture);
+      }
+    }
+  }
+  if (!channel.name) {
+    if (matching.length > 1) throw new Error(`Channel ${channel.id} needs the name of one captured ${channel.kind} line.`);
+    return;
+  }
+  const named = matching.filter(row => row.name === channel.name);
+  if (named.length !== 1) throw new Error(`Choose a captured ${channel.kind} line named ${channel.name} for carrier ${carrier}.`);
+  const row = named[0];
+  if (channel.kind === "drive" && options.own_carrier === true) {
+    throw new Error(`Named drive line ${channel.name} needs the host compiler for a target with separate transition carriers.`);
+  }
+  if (row.qudit !== carrier || row.amplitude_scale_rad_per_ns != null || row.calibrations != null || (row.delay_ns ?? 0) !== 0) {
+    throw new Error(`Named line ${channel.name} needs the host compiler for shared lines, line-level calibration overrides, or line delays.`);
+  }
+  return { place: matching.indexOf(row), transition: row.transition == null ? undefined : transition(row.transition) };
+}
+
+function broadcastFrequency(channel: Channel, options: Fields, clock: number): number {
+  const label = `Broadcast drive ${channel.id}`;
+  const system = object(options.control_system ?? {}, "Captured control system");
+  const controllers = list(system.controllers ?? [], "Captured controllers", 1024);
+  if (controllers.length !== 1) throw new Error(`${label} needs a captured target with one controller.`);
+  const controller = object(controllers[0], "Captured controller");
+  const limits = object(controller.limits ?? controller, "Captured controller limits");
+  const lines = list(limits.drive_lines ?? [], "Captured drive lines", 8192);
+  if (lines.length !== 1) throw new Error(`${label} needs exactly one physical drive line in the captured controller.`);
+  const line = object(lines[0], "Captured broadcast line");
+  const members = line.qudits;
+  if (line.broadcast !== true || !Array.isArray(members) ||
+      members.length !== channel.carriers.length ||
+      !channel.carriers.every(carrier => members.includes(carrier)) ||
+      (channel.name && line.name !== channel.name)) {
+    throw new Error(`${label} needs a captured broadcast line with carriers [${channel.carriers.join(", ")}]${channel.name ? ` named ${channel.name}` : ""}.`);
+  }
+  const fields = new Set(["qudits", "broadcast", "name", "frequency_hz", "max_concurrent_tones", "delay_ns"]);
+  if ((line.delay_ns ?? 0) !== 0 || (line.max_concurrent_tones ?? 1) !== 1
+      || Object.entries(line).some(([name, value]) => value != null && !fields.has(name))) {
+    throw new Error(`${label} needs the Python or Rust compiler for captured line delays, overrides, or tone limits.`);
+  }
+  if ((controller.index ?? 0) !== 0 || (controller.grid_cycles ?? 1) !== 1 ||
+      (limits.cycles_per_timestep ?? 1) !== 1 || (limits.instruction_cycles ?? 1) !== 1 ||
+      (limits.min_idle_cycles ?? 0) !== 0 || (limits.clock_skew_cycles ?? 0) !== 0 ||
+      [limits.clock_ghz, limits.sample_rate_ghz].some(rate =>
+        rate != null && Math.abs(numeric(rate, "Captured clock or sample rate") - clock) / clock > 1e-12) ||
+      [controller.clock_ratio, controller.sample_rate, controller.samples_per_controller_cycle].some(ratio =>
+        ratio != null && (!Array.isArray(ratio) || ratio.length !== 2 || ratio[0] !== 1 || ratio[1] !== 1)) ||
+      controller.persistent_tone_state === true ||
+      [controller.max_program_duration_cycles, limits.waveform_memory_samples, limits.max_frequencies_per_line,
+        limits.max_pulses, limits.max_slew_per_ns, limits.max_frequency_offset_hz].some(value => value != null) ||
+      (limits.max_line_instructions != null && Object.keys(object(limits.max_line_instructions, "Captured line limits")).length)) {
+    throw new Error(`${label} needs the Python or Rust compiler for captured controller timing or limits.`);
+  }
+  if (line.frequency_hz != null && (options.own_carrier === true || options.frequency_frame === "shared_reference")) {
+    throw new Error(`${label} needs absolute carrier frequencies for its explicit line frequency.`);
+  }
+  if (options.own_carrier === true) return 0;
+  const frequencies = options.drive_frequencies_hz;
+  const tones = channel.carriers.map(carrier =>
+    numeric(Array.isArray(frequencies) ? frequencies[carrier] : undefined, `Captured drive frequency for carrier ${carrier}`));
+  if (line.frequency_hz != null) return numeric(line.frequency_hz, `Frequency for ${label}`);
+  if (tones.some(frequency => frequency !== tones[0])) {
+    throw new Error(`${label} needs a shared carrier frequency or an explicit line frequency.`);
+  }
+  return tones[0];
 }
 
 function dispatchKey(name: string) {
@@ -136,9 +262,9 @@ function dispatchKey(name: string) {
   return key >>> 0;
 }
 
-function linkName(value: unknown): string {
+function capturedName(value: unknown, role: "line" | "link"): string {
   if (typeof value !== "string" || !value.trim() || value.length > 120 || /[\u0000-\u001F]/.test(value)) {
-    throw new Error("Choose a valid captured link name.");
+    throw new Error(`Choose a valid captured ${role} name.`);
   }
   return value;
 }
@@ -161,6 +287,9 @@ class VisualMlir {
   private linkValues = new Map<number, string>();
   private linkModels = new Map<number, Fields>();
   private physical = false;
+  private broadcast?: { channel: Channel; frequency: number };
+  private selectedTransitions = new Map<string, Map<string, Transition>>();
+  private moves = new WeakMap<Fields, SiteMove[]>();
   private branchDepth = 0;
   private waitSites = 0;
   private sequence = 0;
@@ -183,21 +312,28 @@ class VisualMlir {
         const address = `link:${index}`;
         if (raw.carrier !== undefined || raw.carriers !== undefined) throw new Error(`Classical link ${id} uses a link index.`);
         if (this.channels.has(id) || this.links.has(id) || addresses.has(address)) throw new Error(`Channel ${id} duplicates a classical link.`);
-        const name = raw.line ? linkName(raw.line) : undefined;
+        const name = raw.line ? capturedName(raw.line, "link") : undefined;
         this.links.set(id, { id, index, name });
         addresses.add(address);
         continue;
       }
-      const { id, kind, carriers } = channel(value);
-      const address = `${kind}:${carriers.join(",")}`;
+      const spec = channel(value);
+      const { id, kind, carriers } = spec;
+      const physical = physicalLine(spec, options);
+      const address = `${kind}:${carriers.join(",")}:${physical?.place ?? spec.index ?? 0}`;
       if (this.channels.has(id) || this.links.has(id) || addresses.has(address)) throw new Error(`Channel ${id} duplicates an existing channel or physical line.`);
       addresses.add(address);
-      this.channels.set(id, { id, kind, carriers });
+      this.channels.set(id, { ...spec, physical });
       for (const carrier of carriers) {
         if (!this.carriers.has(carrier)) this.carriers.set(carrier, `%carrier_${this.carriers.size}`);
       }
     }
     if (!this.channels.size) throw new Error("Add a physical channel before generating Pulse MLIR.");
+    const broadcast = [...this.channels.values()].find(spec => spec.kind === "broadcast_drive");
+    if (broadcast) {
+      if (this.channels.size !== 1 || this.links.size) throw new Error("Direct Pulse MLIR supports broadcast drive as the graph's only physical line.");
+      this.broadcast = { channel: broadcast, frequency: broadcastFrequency(broadcast, options, this.clock) };
+    }
     for (const value of list(document.parameters ?? [], "Parameters", 128)) {
       const port = parameter(value);
       if (this.parameters.has(port.name)) throw new Error(`Parameter ${port.name} needs a unique name.`);
@@ -254,6 +390,76 @@ class VisualMlir {
 
   private operand(number: number | string) { return typeof number === "number" ? this.constant(number) : number; }
 
+  private areaPlan(row: Fields) {
+    const name = identifier(row.channel, "drive channel", true);
+    const channel = this.channels.get(name);
+    if (!channel || channel.kind !== "drive" || channel.name) throw new Error("A Gaussian rotation needs a default drive channel.");
+    const model = object(this.options.area_drives ?? {}, "Calibrated drives")[channel.carriers[0]];
+    const duration = (row.mode ?? "duration") === "duration"
+      ? this.number(row.duration_ns ?? 16, "ns", "Gaussian duration", 0, true) : undefined;
+    return gaussianAreaPlan({ peak_ceiling: 0.2, ...row, duration_ns: duration }, model, this.clock);
+  }
+
+  private needsSpecialPlacement(operations: Fields[]): boolean {
+    // The generic entry loader strips max_duration_cycles before scheduling.
+    return operations.some(row => {
+      if (row.kind === "schedule_region" && typeof row.max_duration_cycles === "number") return true;
+      if (row.kind === "gaussian_area" &&
+          typeof this.number(row.area_rad ?? Math.PI / 2, "rad", "Gaussian rotation", 0, true) === "string") {
+        const plan = this.areaPlan(row);
+        if (plan.kind === "measured") throw new Error("A measured Rabi response requires a rotation known while compiling.");
+        if (plan.cap !== undefined) return true;
+      }
+      return this.needsSpecialPlacement(operationList(row.body))
+        || this.needsSpecialPlacement(operationList(row.else_body))
+        || this.needsSpecialPlacement(this.includes.get(row)?.body ?? []);
+    });
+  }
+
+  private driveGaussianArea(row: Fields, lanes: Map<string, Lane>) {
+    const plan = this.areaPlan(row);
+    const angle = this.number(row.area_rad ?? Math.PI / 2, "rad", "Gaussian rotation");
+    let ticks: string, amplitude: string, sigma: string;
+    if (plan.kind === "measured") {
+      if (typeof angle !== "number") throw new Error("A measured Rabi response requires a rotation known while compiling.");
+      const solved = solveMeasuredGaussianArea(plan, angle, this.clock);
+      ticks = this.value(`arith.constant ${solved.cycles} : i64`);
+      sigma = this.constant(solved.cycles / 4);
+      amplitude = this.constant(solved.amplitude);
+    } else if (typeof angle === "string" && plan.responseLimit !== undefined) {
+      const negative = this.value(`arith.negf ${angle} : f64`);
+      const magnitude = this.value(`arith.maximumf ${angle}, ${negative} : f64`);
+      const scaled = this.value(`arith.mulf ${magnitude}, ${this.constant(1 / plan.responseLimit)} : f64`);
+      const needed = this.value(`arith.maximumf ${scaled}, ${this.constant(plan.minimum)} : f64`);
+      const within = this.value(`arith.cmpf ole, ${needed}, ${this.constant(maxSolvedCycles)} : f64`);
+      const bounded = this.value(`arith.select ${within}, ${needed}, ${this.constant(0)} : f64`);
+      const floor = this.value(`arith.fptosi ${bounded} : f64 to i64`);
+      const floorFloat = this.value(`arith.sitofp ${floor} : i64 to f64`);
+      const extra = this.value(`arith.cmpf ogt, ${bounded}, ${floorFloat} : f64`);
+      const oneOrZero = this.value(`arith.extui ${extra} : i1 to i64`);
+      ticks = this.value(`arith.addi ${floor}, ${oneOrZero} : i64`);
+      const cycles = this.value(`arith.sitofp ${ticks} : i64 to f64`);
+      sigma = this.value(`arith.mulf ${cycles}, ${this.constant(0.25)} : f64`);
+      const response = this.value(`arith.mulf ${cycles}, ${this.constant(plan.perCycle)} : f64`);
+      amplitude = this.value(`arith.divf ${angle}, ${response} : f64`);
+    } else {
+      const required = typeof angle === "number" && plan.responseLimit !== undefined
+        ? Math.abs(angle) / plan.responseLimit : plan.minimum;
+      if ((row.mode ?? "duration") !== "duration" && required > maxSolvedCycles) {
+        throw new Error("The rotation needs more than 4,194,304 controller cycles.");
+      }
+      const cycles = Math.max(plan.minimum, Math.ceil(required));
+      ticks = this.value(`arith.constant ${cycles} : i64`);
+      sigma = this.constant(cycles / 4);
+      const response = plan.perCycle * cycles;
+      if (typeof angle === "number") {
+        const value = angle / response;
+        amplitude = this.constant(plan.cap === undefined ? value : Math.max(-plan.cap, Math.min(plan.cap, value)));
+      } else amplitude = this.value(`arith.mulf ${angle}, ${this.constant(1 / response)} : f64`);
+    }
+    this.driveWaveform(row, this.value(`pulse.gaussian ${ticks}, ${amplitude}, ${sigma} : i64, f64, f64 -> ${waveformType}`), lanes);
+  }
+
   private time(value: unknown, label: string, wholeCycles: boolean): string {
     return this.cycleValue(this.number(value, "ns", label), label, wholeCycles);
   }
@@ -290,6 +496,23 @@ class VisualMlir {
   }
 
   private waveform(shape: unknown, row: Fields, allowZeroFlatWidth = false): string {
+    if (shape === "samples") {
+      const rate = row.sample_rate_ghz;
+      const explicitRate = rate !== undefined && rate !== null && rate !== "";
+      const defaults = [0, 0.06, 0.06, 0];
+      const samples = list(row.samples === undefined ? defaults : row.samples, "Waveform samples", explicitRate ? 250 : 252);
+      if (!samples.length) throw new Error("A samples waveform needs at least one sample.");
+      let attributes = "";
+      if (explicitRate) {
+        const sampleRate = numeric(rate, "Sample rate");
+        if (sampleRate <= 0 || sampleRate > 1000) throw new Error("The sample rate must be positive and at most 1,000 GHz.");
+        const { numerator, denominator } = sampleRateRatio(sampleRate, this.clockPeriod);
+        if ((BigInt(samples.length) * denominator) % numerator) throw new Error("The samples must span a whole number of controller cycles.");
+        attributes = ` {rate = array<i64: ${numerator}, ${denominator}>}`;
+      }
+      const literals = samples.map(sample => numeric(sample, "Waveform sample").toExponential(17)).join(", ");
+      return this.value(`pulse.custom_samples [${literals}]${attributes} : ${waveformType}`);
+    }
     if (typeof shape !== "string" || !shapes.has(shape)) throw new Error("Choose a supported waveform shape.");
     const duration = this.number(row.duration_ns ?? 32, "ns", "Duration");
     const values = [this.cycleValue(duration, "Duration", true), this.operand(this.number(row.amplitude ?? 0.16, "", "Amplitude"))];
@@ -382,38 +605,74 @@ class VisualMlir {
     selected.forEach(({ id, lane }, index) => lanes.set(id, { ...lane, line: `${output}#${index}` }));
   }
 
-  private play(row: Fields, waveform: string, lanes: Map<string, Lane>) {
-    const { id, lane, kind, type } = this.lane(row.channel, lanes);
-    if (kind === "readout") throw new Error("Play needs a drive or coupling channel.");
+  private baseTransition(channel: Channel): Transition {
+    if (channel.physical?.transition) return channel.physical.transition;
+    const captured = this.capturedTones(channel)?.default_transition;
+    return captured == null ? defaultTransition : transition(captured);
+  }
+
+  private alternateTransition(row: Fields, channel: Channel): Transition | undefined {
+    const calibrated = row.kind === "calibrated_gate";
+    if (row.transition == null && !calibrated) return;
+    if (!calibrated && (channel.kind !== "drive" || channel.name)) {
+      throw new Error("Select a target transition on an unnamed drive channel.");
+    }
+    const levels = row.transition == null ? defaultTransition : transition(row.transition);
+    return sameTransition(levels, this.baseTransition(channel)) ? undefined : levels;
+  }
+
+  private capturedTones(channel: Channel): Fields | undefined {
+    const tones = this.options.line_tones;
+    if (!Array.isArray(tones)) return;
+    const row = tones.find(value => {
+      const item = object(value, "Captured tone line");
+      return item.qudit === channel.carriers[0] && item.is_readout === (channel.kind === "readout");
+    });
+    return row === undefined ? undefined : object(row, "Captured tone line");
+  }
+
+  private toneFrequency(channel: Channel, levels: Transition): number {
+    const carrier = channel.carriers[0];
+    const tones = this.capturedTones(channel)?.tones;
+    const numericTones = object(this.options.derived_numeric ?? {}, "Derived target frequencies").line_tones;
+    const candidates = [...(Array.isArray(tones) ? tones : []), ...(Array.isArray(numericTones) ? numericTones.filter(value => {
+      const item = object(value, "Derived tone");
+      return item.qudit === carrier && item.is_readout === (channel.kind === "readout");
+    }) : [])];
+    const row = candidates.map(value => object(value, "Captured tone"))
+      .find(item => sameTransition(item.transition, levels) && item.frequency_hz != null);
+    if (row === undefined) throw new Error(`Carrier ${carrier} needs a captured tone for ${transitionLabel(levels)}.`);
+    return numeric(row.frequency_hz, `Frequency for transition ${transitionLabel(levels)}`);
+  }
+
+  private withTone(lane: Lane, key: string | undefined, tone: string): Lane {
+    return key === undefined ? { ...lane, tone } : { ...lane, alternateTones: { ...lane.alternateTones, [key]: tone } };
+  }
+
+  private driveWaveform(row: Fields, waveform: string, lanes: Map<string, Lane>) {
+    const { id, lane, channel, kind, type } = this.lane(row.channel, lanes);
+    if (kind !== "drive" && kind !== "broadcast_drive" && kind !== "coupling") throw new Error("Choose a drive or coupling channel for the waveform.");
+    const key = this.alternateTransition(row, channel)?.join(",");
     if (!lane.tone) {
       const line = this.value(`pulse.drive_baseband ${lane.line}, ${waveform} : ${type}, ${waveformType} -> ${type}`);
       lanes.set(id, { line });
       return;
     }
     const line = this.fresh(), tone = this.fresh();
-    this.emit(`${line}, ${tone} = pulse.drive ${lane.line}, ${waveform}, ${lane.tone} : ${type}, ${waveformType}, ${toneType} -> ${type}, ${toneType}`);
-    lanes.set(id, { line, tone });
+    const inputTone = key === undefined ? lane.tone : lane.alternateTones?.[key];
+    this.emit(`${line}, ${tone} = pulse.drive ${lane.line}, ${waveform}, ${inputTone} : ${type}, ${waveformType}, ${toneType} -> ${type}, ${toneType}`);
+    lanes.set(id, this.withTone({ ...lane, line }, key, tone));
   }
 
-  private calibration(channel: Channel, gate: string): Fields {
+  private calibration(channel: Channel, gate: string, levels: Transition): Fields {
     const carrier = channel.carriers[0];
-    const toneRows = this.options.line_tones;
-    if (Array.isArray(toneRows)) {
-      const matching = toneRows.filter(value => {
-        const row = object(value, "Captured tone line");
-        return row.qudit === carrier && row.is_readout === (channel.kind === "readout");
-      });
-      if (matching.length > 1 || matching.some(value => !defaultTransition(object(value, "Captured tone line").default_transition))) {
-        throw new Error(`Channel ${channel.id} needs one captured default [0, 1] tone for calibrated operations.`);
-      }
-    }
     const rows = this.options.gate_calibrations;
     if (!Array.isArray(rows)) throw new Error(`Attach a target profile with ${gate} calibration for carrier ${carrier}.`);
     const candidates = rows.filter(value => {
       const row = object(value, "Captured gate calibration");
-      return row.qudit === carrier && row.gate === gate.toLowerCase() && defaultTransition(row.transition);
+      return row.qudit === carrier && row.gate === gate.toLowerCase() && sameTransition(row.transition, levels);
     });
-    if (candidates.length !== 1) throw new Error(`Choose one captured ${gate} calibration for carrier ${carrier}, transition [0, 1].`);
+    if (candidates.length !== 1) throw new Error(`Choose one captured ${gate} calibration for carrier ${carrier}, transition ${transitionLabel(levels)}.`);
     return object(object(candidates[0], "Gate calibration").pulse, `${gate} calibration pulse`);
   }
 
@@ -422,12 +681,14 @@ class VisualMlir {
     if (kind !== "drive" || !lane.tone) throw new Error("Choose a drive channel for the calibrated gate.");
     const gate = row.gate ?? "X90";
     if (typeof gate !== "string" || !calibratedGates.has(gate)) throw new Error("Choose a supported calibrated single-carrier gate.");
-    if (row.transition != null && !defaultTransition(row.transition)) throw new Error("Browser calibrated gates use the captured default [0, 1] transition.");
-    const pulse = this.calibration(channel, gate);
+    const levels = row.transition == null ? defaultTransition : transition(row.transition);
+    const key = this.alternateTransition(row, channel)?.join(",");
+    const pulse = this.calibration(channel, gate, levels);
     const phase = numeric(pulse.phase_rad, "Calibrated phase");
     if (pulse.shape === "virtual_z") {
-      const tone = this.value(`pulse.shift_phase ${lane.tone}, ${this.constant(phase)} : ${toneType}, f64 -> ${toneType}`);
-      lanes.set(id, { ...lane, tone });
+      const inputTone = key === undefined ? lane.tone : lane.alternateTones?.[key];
+      const tone = this.value(`pulse.shift_phase ${inputTone}, ${this.constant(phase)} : ${toneType}, f64 -> ${toneType}`);
+      lanes.set(id, this.withTone(lane, key, tone));
       return;
     }
     if (pulse.shape !== "drag") throw new Error(`Captured ${gate} must specify a DRAG or virtual-Z pulse.`);
@@ -443,11 +704,11 @@ class VisualMlir {
       const factor = this.value(`pulse.square ${length}, ${real}, ${imag} : i64, f64, f64 -> ${waveformType}`);
       wave = this.value(`pulse.mul ${wave}, ${factor} : ${waveformType}`);
     }
-    this.play(row, wave, lanes);
+    this.driveWaveform(row, wave, lanes);
   }
 
   private calibratedReadout(channel: Channel): string {
-    const pulse = this.calibration(channel, "readout");
+    const pulse = this.calibration(channel, "readout", this.baseTransition(channel));
     if (pulse.shape !== "readout") throw new Error(`Channel ${channel.id} needs a captured readout envelope.`);
     const duration = numeric(pulse.duration_ns, "Calibrated readout duration");
     const amplitude = numeric(pulse.amplitude ?? 1, "Calibrated readout amplitude");
@@ -589,7 +850,7 @@ class VisualMlir {
       for (const key of ["slots", "slot_bytes"]) {
         if (link[key] !== undefined) costs.push(`${key} = ${integer(link[key], key, 1, Number.MAX_SAFE_INTEGER)} : i64`);
       }
-      if (link.name) costs.push(`name = ${JSON.stringify(linkName(link.name))}`);
+      if (link.name) costs.push(`name = ${JSON.stringify(capturedName(link.name, "link"))}`);
       return `"${device}" = {${costs.join(", ")}}`;
     });
     return `classical.links = {${rows.join(", ")}}`;
@@ -599,20 +860,38 @@ class VisualMlir {
     const carrierArgs = channel.carriers.map(carrier => this.carriers.get(carrier)).join(", ");
     const carrierTypes = channel.carriers.map(() => quditType).join(", ");
     const type = lineTypes[channel.kind];
+    if (channel.kind === "move") return { line: this.value(`pulse.get_move_line {line = ${channel.index} : i64} : ${type}`) };
     if (channel.kind === "coupling") return { line: this.value(`pulse.get_coupling_line ${carrierArgs} : (${carrierTypes}) -> ${type}`) };
-    const frequencies = this.options[`${channel.kind}_frequencies_hz`];
-    let frequency = "";
+    const role = channel.kind === "broadcast_drive" ? "drive" : channel.kind;
+    const frequencies = this.options[`${role}_frequencies_hz`];
+    const attributes: string[] = [];
     const carrier = channel.carriers[0];
-    if (Array.isArray(frequencies) && carrier < frequencies.length) {
-      frequency = ` {frequency_hz = ${numeric(frequencies[carrier], `Frequency for ${channel.id}`).toExponential(17)} : f64}`;
+    let frequency: number | undefined;
+    const namedTransition = channel.physical?.transition;
+    if (channel.kind === "broadcast_drive") {
+      frequency = this.broadcast?.frequency;
+    } else if (channel.kind === "drive" && namedTransition && !sameTransition(this.capturedTones(channel)?.default_transition ?? defaultTransition, namedTransition)) {
+      frequency = this.toneFrequency(channel, namedTransition);
+    } else if (Array.isArray(frequencies) && carrier < frequencies.length) {
+      frequency = numeric(frequencies[carrier], `Frequency for ${channel.id}`);
     } else if (this.physical) {
       const drive = this.options.drive_frequencies_hz;
-      const value = Array.isArray(drive) ? numeric(drive[carrier] ?? 0, `Frequency for ${channel.id}`) : 0;
-      frequency = ` {frequency_hz = ${value.toExponential(17)} : f64}`;
+      frequency = Array.isArray(drive) ? numeric(drive[carrier] ?? 0, `Frequency for ${channel.id}`) : 0;
     }
+    if (frequency !== undefined) attributes.push(`frequency_hz = ${frequency.toExponential(17)} : f64`);
+    if (channel.physical?.place) attributes.push(`line = ${channel.physical.place} : i64`);
+    if (namedTransition) attributes.push(`transition = array<i64: ${namedTransition.join(", ")}>`);
+    const attrs = attributes.length ? ` {${attributes.join(", ")}}` : "";
     const line = this.fresh(), tone = this.fresh();
-    this.emit(`${line}, ${tone} = pulse.get_${channel.kind}_line ${carrierArgs}${frequency} : (${carrierTypes}) -> (${type}, ${toneType})`);
-    return { line, tone };
+    this.emit(`${line}, ${tone} = pulse.get_${role}_line ${carrierArgs}${attrs} : (${carrierTypes}) -> (${type}, ${toneType})`);
+    const alternateTones: Record<string, string> = {};
+    for (const [key, levels] of this.selectedTransitions.get(channel.id) ?? []) {
+      const hz = this.constant(this.toneFrequency(channel, levels));
+      const phase = this.constant(0);
+      const attrs = this.options.own_carrier === true ? ` {pulse.transition = array<i64: ${levels.join(", ")}>}` : "";
+      alternateTones[key] = this.value(`pulse.tone ${hz}, ${phase}${attrs} : f64, f64 -> ${toneType}`);
+    }
+    return { line, tone, alternateTones };
   }
 
   private boundChannel(value: unknown, context: BlockContext): string {
@@ -712,7 +991,7 @@ class VisualMlir {
     active.add(definition);
     try {
       const body = this.expandRegion(definition.operations, blockLibrary(definition.blocks), depth + 1,
-        active, { channels, parameters }, String(row.id));
+        active, { channels, parameters, carriers }, String(row.id));
       if (!body.length) throw new Error("An included block needs at least one operation.");
       return { body, exports };
     } finally {
@@ -744,6 +1023,11 @@ class VisualMlir {
         if (row.channels !== undefined) row.channels = list(row.channels, "Channels", 128).map(value => this.boundChannel(value, context));
         for (const field of scalarFields) if (row[field] !== undefined) row[field] = this.boundScalar(row[field], context);
         if (Array.isArray(row.levels)) row.levels = row.levels.map(level => Array.isArray(level) ? level.map(value => this.boundScalar(value, context)) : level);
+        if (Array.isArray(row.moves)) row.moves = row.moves.map(value => {
+          const move = object(value, "Site assignment");
+          const carrier = integer(move.carrier, "Moving carrier", 0, 1_000_000);
+          return { ...move, carrier: context.carriers.get(carrier) ?? carrier };
+        });
         if (row.kind === "classical_compare" && row.right !== undefined) row.right = this.boundScalar(row.right, context);
         if (row.kind === "classical_submit" && Array.isArray(row.arguments)) row.arguments = row.arguments.map(value => {
           const argument = object(value, "Classical wire argument");
@@ -771,6 +1055,64 @@ class VisualMlir {
   private usesClassical(rows: Fields[]): boolean {
     return rows.some(row => row.kind === "classical_submit" || this.usesClassical(operationList(row.body)) ||
       this.usesClassical(operationList(row.else_body)) || this.usesClassical(this.includes.get(row)?.body ?? []));
+  }
+
+  private collectTransitions(rows: Fields[]) {
+    for (const row of rows) {
+      if ((row.kind === "calibrated_gate" || toneOperations.has(String(row.kind))) && typeof row.channel === "string") {
+        const channel = this.channels.get(row.channel);
+        const levels = channel && this.alternateTransition(row, channel);
+        if (channel && levels) {
+          const selected = this.selectedTransitions.get(channel.id) ?? new Map<string, Transition>();
+          selected.set(levels.join(","), levels);
+          this.selectedTransitions.set(channel.id, selected);
+        }
+      }
+      for (const region of [row.body, row.else_body, this.includes.get(row)?.body]) {
+        if (region) this.collectTransitions(operationList(region));
+      }
+    }
+  }
+
+  private collectMoves(rows: Fields[]) {
+    for (const row of rows) {
+      if (row.kind === "move") {
+        const entries = list(row.moves ?? [{ carrier: 0, from: 0, to: 1 }], "Site assignments", 128).map(entry => {
+          const move = object(entry, "Site assignment");
+          rejectUnknown(move, ["carrier", "from", "to"], "Site assignment");
+          const carrier = integer(move.carrier, "Moving carrier", 0, 1_000_000);
+          const from = integer(move.from, "Source site", 0, 1_000_000);
+          const to = integer(move.to, "Destination site", 0, 1_000_000);
+          if (from === to) throw new Error("A move must change the carrier's site.");
+          return { carrier, from, to };
+        });
+        if (!entries.length || (["carrier", "from", "to"] as const).some(field =>
+          new Set(entries.map(entry => entry[field])).size !== entries.length)) {
+          throw new Error("Supply one or more moves with distinct carriers, source sites, and destination sites.");
+        }
+        this.moves.set(row, entries);
+        for (const { carrier } of entries) {
+          if (!this.carriers.has(carrier)) this.carriers.set(carrier, `%carrier_${this.carriers.size}`);
+        }
+      }
+      for (const region of [row.body, row.else_body, this.includes.get(row)?.body]) {
+        if (region) this.collectMoves(operationList(region));
+      }
+    }
+  }
+
+  private move(row: Fields, lanes: Map<string, Lane>) {
+    const { id, lane, type, kind } = this.lane(row.channel, lanes);
+    if (kind !== "move") throw new Error("Choose a motion channel.");
+    const moves = this.moves.get(row)!;
+    const ticks = this.time(row.duration_ns ?? 1_000, "Move duration", true);
+    const duration = this.value(`pulse.duration_from_int ${ticks} : (i64) -> !pulse.duration`);
+    const from = moves.map(move => move.from).join(", ");
+    const to = moves.map(move => move.to).join(", ");
+    const carriers = moves.map(move => this.carriers.get(move.carrier));
+    const types = [type, "!pulse.duration", ...moves.map(() => quditType)];
+    const line = this.value(`pulse.move ${[lane.line, duration, ...carriers].join(", ")} {from_sites = array<i64: ${from}>, to_sites = array<i64: ${to}>} : (${types.join(", ")}) -> ${type}`);
+    lanes.set(id, { ...lane, line });
   }
 
   private touched(rows: Fields[], depth = 0): string[] {
@@ -812,7 +1154,8 @@ class VisualMlir {
   private lanePorts(names: string[], lanes: Map<string, Lane>) {
     return names.flatMap(name => {
       const { lane, type } = this.lane(name, lanes);
-      return [[lane.line, type], ...(lane.tone ? [[lane.tone, toneType]] : [])];
+      return [[lane.line, type], ...(lane.tone ? [[lane.tone, toneType]] : []),
+        ...Object.values(lane.alternateTones ?? {}).map(tone => [tone, toneType])];
     });
   }
 
@@ -820,13 +1163,50 @@ class VisualMlir {
     let index = 0;
     for (const name of names) {
       const { lane } = this.lane(name, lanes);
-      lanes.set(name, { line: values[index++], tone: lane.tone ? values[index++] : undefined });
+      const line = values[index++];
+      const tone = lane.tone ? values[index++] : undefined;
+      const alternateTones = Object.fromEntries(Object.keys(lane.alternateTones ?? {}).map(key => [key, values[index++]]));
+      lanes.set(name, { line, tone, alternateTones });
     }
   }
 
-  private yieldPorts(names: string[], lanes: Map<string, Lane>) {
+  private yieldPorts(names: string[], lanes: Map<string, Lane>, extra?: [string, string], terminator = "scf.yield") {
     const ports = this.lanePorts(names, lanes);
-    if (ports.length) this.emit(`scf.yield ${ports.map(([value]) => value).join(", ")} : ${ports.map(([, type]) => type).join(", ")}`);
+    if (extra) ports.push(extra);
+    if (ports.length) this.emit(`${terminator} ${ports.map(([value]) => value).join(", ")} : ${ports.map(([, type]) => type).join(", ")}`);
+    else if (terminator === "pulse.yield") this.emit(terminator);
+  }
+
+  private scheduleRegion(row: Fields, lanes: Map<string, Lane>, depth: number) {
+    const body = operationList(row.body);
+    if (!body.length) throw new Error("Add an operation to the schedule policy region.");
+    if (this.usesClassical(body)) throw new Error("Place bounded browser classical submits outside schedule policy regions.");
+    const policy = row.policy ?? "alap";
+    if (policy !== "asap" && policy !== "alap") throw new Error("Choose ASAP or ALAP for the local placement policy.");
+    const raw = row.max_duration_cycles;
+    const maximum = raw == null || raw === "" || Array.isArray(raw) && !raw.length
+      ? undefined : integer(raw, "Maximum duration cycles", 1, Number.MAX_SAFE_INTEGER);
+    const budget = maximum === undefined ? "" : ` {max_duration_cycles = ${maximum} : i64}`;
+    const names = this.touched(body);
+    const ports = this.lanePorts(names, lanes);
+    const inputs = ports.map(([value]) => value).join(", ");
+    const types = ports.map(([, type]) => type).join(", ");
+    const result = ports.length ? this.fresh() : "";
+    const assignment = ports.length ? `${result}:${ports.length} = ` : "";
+    this.emit(`${assignment}pulse.schedule_block ${policy} (${inputs}) <{callee = ${JSON.stringify(row.id)}}>${budget} : (${types}) -> (${types}) {`);
+    ++this.depth;
+    const local = new Map(lanes);
+    if (ports.length) {
+      const args = ports.map(() => this.fresh());
+      this.emit(`^bb0(${ports.map(([, type], index) => `${args[index]}: ${type}`).join(", ")}):`);
+      ++this.depth;
+      this.assignPorts(names, local, args);
+    }
+    this.region(body, local, new Map(), depth + 1);
+    this.yieldPorts(names, local, undefined, "pulse.yield");
+    this.depth -= ports.length ? 2 : 1;
+    this.emit("}");
+    if (ports.length) this.assignPorts(names, lanes, ports.map((_, index) => `${result}#${index}`));
   }
 
   private branch(row: Fields, lanes: Map<string, Lane>, scope: Map<string, Result>, depth: number) {
@@ -855,7 +1235,9 @@ class VisualMlir {
   }
 
   private repeat(row: Fields, lanes: Map<string, Lane>, scope: Map<string, Result>, depth: number) {
-    if (row.carry || row.result) throw new Error("This repeat cannot export a measurement from its body.");
+    if (Boolean(row.carry) !== Boolean(row.result)) throw new Error("Name both the body measurement and the exported last-round measurement.");
+    const carry = row.carry ? identifier(row.carry, "body measurement", true) : undefined;
+    if (carry && scope.has(carry)) throw new Error("The carried measurement must be defined in the repeat body.");
     const body = operationList(row.body);
     if (!body.length) throw new Error("Add an operation to the repeat.");
     const periods = body.filter(item => item.kind === "round_period");
@@ -868,7 +1250,9 @@ class VisualMlir {
     const start = this.value("arith.constant 0 : index"), end = this.value(`arith.constant ${count} : index`), step = this.value("arith.constant 1 : index");
     const names = this.touched(body);
     const ports = this.lanePorts(names, lanes);
+    if (carry) ports.push([this.value("ub.poison : !pulse.measurement"), "!pulse.measurement"]);
     const local = new Map(lanes);
+    const localScope = new Map(scope);
     const result = ports.length ? this.fresh() : "";
     let loop = `scf.for ${index} = ${start} to ${end} step ${step}`;
     if (ports.length) {
@@ -879,9 +1263,9 @@ class VisualMlir {
     this.emit(`${loop} {`);
     ++this.depth;
     ++this.branchDepth;
-    this.region(body.filter(item => item.kind !== "round_period"), local, new Map(scope), depth + 1);
+    this.region(body.filter(item => item.kind !== "round_period"), local, localScope, depth + 1);
     --this.branchDepth;
-    this.yieldPorts(names, local);
+    this.yieldPorts(names, local, carry ? [this.reference(carry, localScope, "measurement"), "!pulse.measurement"] : undefined);
     --this.depth;
     this.emit(`}${period === undefined ? "" : ` {pulse.period_cycles = ${ticks} : i64}`}`);
     if (periods[0]) {
@@ -890,20 +1274,21 @@ class VisualMlir {
       this.sourceMap[id] = { start_line: line, end_line: line };
     }
     if (ports.length) this.assignPorts(names, lanes, ports.map((_, index) => `${result}#${index}`));
+    if (carry) this.bind(row.result, `${result}#${ports.length - 1}`, "measurement", scope);
   }
 
   private expectation(row: Fields, lanes: Map<string, Lane>, depth: number) {
-    if (depth) throw new Error("Place simulation observations at the top level.");
-    const metric = identifier(row.metric ?? "observation", "observation metric");
+    if (depth) throw new Error("Place simulation expectations at the top level.");
+    const metric = identifier(row.metric ?? "observation", "expectation metric");
     const operator = row.operator ?? "number";
     if (!/^[A-Za-z]/.test(metric) || ["population", "simulated_duration_ns"].includes(metric) ||
         (operator !== "number" && operator !== "parity") || this.observations.some(item => item.metric === metric)) {
-      throw new Error("Choose a unique observation metric and Number or Parity.");
+      throw new Error("Choose a unique expectation metric and Number or Parity.");
     }
     const carrier = integer(row.carrier ?? 0, "Observation carrier", 0, 1_000_000);
     const selected = [...this.channels.values()].filter(channel => channel.kind !== "coupling" && channel.carriers[0] === carrier)
       .map(channel => this.lane(channel.id, lanes));
-    if (!selected.length) throw new Error("Add a drive or readout line for the observation carrier.");
+    if (!selected.length) throw new Error("Add a drive or readout line for the expectation carrier.");
     const types = selected.map(item => item.type).join(", ");
     const output = selected.map(() => this.fresh());
     const number = this.observations.length;
@@ -937,15 +1322,19 @@ class VisualMlir {
 
   private operation(row: Fields, lanes: Map<string, Lane>, scope: Map<string, Result>, depth: number) {
     const kind = row.kind;
-    if (row.transition != null && kind !== "calibrated_gate") throw new Error("Direct Pulse MLIR uses the channel’s current tone.");
-    if (typeof kind === "string" && shapes.has(kind)) this.play(row, this.waveform(kind, row), lanes);
+    if (row.transition != null && kind !== "calibrated_gate" && !toneOperations.has(String(kind))) {
+      throw new Error("This operation uses the channel’s current tone.");
+    }
+    if (typeof kind === "string" && shapes.has(kind)) this.driveWaveform(row, this.waveform(kind, row), lanes);
     else if (kind === "waveform") this.bind(row.result ?? "envelope", this.waveform(row.shape ?? "gaussian", row), "waveform", scope);
     else if (kind === "waveform_math") this.bind(row.result ?? "combined", this.combine(row, scope), "waveform", scope);
-    else if (kind === "play") this.play(row, this.reference(row.waveform, scope, "waveform"), lanes);
+    else if (kind === "drive_waveform" || kind === "play") this.driveWaveform(row, this.reference(row.waveform, scope, "waveform"), lanes);
     else if (kind === "calibrated_gate") this.calibratedDrive(row, lanes);
+    else if (kind === "gaussian_area") this.driveGaussianArea(row, lanes);
     else if (kind === "sync") this.sync(row.channels, lanes);
     else if (kind === "conditional" || kind === "conditional_logic") this.branch(row, lanes, scope, depth);
     else if (kind === "repeat") this.repeat(row, lanes, scope, depth);
+    else if (kind === "schedule_region") this.scheduleRegion(row, lanes, depth);
     else if (kind === "expectation") this.expectation(row, lanes, depth);
     else if (kind === "acquire") this.acquire(row, scope);
     else if (kind === "include") this.include(row, lanes, scope, depth);
@@ -953,6 +1342,7 @@ class VisualMlir {
     else if (kind === "classical_wait") this.classicalWait(row, scope);
     else if (kind === "classical_compare") this.classicalCompare(row, scope);
     else if (kind === "variable_wait") this.variableWait(row, scope, lanes);
+    else if (kind === "move") this.move(row, lanes);
     else if (kind === "sequence" || kind === "parallel") {
       const body = operationList(row.body);
       if (!body.length) throw new Error("Add an operation to the region.");
@@ -973,13 +1363,15 @@ class VisualMlir {
       const line = this.value(`pulse.wait ${lane.line}, ${duration}${flags} : (${type}, !pulse.duration) -> ${type}`);
       lanes.set(id, { ...lane, line });
     } else if (kind === "frequency" || kind === "set_frequency" || kind === "phase" || kind === "set_phase") {
-      const { id, lane } = this.lane(row.channel, lanes);
+      const { id, lane, channel } = this.lane(row.channel, lanes);
       if (!lane.tone) throw new Error("Choose a channel with a tone.");
+      const key = this.alternateTransition(row, channel)?.join(",");
       const phase = kind === "phase" || kind === "set_phase";
       const value = phase ? row.radians ?? 0 : row.hz ?? (kind === "set_frequency" ? 5e9 : 0);
       const amount = this.operand(this.number(value, phase ? "rad" : "Hz", phase ? "Phase" : "Frequency"));
-      const tone = this.value(`pulse.${frames[kind]} ${lane.tone}, ${amount} : ${toneType}, f64 -> ${toneType}`);
-      lanes.set(id, { ...lane, tone });
+      const input = key === undefined ? lane.tone : lane.alternateTones?.[key];
+      const tone = this.value(`pulse.${toneChanges[kind]} ${input}, ${amount} : ${toneType}, f64 -> ${toneType}`);
+      lanes.set(id, this.withTone(lane, key, tone));
     } else if (kind === "measure" || kind === "probe") {
       const { id, lane, channel, kind: lineKind, type } = this.lane(row.channel, lanes);
       if (lineKind !== "readout") throw new Error("Choose a readout channel.");
@@ -998,24 +1390,31 @@ class VisualMlir {
 
   generate(entry: string) {
     const operations = this.expandRegion(this.document.operations, blockLibrary(this.document.blocks), 0, new Set());
-    this.physical = this.usesClassical(operations);
+    const classical = this.usesClassical(operations);
+    const motion = [...this.channels.values()].some(channel => channel.kind === "move");
+    this.collectMoves(operations);
+    if (!this.carriers.size) throw new Error("Add a physical carrier before generating Pulse MLIR.");
+    this.physical = this.broadcast !== undefined || classical || motion || this.needsSpecialPlacement(operations)
+      || [...this.channels.values()].some(channel => channel.physical !== undefined);
     if (this.physical) {
-      // The stock loader cannot relocate logical classical links. The browser's
-      // allocated MLIR path can specialize this same program and schedule it.
+      // Bind named lines, links and symbolic area lengths on already assigned carriers.
       entry = "main";
       for (const [carrier, name] of this.carriers) this.emit(`${name} = pulse.qudit_alloc {qudit = ${carrier} : i64} : ${quditType}`);
     }
+    this.collectTransitions(operations);
     const lanes = new Map([...this.channels].map(([name, channel]) => [name, this.initialize(channel)]));
     this.region(operations, lanes, new Map());
     this.emit("return");
     const parameters = [...this.parameters.values()].filter(parameter => this.used.has(parameter.name));
     if (this.physical && parameters.some(parameter => parameter.type === "integer")) {
-      throw new Error("Classical browser programs can sweep float parameters; use an integer literal for a typed integer input.");
+      throw new Error("Browser programs with preallocated carriers can sweep floating-point parameters; use an integer literal for a typed integer input.");
     }
-    if (this.physical && this.observations.length) throw new Error("Browser expectation checkpoints cannot be combined with classical callbacks.");
+    if (classical && this.observations.length) throw new Error("Browser expectation checkpoints cannot be combined with classical callbacks.");
+    const broadcastLine = this.broadcast ? `, lines = [#pulse.line<drive, qudits = [${this.broadcast.channel.carriers.join(", ")}]>]` : "";
     const attrs = [`pulse.param_names = ${JSON.stringify(parameters.map(parameter => parameter.name))}`,
-      `pulse.control_system = #pulse.control_system<clock_period_fs = ${this.clockPeriod}>`];
+      `pulse.control_system = #pulse.control_system<clock_period_fs = ${this.clockPeriod}${broadcastLine}>`];
     if ([...this.channels.values()].some(channel => channel.kind === "coupling")) attrs.push("pulse.coupling_lines");
+    if (motion) attrs.push("pulse.moves");
     if (this.physical) {
       const count = Math.max(...this.carriers.keys()) + 1;
       const capture = this.options.qudit_frequency_hz ?? this.options.drive_frequencies_hz;
@@ -1049,7 +1448,7 @@ export function generateBrowserVisual(program: unknown, options: Fields = {}) {
   const routine_options: Fields = { clock_ghz: compiler.clock, carriers, qudit_count, modes: carriers };
   if (options.target_profile) routine_options.use_target_profile = true;
   routine_options.level_counts = Array.isArray(options.level_counts) ? options.level_counts : Array(qudit_count).fill(2);
-  // Bare browser programs simulate in a zero-frequency rotating frame.
+  // Bare browser programs use a zero-frequency reference.
   routine_options.drive_frequencies_hz = Array(qudit_count).fill(0);
   for (const field of ["drive_frequencies_hz", "readout_frequencies_hz", "drive_scale_rad_per_ns"] as const) {
     if (Array.isArray(options[field])) routine_options[field] = options[field];

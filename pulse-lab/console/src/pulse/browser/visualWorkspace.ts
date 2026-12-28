@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 import { PulseRpcError } from "../rpc";
 import { browserVisualOperations, browserVisualShapes, generateBrowserVisual } from "./visualMlir";
 
@@ -120,8 +123,11 @@ export function browserVisualCatalog() {
     const response = await fetch(new URL("builder/catalog.json", base));
     if (!response.ok) graphError("The Pulse Builder operation catalog is unavailable.", "visual_catalog");
     const document = await response.json() as VisualCatalog;
-    const channels = document.channels.filter(channel => ["drive", "readout", "coupling", "link"].includes(channel.kind))
-      .map(channel => ({ ...channel, fields: channel.fields.filter(field => field.name !== "line" || channel.kind === "link") }));
+    const channels = document.channels.filter(channel => ["drive", "broadcast_drive", "readout", "coupling", "move", "link"].includes(channel.kind))
+      .map(channel => ({ ...channel, fields: channel.fields
+        .filter(field => field.name !== "line" || !["coupling", "move"].includes(channel.kind))
+        .map(field => field.name === "line" ? { ...field, label: "Target line name" }
+          : channel.kind === "move" && field.name === "index" ? { ...field, label: "Move line index" } : field) }));
     const operations = document.operations.filter(op => browserVisualOperations.has(op.kind)).map(op => ({
       ...op, fields: op.fields.map(field => field.name === "shape" && field.choices
         ? { ...field, choices: field.choices.filter(choice => typeof choice === "string" && browserVisualShapes.has(choice)) }

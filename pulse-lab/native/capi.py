@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Typed access to the public CUDA-Q Pulse C interface used by Pulse Lab."""
 
 import ctypes as C
@@ -112,6 +115,31 @@ EventTable = record(
         ("call_lines", Pointer(i64)), ("definitions", Pointer(EventDefinition)),
         ("definition_count", size), ("qudits_by_line", SpanInt),
     ],
+)
+AcquisitionRound = record("AcquisitionRound", [("trips", i64), ("shift", i64), ("has_shift", u8)])
+WalkRange = record("WalkRange", [("begin", size), ("count", size)])
+SITE_LOOP = 3
+SITE_BRANCH = 4
+SITE_MOVE = 5
+SiteLine = record("SiteLine", [("role", u8), ("carrier", i64)])
+SiteRow = record(
+    "SiteRow",
+    [("kind", u8), ("flags", u8), ("operation", size), ("site", i64),
+     ("line", i64), ("tone", i64), ("start", i64), ("duration", i64), ("trips", i64),
+     ("body_end", size), ("subtree_end", size), ("shifts", WalkRange), ("operands", WalkRange),
+     ("from_sites", WalkRange), ("to_sites", WalkRange)],
+)
+SiteTable = record(
+    "SiteTable",
+    [("size", size), ("storage", Buffer), ("strings", Strings), ("lines", Pointer(SiteLine)),
+     ("line_count", size), ("rows", Pointer(SiteRow)), ("row_count", size),
+     ("shifts", SpanInt), ("shift_present", Pointer(u8)), ("operands", SpanInt)],
+)
+AcquisitionWindow = record("AcquisitionWindow", [("qudit", i64), ("end", i64), ("rounds", WalkRange)])
+AcquisitionWindowTable = record(
+    "AcquisitionWindowTable",
+    [("size", size), ("storage", Buffer), ("windows", Pointer(AcquisitionWindow)), ("window_count", size),
+     ("rounds", Pointer(AcquisitionRound)), ("round_count", size)],
 )
 CpuOptions = record(
     "CpuOptions",
@@ -277,7 +305,7 @@ def _storage_view(storage, data, ctype, count):
     if (not storage.data or not address or address < storage.data
             or address % C.alignment(ctype)
             or address - storage.data + C.sizeof(ctype) * count > storage.size):
-        raise ValueError("The native expectation table contains an invalid storage view.")
+        raise ValueError("The native table contains an invalid storage view.")
     return (ctype * count).from_address(address)
 
 
@@ -378,6 +406,15 @@ class PulseABI:
         self._declare("module_check_program_limits", C.c_int, ptr, i64)
         self._declare("module_duration_cycles", C.c_int, ptr, Pointer(i64))
         self._declare("module_events", C.c_int, ptr, i64, Pointer(EventTable))
+        self.has_site_tree = hasattr(self.library, "cqp_module_site_tree")
+        if self.has_site_tree:
+            self._declare("module_site_tree", C.c_int, ptr, Pointer(SiteTable))
+        self.has_acquisition_windows = hasattr(self.library, "cqp_module_acquisition_windows")
+        if self.has_acquisition_windows:
+            self._declare("module_acquisition_windows", C.c_int, ptr, Pointer(AcquisitionWindowTable))
+        self.has_line_places = hasattr(self.library, "cqp_module_line_places")
+        if self.has_line_places:
+            self._declare("module_line_places", C.c_int, ptr, Pointer(Buffer))
         self._declare("module_print", C.c_int, ptr, C.c_int, Pointer(Buffer))
         self._declare("module_serialize", C.c_int, ptr, Pointer(Buffer))
         self._declare("module_simulate_cpu", C.c_int, ptr, Pointer(CpuOptions), Pointer(Complex), size, Pointer(size))
@@ -533,7 +570,7 @@ class PulseABI:
                     indices = range(table.shift_offsets[i], table.shift_offsets[i + 1])
                     row["shifts_cycles"] = [table.shifts[j] if table.shift_present[j] else None for j in indices]
                 rows.append(row)
-            return {
+            result = {
                 "clock_ghz": clock_ghz, "duration_cycles": duration,
                 "duration_ns": duration / clock_ghz,
                 "layout": ("flat", "loops", "calls")[table.layout],
@@ -543,6 +580,110 @@ class PulseABI:
                     for item in table.definitions[:table.definition_count]
                 ],
             }
+        finally:
+            self.library.cqp_buffer_free(table.storage)
+        places = self.line_places(module)
+        if any(place > 0 for place in places):
+            result["line_places"] = places
+        return result
+
+    def line_places(self, module):
+        if not self.has_line_places:
+            return []
+        data = self.output("module_line_places", module)
+        count, remainder = divmod(len(data), C.sizeof(i64))
+        if remainder:
+            raise ValueError("Native line places are not a complete array of 64-bit integers")
+        return list((i64 * count).from_buffer_copy(data))
+
+    def motion_events(self, module, clock_ghz):
+        table = sized(SiteTable)
+        try:
+            self.call("module_site_tree", module, C.byref(table))
+            rows = _storage_view(table.storage, table.rows, SiteRow, table.row_count)
+            lines = _storage_view(table.storage, table.lines, SiteLine, table.line_count)
+            operands = _storage_view(table.storage, table.operands.data, i64, table.operands.size)
+            shifts = _storage_view(table.storage, table.shifts.data, i64, table.shifts.size)
+            present = _storage_view(table.storage, table.shift_present, u8, table.shifts.size)
+            parents = []
+            events = []
+            index = 0
+            while index < len(rows):
+                row = rows[index]
+                while parents and parents[-1].subtree_end <= index:
+                    parents.pop()
+                if row.kind in (SITE_LOOP, SITE_BRANCH):
+                    if not index < row.subtree_end <= len(rows):
+                        raise ValueError("Native site range is outside the site tree.")
+                    if row.kind == SITE_LOOP and row.trips == 0:
+                        index = row.subtree_end
+                        continue
+                    parents.append(row)
+                elif row.kind == SITE_MOVE:
+                    events.append(self.motion_event(row, index, parents, lines, operands, shifts, present, clock_ghz))
+                index += 1
+            return events
+        finally:
+            self.library.cqp_buffer_free(table.storage)
+
+    @staticmethod
+    def motion_event(row, index, parents, lines, operands, shifts, present, clock_ghz):
+        def columns(span):
+            if span.begin + span.count > len(operands):
+                raise ValueError("Native move operands are outside the site tree.")
+            return [value if value >= 0 else None for value in operands[span.begin:span.begin + span.count]]
+
+        carriers = columns(row.operands)
+        starts = columns(row.from_sites)
+        destinations = columns(row.to_sites)
+        moves = [{"carrier": carrier, "from": starts[i] if i < len(starts) else None,
+                  "to": destinations[i] if i < len(destinations) else None} for i, carrier in enumerate(carriers)]
+        context = []
+        shift_index = row.shifts.begin
+        shift_end = shift_index + row.shifts.count
+        if shift_end > len(shifts):
+            raise ValueError("Native move loop shifts are outside the site tree.")
+        for parent in parents:
+            if parent.kind == SITE_LOOP:
+                shift = shifts[shift_index] if shift_index < shift_end and present[shift_index] else None
+                context.append({"kind": "loop", "trips": parent.trips, "shift_cycles": shift})
+                shift_index += 1
+            else:
+                context.append({"kind": "branch", "arm": "then" if index < parent.body_end else "else"})
+        if row.line >= len(lines):
+            raise ValueError("Native move line is outside the site tree.")
+        line = lines[row.line].carrier if row.line >= 0 else -1
+        start = row.start if row.flags & 2 else None
+        duration = row.duration if row.flags & 4 else None
+        return {
+            "operation": "move", "kind": "move",
+            "line": line if line >= 0 else None, "channel": f"motion line {line}" if line >= 0 else "motion",
+            "start_cycles": start, "duration_cycles": duration,
+            "start_ns": start / clock_ghz if start is not None else None,
+            "duration_ns": duration / clock_ghz if duration is not None else None,
+            "moves": moves, "context": context,
+        }
+
+    def acquisition_windows(self, module):
+        if not self.has_acquisition_windows:
+            return []
+        table = sized(AcquisitionWindowTable)
+        try:
+            self.call("module_acquisition_windows", module, C.byref(table))
+            rows = _storage_view(table.storage, table.windows, AcquisitionWindow, table.window_count)
+            rounds = _storage_view(table.storage, table.rounds, AcquisitionRound, table.round_count)
+            windows = []
+            for window in rows:
+                begin, count = window.rounds.begin, window.rounds.count
+                if begin + count > table.round_count:
+                    raise ValueError("Native acquisition loop range is outside the table")
+                windows.append({
+                    "qudit": window.qudit if window.qudit >= 0 else None,
+                    "end_cycles": window.end,
+                    "rounds": [{"trips": item.trips, "shift_cycles": item.shift if item.has_shift else None}
+                               for item in rounds[begin:begin + count]],
+                })
+            return windows
         finally:
             self.library.cqp_buffer_free(table.storage)
 

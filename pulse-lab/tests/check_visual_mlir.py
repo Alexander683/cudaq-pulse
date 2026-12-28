@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Compare direct visual MLIR schedules with the Python and Rust workers."""
 
 import argparse
@@ -52,9 +55,62 @@ def explicit_feedback():
     ], channels=(Q0, READOUT))
 
 
+def check_gaussian_area(engine):
+    profile_path = "devices/linear-drive-system.json"
+    root = Path(__file__).resolve().parents[1]
+    profile = json.loads((root / "examples/starters/transmons/devices/lattice-system.json").read_text())
+    profile["qudits"][0]["drive"] = {"kind": "microwave", "amplitude_scale_rad_per_ns": 0.17}
+    engine.call("create_file", path=profile_path, text=json.dumps(profile))
+    graph = CASES["area_calibration"]()
+    graph["operations"][1]["area_rad"] = "theta"
+    engine.call("save_visual", path="programs/linear_gaussian_area.pulse.json", program=graph)
+    sweep = [{"name": "theta", "spacing": "values", "values": [-1.57, 0.4]}]
+    envelopes = {}
+    for language in ("python", "rust", "mlir"):
+        key = "target_profile" if language == "mlir" else "system_file"
+        run = compile_graph(engine, "linear_gaussian_area", language, [0], options={
+            key: profile_path, "artifacts_per_point": True,
+        }, action="run", axes=sweep)
+        envelopes[language] = [[event["waveform"]["params"] for event in
+                                engine.artifact_json(run, "controller", index)["events"] if event["kind"] == "drive"]
+                               for index in range(len(sweep[0]["values"]))]
+    for language in ("rust", "mlir"):
+        for actual, expected in zip(envelopes[language], envelopes["python"], strict=True):
+            assert len(actual) == len(expected) == 3, (language, actual, expected)
+            for found, reference in zip(actual, expected, strict=True):
+                assert found.keys() == reference.keys()
+                for field in reference:
+                    assert math.isclose(found[field], reference[field], abs_tol=1e-13), (language, field, found, reference)
+    return envelopes["mlir"]
+
+
+def check_authored_motion(engine):
+    graph = CASES["motion"]()
+    graph["channels"].append(Q0)
+    graph["operations"].extend([
+        node("align_mover", "sync", channels=["tweezers", "q0"]),
+        node("verify_timing", "square", channel="q0", duration_ns=100, amplitude=0.01),
+    ])
+    engine.call("save_visual", path="programs/direct_motion.pulse.json", program=graph)
+    run = compile_graph(engine, "direct_motion", "mlir", [0], options={
+        "clock_ghz": 1, "drive_frequencies_hz": [0], "level_counts": [2], "dt_ns": 1,
+    })
+    schedule = run["schedule"]
+    move, = schedule["motion_events"]
+    assert [move["start_ns"], move["duration_ns"], schedule["duration_ns"]] == [0, 40_000, 40_100], schedule
+    assert move["moves"] == [{"carrier": 0, "from": 0, "to": 4}], move
+    assert timed_drives(run) == [(0, 40_000, 100)], schedule
+    assert "controller" not in run["artifacts"]
+    assert engine.call("read_run_visual", id=run["id"])["source_map"]["park_atom"]
+    refused = engine.call("submit", path=run["recipe_path"], action="run")
+    failed = engine.service.runs.wait(refused["id"], 60)
+    assert failed["status"] == "failed" and "cannot evolve qudit motion" in failed["error"], failed
+    return move
+
+
 def check(engine):
     reports = {}
-    for case in ("timeline", "waveforms", "frames", "repeat", "acquire", "variable_timing", "scalar_expression"):
+    for case in ("timeline", "waveforms", "frames", "repeat", "acquire", "variable_timing", "scalar_expression", "scheduled_region"):
         graph = CASES[case]()
         names = sorted({channel["carrier"] for channel in graph["channels"]})
         engine.call("save_visual", path=f"programs/{case}.pulse.json", program=graph)
@@ -103,6 +159,49 @@ def check(engine):
                            "records": point["record_count"], "population": point["metrics"]["population"]}
 
     starter = Path(__file__).resolve().parents[1] / "browser-starter"
+    reset_path = "experiments/browser-visual-reset.lab.json"
+    recipe = json.loads((starter / reset_path).read_text())
+    source = recipe["routine"]["source"]
+    original_profile = recipe["routine"]["options"]["target_profile"]
+    profile = "devices/calibrated-reset-target.json"
+    recipe["routine"]["options"]["target_profile"] = profile
+    graph = json.loads((starter / source).read_text())
+    saved_graph = engine.call("save_visual", path=source, program=graph)
+    captured_profile = engine.call("create_file", path=profile, text=(starter / original_profile).read_text())
+    saved = engine.call("create_recipe", path=reset_path, recipe=recipe)
+    context = {"path": source, "revision": saved_graph["revision"], "language": "mlir", "recipe_path": reset_path}
+    preview = engine.call("generate_visual", language="mlir", program=graph, graph_path=source, recipe_path=reset_path)
+    review = engine.call("visual_diff", **context)
+    assert "pulse.drag" in review["text"] and review["text"].count("pulse.readout ") == 2
+    assert preview["text"] == review["text"]
+    submitted = engine.call("submit", path=reset_path, revision=saved["revision"], action="run")
+    reset = engine.service.runs.wait(submitted["id"], 90)
+    assert reset["status"] == "succeeded", reset.get("error")
+    recorded = engine.point(reset)
+    windows = [(row["start_ns"], row["end_ns"]) for row in recorded["measurements"]]
+    assert windows == [(40, 340), (380, 680)], recorded["measurements"]
+    assert recorded["record_count"] == 64 and recorded["branch_count"] == 9
+    assert math.isclose(recorded["metrics"]["population"], 0.998702086616831, abs_tol=1e-13)
+    assert engine.call("read_run_visual", id=reset["id"])["source_map"] == preview["source_map"]
+    assert reset["files"][profile]["revision"] == captured_profile["revision"]
+    changed = json.loads(captured_profile["text"])
+    for row in changed["gate_calibrations"]:
+        if row["qudit"] == 0 and row["gate"] == "x90" and row["transition"] == [0, 1]:
+            row["pulse"]["amplitude"] *= 0.75
+    engine.call("write_file", path=profile, revision=captured_profile["revision"], text=json.dumps(changed))
+    try:
+        engine.call("materialize_visual", **context, target_revision=review["target_revision"])
+    except ValueError as error:
+        assert "target profile changed" in str(error)
+    else:
+        raise AssertionError("Materialized source against a stale calibration review.")
+    latest = engine.call("visual_diff", **context)
+    emitted = engine.call("materialize_visual", **context, target_revision=latest["target_revision"])
+    assert emitted["text"] != preview["text"]
+    assert emitted["routine_options"]["target_profile"] == profile
+    reports["calibrated_reset"] = {"duration_ns": recorded["schedule"]["duration_ns"], "windows": windows,
+                                  "population": recorded["metrics"]["population"]}
+
     adaptive_path = "experiments/browser-classical-wait.lab.json"
     recipe = json.loads((starter / adaptive_path).read_text())
     routine = recipe["routine"]
@@ -115,6 +214,8 @@ def check(engine):
     durations = [step["metrics"]["simulated_duration_ns"] for step in adaptive["results"]]
     assert durations == [206.5, 218.5], durations
     reports["allocated_adaptive_wait"] = durations
+    reports["linear_gaussian_area"] = check_gaussian_area(engine)
+    reports["authored_motion"] = check_authored_motion(engine)
     return reports
 
 
