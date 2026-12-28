@@ -860,15 +860,87 @@ double squaredNorm(std::span<const Complex> state) {
   return norm;
 }
 
-void accumulateState(const SparseMatrix &matrix, std::span<const Complex> state,
-                     Complex coefficient, std::span<Complex> out) {
-  for (const auto &[row, column, value] : matrix)
-    out[row] += coefficient * value * state[column];
+struct TrajectoryFactor {
+  Size extent;
+  Size stride;
+  SparseMatrix entries;
+};
+
+using TrajectoryOperator = std::vector<TrajectoryFactor>;
+
+TrajectoryOperator trajectoryOperator(Size dimension,
+                                      std::span<const int64_t> extents,
+                                      const std::vector<Factor> &factors) {
+  constexpr Size expandUpTo = 128;
+  if (dimension <= expandUpTo)
+    return {{dimension, 1,
+             sparse(dimension, wholeOperator(dimension, extents, factors))}};
+
+  std::vector<Size> strides;
+  Size stride = 1;
+  for (const auto extent : extents) {
+    strides.push_back(stride);
+    stride *= static_cast<Size>(extent);
+  }
+  TrajectoryOperator result;
+  for (const auto &[mode, extent, entries] : factors) {
+    if (mode < 0 || static_cast<Size>(mode) >= extents.size() ||
+        extent != extents[mode] ||
+        entries.size() != static_cast<Size>(extent * extent * 2))
+      throw InvalidValue("CPU simulation operator does not match its mode");
+    const auto levels = static_cast<Size>(extent);
+    SparseMatrix sparseEntries;
+    for (Size column = 0; column < levels; ++column)
+      for (Size row = 0; row < levels; ++row) {
+        const Size offset = 2 * (column * levels + row);
+        const Complex value{entries[offset], entries[offset + 1]};
+        if (value != Complex{})
+          sparseEntries.push_back({row, column, value});
+      }
+    result.push_back({levels, strides[mode], std::move(sparseEntries)});
+  }
+  return result;
+}
+
+// The adjoint reverses the sequence of factors. Two scratch kets suffice
+// for any number of factors, even when the input is the last result.
+std::span<const Complex> applyTrajectory(const TrajectoryOperator &op,
+                                         std::span<const Complex> input,
+                                         std::array<DenseMatrix, 2> &scratch,
+                                         bool adjoint = false) {
+  for (Size index = 0; index < op.size(); ++index) {
+    const auto &factor = op[adjoint ? op.size() - 1 - index : index];
+    auto &out = input.data() == scratch[0].data() ? scratch[1] : scratch[0];
+    std::ranges::fill(out, Complex{});
+    const Size block = factor.extent * factor.stride;
+    for (const auto &[row, column, value] : factor.entries) {
+      const auto from = (adjoint ? row : column) * factor.stride;
+      const auto to = (adjoint ? column : row) * factor.stride;
+      const auto amplitude = adjoint ? std::conj(value) : value;
+      for (Size base = 0; base < input.size(); base += block)
+        for (Size offset = 0; offset < factor.stride; ++offset)
+          out[base + to + offset] += amplitude * input[base + from + offset];
+    }
+    input = out;
+  }
+  return input;
+}
+
+void accumulateState(std::span<const Complex> input, Complex coefficient,
+                     std::span<Complex> out) {
+  for (Size index = 0; index < input.size(); ++index)
+    out[index] += coefficient * input[index];
 }
 
 struct TrajectoryDrive {
   const Term *term;
-  SparseMatrix matrix;
+  TrajectoryOperator op;
+  Complex amplitude;
+};
+
+struct TrajectoryCollapse {
+  TrajectoryOperator op;
+  Complex amplitude;
 };
 
 } // namespace
@@ -898,41 +970,40 @@ DenseMatrix cudaq_pulse::simulation::evolveCpuTrajectory(
   const double step = (end - start) / steps;
   if (!(step > 0.0))
     throw InvalidValue("CPU trajectory step underflows");
-  SparseMatrix fixed;
-  std::vector<TrajectoryDrive> driven;
+  std::vector<TrajectoryDrive> drives;
   for (const auto &term : hamiltonian) {
     const auto &[real, imaginary, kind, parameters, factors] = term;
-    auto matrix = wholeOperator(dimension, extents, factors);
-    if (kind) {
-      driven.push_back({&term, sparse(dimension, matrix)});
-    } else {
-      scale(matrix, {real, imaginary});
-      auto entries = sparse(dimension, matrix);
-      fixed.insert(fixed.end(), entries.begin(), entries.end());
-    }
+    drives.push_back({kind ? &term : nullptr,
+                      trajectoryOperator(dimension, extents, factors),
+                      kind ? Complex{1.0, 0.0} : Complex{real, imaginary}});
   }
-  std::vector<CollapseAction> jumps;
+  std::vector<TrajectoryCollapse> jumps;
   for (const auto &[real, imaginary, kind, parameters, factors] : collapse) {
     if (kind)
       throw Unsupported("CPU trajectories require constant collapse operators");
-    auto matrix = wholeOperator(dimension, extents, factors);
-    scale(matrix, {real, imaginary});
-    jumps.push_back(collapseAction(dimension, matrix));
+    jumps.push_back(
+        {trajectoryOperator(dimension, extents, factors), {real, imaginary}});
   }
 
   DenseMatrix trial(dimension), intermediate(dimension);
+  std::array<DenseMatrix, 2> scratch{DenseMatrix(dimension),
+                                     DenseMatrix(dimension)};
   std::array<DenseMatrix, 4> slopes;
   for (auto &slope : slopes)
     slope.resize(dimension);
   auto derivative = [&](std::span<const Complex> input, double time,
                         std::span<Complex> output) {
     std::ranges::fill(output, Complex{});
-    accumulateState(fixed, input, {0.0, -1.0}, output);
-    for (const auto &term : driven)
-      accumulateState(term.matrix, input, {0.0, -coefficient(term.term, time)},
-                      output);
-    for (const auto &action : jumps)
-      accumulateState(action.norm, input, -0.5, output);
+    for (const auto &drive : drives) {
+      const auto applied = applyTrajectory(drive.op, input, scratch);
+      const Complex weight{0.0, -coefficient(drive.term, time)};
+      accumulateState(applied, weight * drive.amplitude, output);
+    }
+    for (const auto &action : jumps) {
+      const auto applied = applyTrajectory(action.op, input, scratch);
+      const auto normal = applyTrajectory(action.op, applied, scratch, true);
+      accumulateState(normal, -0.5 * std::norm(action.amplitude), output);
+    }
   };
   auto advance = [&](double time, double length) {
     const auto points = stepTimes(time, length, 0);
@@ -955,9 +1026,10 @@ DenseMatrix cudaq_pulse::simulation::evolveCpuTrajectory(
   auto jump = [&] {
     double total = 0.0;
     for (Size index = 0; index < jumps.size(); ++index) {
-      std::ranges::fill(intermediate, Complex{});
-      accumulateState(jumps[index].jump, trial, 1.0, intermediate);
-      total += weights[index] = squaredNorm(intermediate);
+      const auto &action = jumps[index];
+      const auto applied = applyTrajectory(action.op, trial, scratch);
+      total += weights[index] =
+          std::norm(action.amplitude) * squaredNorm(applied);
     }
     if (!(total > 0.0 && std::isfinite(total)))
       throw InvalidValue(
@@ -970,9 +1042,11 @@ DenseMatrix cudaq_pulse::simulation::evolveCpuTrajectory(
         if ((draw -= weights[index]) <= 0.0)
           break;
       }
-    std::ranges::fill(state, Complex{});
-    accumulateState(jumps[chosen].jump, trial, 1.0 / std::sqrt(weights[chosen]),
-                    state);
+    const auto &action = jumps[chosen];
+    const auto applied = applyTrajectory(action.op, trial, scratch);
+    const auto scale = action.amplitude / std::sqrt(weights[chosen]);
+    for (Size index = 0; index < dimension; ++index)
+      state[index] = scale * applied[index];
     threshold = trajectoryUnit(random);
   };
 
