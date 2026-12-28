@@ -281,6 +281,7 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::classical::calibration_loop::EstimateLog::series;
     let _ = cudaq_pulse::classical::calibration_loop::EstimateLog::tracking_error;
     let _ = cudaq_pulse::classical::calibration_loop::ParameterStore::history;
+    let _ = cudaq_pulse::classical::calibration_loop::ParameterStore::reader;
     let _: fn(_, String, f64, _) -> _ =
         cudaq_pulse::classical::calibration_loop::ParameterStore::set;
     let _ = cudaq_pulse::classical::calibration_loop::ParameterStore::snapshot;
@@ -562,6 +563,9 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::system::tuning::TransmonCircuit::label;
     let _ = cudaq_pulse::units::Time::round_cycles;
     let _ = cudaq_pulse::viz::Timeline::from_schedule;
+    let _ = cudaq_pulse::wire::HEADER_BYTES;
+    let _ = cudaq_pulse::wire::REQUEST_MAGIC;
+    let _ = cudaq_pulse::wire::RESPONSE_MAGIC;
     let _ = cudaq_pulse::wire::Request::decode;
     let _ = cudaq_pulse::wire::Request::encode;
     let _ = cudaq_pulse::wire::Response::decode;

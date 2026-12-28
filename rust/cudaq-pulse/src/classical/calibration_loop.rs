@@ -196,6 +196,8 @@ impl ParameterStore {
     }
 
     /// Declare a no-argument classical call reading the latest parameter.
+    /// Use [`crate::system::ControlSystem::link_index`] for a named link.
+    #[doc = include_str!("../python_links/classical/calibration_loop/ParameterStore/reader.md")]
     pub fn reader(
         &self,
         name: &str,
@@ -252,7 +254,7 @@ pub struct ParameterReader {
 }
 
 impl ParameterReader {
-    /// Declaration passed to the Rust kernel builder.
+    /// Declaration passed to `submit_classical` in a Rust kernel.
     pub fn function(&self) -> &ClassicalFunction {
         &self.function
     }

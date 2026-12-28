@@ -66,6 +66,12 @@ impl<'a> ControlSystem<'a> {
             .transpose()
     }
 
+    /// Resolve a configured link name to its program link index.
+    pub fn link_index(&self, name: &str) -> Option<u32> {
+        let index = self.link_order.iter().position(|link| link == name)?;
+        u32::try_from(index).ok()
+    }
+
     /// Maximum simultaneously driven lines, if the system imposes a limit.
     #[doc = include_str!("../python_links/system/ControlSystem/max_concurrent_drives.md")]
     pub fn max_concurrent_drives(&self) -> Option<u64> {

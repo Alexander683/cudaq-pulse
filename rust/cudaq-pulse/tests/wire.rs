@@ -1,7 +1,13 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-use cudaq_pulse::wire::{Field, Part, Request, Response, Schema, Value, dispatch_key};
+use cudaq_pulse::{
+    ClassicalFunction, ClassicalType,
+    wire::{
+        Field, FunctionCodec, HEADER_BYTES, Part, REQUEST_MAGIC, RESPONSE_MAGIC, Request, Response,
+        Schema, Value, dispatch_key,
+    },
+};
 
 #[test]
 fn requests_and_responses_match_python_wire_bytes() {
@@ -65,5 +71,72 @@ fn requests_and_responses_match_python_wire_bytes() {
         schema
             .pack(Part::Results, &[Field::I64(&[255]), Field::I64(&[-400])])
             .is_err()
+    );
+
+    assert_eq!(HEADER_BYTES, expected_request.len() - args.len());
+    assert_eq!(REQUEST_MAGIC.to_le_bytes(), expected_request[..4]);
+    assert_eq!(RESPONSE_MAGIC.to_le_bytes(), expected_response[..4]);
+
+    let mut function = ClassicalFunction::new("rust_wire_oracle", 0.0);
+    function.args = vec![
+        ClassicalType::I32,
+        ClassicalType::F32,
+        ClassicalType::Bits(9),
+    ];
+    function.results = vec![ClassicalType::U8, ClassicalType::I64];
+    let typed_schema = Schema::for_function(&function).unwrap();
+    for part in [Part::Arguments, Part::Results] {
+        assert_eq!(typed_schema.fields(part), schema.fields(part));
+    }
+    let codec = FunctionCodec::new(&function).unwrap();
+    let arguments = [Field::I32(&[-12]), Field::F32(&[0.25]), Field::U8(&bits)];
+    assert_eq!(
+        codec.encode_request(&arguments, 7, 1 << 40, None).unwrap(),
+        expected_request
+    );
+    let (decoded, args) = codec.decode_request(&expected_request, None).unwrap();
+    assert_eq!(decoded, request);
+    assert_eq!(
+        args,
+        [
+            Value::I32(vec![-12]),
+            Value::F32(vec![0.25]),
+            Value::U8(bits.to_vec())
+        ]
+    );
+    assert!(
+        codec
+            .decode_request(&expected_request, Some(key + 1))
+            .is_err()
+    );
+    let alternate = codec
+        .encode_request(&arguments, 7, 1 << 40, Some(key + 1))
+        .unwrap();
+    assert_eq!(
+        codec
+            .decode_request(&alternate, Some(key + 1))
+            .unwrap()
+            .0
+            .dispatch_key,
+        key + 1
+    );
+    assert!(codec.decode_request(&alternate, None).is_err());
+
+    let answer = [Field::U8(&[255]), Field::I64(&[-400])];
+    assert_eq!(
+        codec.encode_answer(&answer, 7, 1 << 40, -3).unwrap(),
+        expected_response
+    );
+    let (failure, values) = codec.decode_answer(&expected_response).unwrap();
+    assert_eq!(failure, response);
+    assert_eq!(values, None);
+    let success = codec.encode_answer(&answer, 7, 1 << 40, 0).unwrap();
+    let (header, values) = codec.decode_answer(&success).unwrap();
+    assert_eq!(header.status, 0);
+    assert_eq!(header.request_id, 7);
+    assert_eq!(header.timestamp, 1 << 40);
+    assert_eq!(
+        values.unwrap(),
+        [Value::U8(vec![255]), Value::I64(vec![-400])]
     );
 }
