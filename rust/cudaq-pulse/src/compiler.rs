@@ -26,6 +26,7 @@ mod backend_readiness;
 mod clocks;
 mod idle;
 mod load;
+mod retime;
 mod schedule_events;
 mod schedule_usage;
 mod scheduled_lines;
@@ -947,6 +948,7 @@ struct ScheduleTarget {
     timing_break_sources: Vec<(&'static str, u32)>,
     program_qudits: ProgramQudits,
     uses_float_duration: bool,
+    reused_trace_for_line_delays: bool,
     split_programs: Option<Arc<split::ProgramSplit>>,
 }
 
@@ -957,6 +959,7 @@ impl ScheduleTarget {
         timing_break_sources: Vec<(&'static str, u32)>,
         program_qudits: ProgramQudits,
         uses_float_duration: bool,
+        reused_trace_for_line_delays: bool,
     ) -> Arc<Self> {
         let link_names = target.export_control_system()["links"]
             .as_array()
@@ -971,6 +974,7 @@ impl ScheduleTarget {
             timing_break_sources,
             program_qudits,
             uses_float_duration,
+            reused_trace_for_line_delays,
             split_programs: None,
         })
     }
@@ -1257,6 +1261,7 @@ pub fn compile(
             kernel.timing_break_sources.clone(),
             kernel.program_qudits.clone(),
             kernel.uses_float_duration,
+            kernel.reused_trace_for_line_delays,
         ),
         cpu_only_model: kernel.target.cpu_only_model(),
         system_readout_crosstalk: kernel.target.system_readout_crosstalk(),

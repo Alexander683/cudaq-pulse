@@ -1218,6 +1218,7 @@ impl<'a> KernelBuilder<'a> {
 
 /// A recorded Rust pulse program and its compilation target.
 #[doc = include_str!("../python_links/Kernel.md")]
+#[derive(Clone)]
 pub struct Kernel<'a> {
     pub(crate) target: &'a Target,
     pub(crate) name: Result<std::ffi::CString, std::ffi::NulError>,
@@ -1238,6 +1239,7 @@ pub struct Kernel<'a> {
     pub(crate) has_definition_calls: bool,
     pub(crate) has_rolled_classical_calls: bool,
     pub(crate) uses_float_duration: bool,
+    pub(crate) reused_trace_for_line_delays: bool,
     pub(crate) has_selects: bool,
     pub(crate) max_duration_cycles: Option<i64>,
 }
@@ -1343,6 +1345,7 @@ impl<'a> Kernel<'a> {
             has_definition_calls: builder.has_definition_calls,
             has_rolled_classical_calls: builder.has_rolled_classical_calls,
             uses_float_duration: builder.uses_float_duration,
+            reused_trace_for_line_delays: false,
             has_selects,
             max_duration_cycles: builder.cycle_limit.map(|limit| limit.max_cycles),
         })
