@@ -25,6 +25,14 @@ def feedback_rounds(a, b):
         sync(ra, da, db)
 
 
+@pulse.kernel(unroll_threshold=0)
+def short_rounds(a):
+    line = get_drive_line(a)
+    for _ in range(100):
+        drive(line, square(4, 0.1))
+        wait(line, 4)
+
+
 def fixture():
     unlimited = pulse.ControlSystem()
     rows = {
@@ -42,6 +50,11 @@ def fixture():
     rows["feedback_rounds"] = summary(
         pulse.compile(feedback_rounds, quantum_system=QS, control_system=controller, schedule="asap"),
         *Q[:2],
+    )
+    controller = pulse.Controller(min_pulse_cycles=8)
+    rows["short_rounds"] = summary(
+        pulse.compile(short_rounds, quantum_system=QS, control_system=controller, schedule="asap"),
+        Q[0],
     )
     return rows
 

@@ -47,7 +47,8 @@ pub use idle::{
 pub use load::{GenericSchedule, load, load_with_classical};
 pub use schedule_events::ScheduleEvents;
 pub use schedule_summary::{
-    DetectorUsage, LaneSummary, ScheduleLoopUsage, ScheduleProgramUsage, ScheduleSummary,
+    DetectorUsage, LaneSummary, ScheduleLimitValue, ScheduleLimitViolation, ScheduleLoopUsage,
+    ScheduleProgramUsage, ScheduleSummary, compile_summary,
 };
 pub use schedule_usage::{
     ConfiguredControllerLimitReport, FlatScheduleUsage, LaneUsage, LineUsage,
@@ -1764,6 +1765,15 @@ impl CompiledKernel {
         arguments: &[Argument],
         carriers: &[i64],
     ) -> Result<Scheduled, CompileError> {
+        self.lower_placed_inner(arguments, carriers, false)
+    }
+
+    fn lower_placed_inner(
+        &self,
+        arguments: &[Argument],
+        carriers: &[i64],
+        keep_refused: bool,
+    ) -> Result<Scheduled, CompileError> {
         if arguments.len() != self.state.parameters.len() {
             return Err(CompileError::ArgumentCount {
                 expected: self.state.parameters.len(),
@@ -1809,7 +1819,7 @@ impl CompiledKernel {
             cache.hits = cache.hits.saturating_add(1);
             return Ok(scheduled);
         }
-        self.lower_older_or_new(arguments, carriers, cache)
+        self.lower_older_or_new(arguments, carriers, cache, keep_refused)
     }
 
     #[cold]
@@ -1819,6 +1829,7 @@ impl CompiledKernel {
         arguments: &[Argument],
         carriers: &[i64],
         mut cache: MutexGuard<'_, SpecializationCache>,
+        keep_refused: bool,
     ) -> Result<Scheduled, CompileError> {
         if let Some(index) = cache
             .calls
@@ -1876,9 +1887,13 @@ impl CompiledKernel {
             }
         }
         key.extend(carriers.iter().copied().map(ArgumentKey::Carrier));
-        let specialized = if let Some(bound) = self.lower_reused_amplitude(&key, &mut cache) {
+        let reused = (!keep_refused)
+            .then(|| self.lower_reused_amplitude(&key, &mut cache))
+            .flatten();
+        let specialized = if let Some(bound) = reused {
             bound
-        } else if self.state.bind_placed_values
+        } else if !keep_refused
+            && self.state.bind_placed_values
             && floats.iter().all(|value| value.is_finite())
             && let Some(slots) = &self.state.runtime_qudits
             && let Ok(bound) = self.lower_placed_values(slots, carriers, &floats, &mut cache)
@@ -1901,7 +1916,7 @@ impl CompiledKernel {
                 &module,
                 &self.state.passes,
                 &self.state.schedule,
-                self.state.check_program_limits,
+                self.state.check_program_limits && !keep_refused,
                 self.state.controller_limits.as_ref(),
                 self.state.has_rolled_classical_calls,
             )?;
@@ -1912,6 +1927,10 @@ impl CompiledKernel {
                 shot_qudits: self.specialized_shot_qudits(carriers),
             }
         };
+        if keep_refused {
+            // A refused placement must never satisfy a later call to lower().
+            return Ok(self.finish_specialization(&specialized, None));
+        }
         cache.misses = cache.misses.saturating_add(1);
         if cache.calls.len() == CACHE_CAPACITY {
             cache.calls.remove(0);

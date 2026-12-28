@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use cudaq_pulse::{
-    BuildResult, CompileOptions, ErrorKind, Gate, LineRole, LoopMode, Schedule, Target, compile,
-    compiler::{FlatScheduleUsage, LineUsage, ScheduleSummary},
+    Argument, BuildResult, CompileOptions, ErrorKind, Gate, LineRole, LoopMode, Param, Schedule,
+    Target, compile,
+    compiler::{FlatScheduleUsage, LineUsage, ScheduleSummary, compile_summary},
     kernel,
 };
 use serde_json::{Value, json};
@@ -114,7 +115,7 @@ fn compare_summary(report: &ScheduleSummary, expected: &Value) {
                 "readout": {"peak": report.readout.peak, "most": report.readout.most},
             },
             "lines": line_rows(&report.lines), "loops": loops, "detectors": detectors,
-            "links": [], "exceeded": [], "violation_count": report.violation_count(),
+            "links": [], "exceeded": report.exceeded, "violation_count": report.violation_count(),
         }),
         *expected
     );
@@ -156,6 +157,8 @@ fn flat_schedule_uses_python_resource_counts_and_limit_values() {
         .and_then(|kernel| kernel.lower(&[]))
         .unwrap_err();
     assert_eq!(error.kind(), ErrorKind::ControllerLimit);
+    let summary = compile_summary(&kernel, &options, &[], &[]).unwrap();
+    compare_summary(&summary, &expected["refused"]);
 
     let options = CompileOptions {
         check_program_limits: false,
@@ -182,6 +185,69 @@ fn flat_schedule_uses_python_resource_counts_and_limit_values() {
     assert_eq!(json!(report.drive.first_violation_cycle), lanes["cycle"]);
     assert_eq!(json!(report.drive.peak), lanes["value"]);
     assert_eq!(json!(report.drive.most), lanes["bound"]);
+}
+
+#[test]
+fn refused_bound_call_summary_cannot_enter_the_lowering_cache() {
+    #[kernel]
+    fn bound_drive() -> BuildResult<()> {
+        let mut line = drive_line(&qudit(0)?)?;
+        let amplitude = Param::<f64>::new(0, "amplitude");
+        drive(&mut line, square(16, amplitude.expr())?)
+    }
+
+    let mut document: Value = serde_json::from_slice(CONTROLLER).unwrap();
+    document["control_system"]["controllers"][0]["limits"]["max_amplitude"] = json!(0.2);
+    let target = Target::from_json(document.to_string()).unwrap();
+    let compiled = compile(&bound_drive(&target).unwrap(), &CompileOptions::default()).unwrap();
+    let refused = [Argument::Float(0.4)];
+    let allowed = [Argument::Float(0.1)];
+    compiled.lower(&allowed).unwrap();
+    assert_eq!(
+        compiled.lower(&refused).unwrap_err().kind(),
+        ErrorKind::ControllerLimit
+    );
+    let report = compiled.summary(&refused).unwrap();
+    assert_eq!(report.pulses, 1);
+    assert_eq!(report.violation_count(), 1);
+    assert_eq!(
+        json!(report.exceeded),
+        json!([{
+            "where": "controllers[0]", "limit": "max_amplitude", "line": 0,
+            "value": 0.4, "bound": 0.2, "unit": "amplitude", "cycle": 0, "count": 1,
+        }])
+    );
+    assert_eq!(
+        compiled.lower(&refused).unwrap_err().kind(),
+        ErrorKind::ControllerLimit
+    );
+    assert_eq!(compiled.summary(&allowed).unwrap().violation_count(), 0);
+}
+
+#[test]
+fn summary_keeps_the_full_counts_of_sampled_minimum_pulse_violations() {
+    #[kernel]
+    fn short_rounds() -> BuildResult<()> {
+        let mut line = drive_line(&qudit(0)?)?;
+        repeat(0..100, LoopMode::Recorded, {
+            drive(&mut line, square(4, 0.1)?)?;
+            wait(&mut line, 4)?;
+        })
+    }
+
+    let expected: Value =
+        serde_json::from_str(include_str!("../../../tests/parity/schedule_usage.json")).unwrap();
+    let mut document: Value = serde_json::from_slice(CONTROLLER).unwrap();
+    document["control_system"]["max_concurrent_drives"] = Value::Null;
+    document["control_system"]["controllers"][0]["limits"]["min_pulse_cycles"] = json!(8);
+    let target = Target::from_json(document.to_string()).unwrap();
+    let options = CompileOptions {
+        schedule: Schedule::Asap,
+        ..Default::default()
+    };
+    let report = compile_summary(&short_rounds(&target).unwrap(), &options, &[], &[]).unwrap();
+    compare_summary(&report, &expected["short_rounds"]);
+    assert_eq!(report.controller_limits.violations.len(), 64);
 }
 
 #[test]

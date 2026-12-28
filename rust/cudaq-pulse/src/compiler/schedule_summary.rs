@@ -4,13 +4,18 @@
 use std::{collections::BTreeMap, ops::Range};
 
 use super::{
-    ConfiguredControllerLimitReport, LineUsage, Scheduled,
+    Argument, CompileError, CompileOptions, CompiledKernel, ConfiguredControllerLimitReport,
+    LineUsage, Scheduled, compile,
     schedule_usage::{line_controller, line_waveform_usage, pulses_by_line},
 };
 use crate::{
-    Detail, DetailCondition, Error, LineRole, PulseKind, Site, SiteKind, SiteLineRole, SiteTree,
-    Target, controller::LinkUsage,
+    Detail, DetailCondition, Error, ErrorKind, Kernel, LineRole, PulseKind, Site, SiteKind,
+    SiteLineRole, SiteTree, Target, controller::LinkUsage,
 };
+
+mod limits;
+
+pub use limits::{ScheduleLimitValue, ScheduleLimitViolation};
 
 /// Resource usage for a placed drive and readout schedule.
 #[derive(Clone, Debug, PartialEq)]
@@ -42,6 +47,9 @@ pub struct ScheduleSummary {
     pub programs: Vec<ScheduleProgramUsage>,
     /// Diagnostics from rechecking the configured controller limits.
     pub controller_limits: ConfiguredControllerLimitReport,
+    /// Violations grouped by their location, limit, and line.
+    /// Unclassified diagnostics contribute a row that contains only their count.
+    pub exceeded: Vec<ScheduleLimitViolation>,
 }
 
 impl ScheduleSummary {
@@ -119,12 +127,58 @@ const OVERFLOW: Error =
     Error::UnsupportedControllerReport("schedule summary counts exceed the supported range");
 const MAX_DETAIL_EVENTS: usize = 1 << 16;
 
+/// Compile and summarize a call, including a placement that exceeds controller limits.
+/// Runtime qudits, if present, use the carrier IDs in slot order.
+pub fn compile_summary(
+    kernel: &Kernel<'_>,
+    options: &CompileOptions<'_>,
+    arguments: &[Argument],
+    carriers: &[i64],
+) -> Result<ScheduleSummary, CompileError> {
+    match compile(kernel, options) {
+        Ok(compiled) => compiled.summary_placed(arguments, carriers),
+        Err(refused) if refused.kind() == ErrorKind::ControllerLimit => {
+            // A concrete kernel can be refused before compile returns a handle.
+            let options = CompileOptions {
+                check_program_limits: false,
+                ..*options
+            };
+            compile(kernel, &options)
+                .and_then(|compiled| compiled.summary_placed(arguments, carriers))
+                .or(Err(refused))
+        }
+        Err(error) => Err(error),
+    }
+}
+
+impl CompiledKernel {
+    /// Summarize a call without runtime qudits, even when limits refuse the placement.
+    pub fn summary(&self, arguments: &[Argument]) -> Result<ScheduleSummary, CompileError> {
+        self.summary_placed(arguments, &[])
+    }
+
+    /// Summarize a call with runtime qudits bound to carrier IDs in slot order.
+    pub fn summary_placed(
+        &self,
+        arguments: &[Argument],
+        carriers: &[i64],
+    ) -> Result<ScheduleSummary, CompileError> {
+        match self.lower_placed(arguments, carriers) {
+            Ok(scheduled) => Ok(scheduled.summary()?),
+            Err(refused) if refused.kind() == ErrorKind::ControllerLimit => self
+                .lower_placed_inner(arguments, carriers, true)
+                .and_then(|scheduled| scheduled.summary().map_err(Into::into))
+                .or(Err(refused)),
+            Err(error) => Err(error),
+        }
+    }
+}
+
 impl Scheduled {
     /// Measure the scheduled program's resource use.
     ///
     /// Pulse counts and loop metadata are computed from the retained site tree.
-    /// To inspect a program the controller would refuse, lower it with
-    /// [`super::CompileOptions::check_program_limits`] disabled.
+    /// [`CompiledKernel::summary`] can also inspect placements rejected by controller checks.
     pub fn summary(&self) -> Result<ScheduleSummary, Error> {
         let tree = self.module.site_tree()?;
         let duration_cycles = self.duration_cycles()?;
@@ -160,6 +214,8 @@ impl Scheduled {
                 });
             }
         }
+        let controller_limits = self.check_configured_limits()?;
+        let exceeded = limits::exceeded(self.target(), &controller_limits, drive, readout);
         Ok(ScheduleSummary {
             duration_cycles,
             clock_ghz: detail.clock_ghz,
@@ -175,7 +231,8 @@ impl Scheduled {
             links: self.controller_usage(&[])?.links,
             loops,
             programs,
-            controller_limits: self.check_configured_limits()?,
+            controller_limits,
+            exceeded,
         })
     }
 }

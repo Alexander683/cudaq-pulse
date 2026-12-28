@@ -1,14 +1,14 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, ops::Range};
 
 use serde_json::Value;
 
 use super::{Scheduled, check_schedule};
 use crate::{
     Detail, Error, ErrorKind, LineRole, Pulse, PulseKind, SiteKind, SiteLineRole,
-    export::shape_key, module::TargetControllerLimits,
+    controller::MinimumPulseViolation, export::shape_key, module::TargetControllerLimits,
 };
 
 /// Diagnostics from checking an already placed schedule against its configured hardware.
@@ -19,6 +19,13 @@ pub struct ConfiguredControllerLimitReport {
     pub violations: Vec<String>,
     /// Total including violations omitted from a bounded sample.
     pub violation_count: u64,
+    pub(super) sampled_minimum_pulses: Vec<SampledMinimumPulses>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct SampledMinimumPulses {
+    pub(super) samples: Range<usize>,
+    pub(super) exceeded: Vec<MinimumPulseViolation>,
 }
 
 impl ConfiguredControllerLimitReport {
@@ -48,6 +55,11 @@ impl ConfiguredControllerLimitReport {
             }) => {
                 let count =
                     (violations.len() as u64).saturating_add(minimum_pulses.violation_count);
+                let first = self.violations.len() + violations.len();
+                self.sampled_minimum_pulses.push(SampledMinimumPulses {
+                    samples: first..first + minimum_pulses.diagnostics.len(),
+                    exceeded: minimum_pulses.exceeded,
+                });
                 violations.extend(minimum_pulses.diagnostics);
                 (violations, count)
             }
