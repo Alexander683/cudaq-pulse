@@ -971,7 +971,8 @@ public:
   /// IQ acquisition (it has no start, and a controller program no event for
   /// it), a time outside the range a schedule counts in. A called function
   /// also holds no region but a branch, and selects no value at run time.
-  static void refuseUnsupported(mlir::func::FuncOp function, bool called,
+  /// Whether the function holds a pulse.call.
+  static bool refuseUnsupported(mlir::func::FuncOp function, bool called,
                                 bool written = false, bool bound = false) {
     std::string name = function.getSymName().str();
     if (called &&
@@ -992,9 +993,11 @@ public:
               "scheduled yet; a loaded function runs every round of its "
               "loops");
       });
+    bool holdsCall = false;
     // The operations of the body: the function is not one of them.
     function.getBody().walk([&](mlir::Operation *op) {
       llvm::StringRef kind = op->getName().getStringRef();
+      holdsCall |= kind == pulse::CallOp::getOperationName();
       if (kind == pulse::IQAcquireOp::getOperationName())
         throw std::invalid_argument(
             "load: " + name +
@@ -1103,6 +1106,7 @@ public:
           last += (count - 1) * period;
       }
     });
+    return holdsCall;
   }
   /// Whether `attribute` of `op` is one of the two phases a drive is read
   /// with beside its tone's frame: `frame_phase_offset`, a constant phase
@@ -1653,7 +1657,7 @@ public:
       keptNames = bindValues(*source, found, valued, names, given, putIn);
     if (putIn)
       refuseRunTimeLengths(found, entry);
-    refuseUnsupported(found, /*called=*/false);
+    const bool holdsCalls = refuseUnsupported(found, /*called=*/false);
     // With a policy to schedule it by, the function is one that is not
     // scheduled, and its caller schedules what this returns.
     pulse::ScheduleState state = pulse::scheduleStateOf(found);
@@ -1722,7 +1726,22 @@ public:
                             builder_.getI64IntegerAttr(device->second));
         module->push_back(callable);
       }
-    auto main = mlir::cast<mlir::func::FuncOp>(found->clone());
+    // Keep the original entry in the source symbol table if another call
+    // may refer back to it. Otherwise reuse the owned function body.
+    mlir::func::FuncOp main = found;
+    const auto sourceName = found.getSymNameAttr();
+    const bool referenced =
+        holdsCalls && source
+                          ->walk([&](pulse::CallOp call) {
+                            return call.getCalleeAttr().getAttr() == sourceName
+                                       ? mlir::WalkResult::interrupt()
+                                       : mlir::WalkResult::advance();
+                          })
+                          .wasInterrupted();
+    if (referenced)
+      main = mlir::cast<mlir::func::FuncOp>(found->clone());
+    else
+      main->remove();
     module->push_back(main);
     // Only a call the loader writes out names the call a pulse came from
     // (pulse::expandCallsMarked): a pulse.from_call the module writes is
@@ -1739,14 +1758,16 @@ public:
     // What the calls wrote starts a call's start later, each level adding
     // its own: it is held to the range again.
     bool keepsCalls = false, wrote = false, written = false;
-    if (!schedule.empty())
-      keepsCalls = keepCalled(*source, *module, main, entry);
-    else if (putIn && holdsCall(main)) [[unlikely]]
-      // As written, with values put in: the calls are kept until each runs
-      // its function timed for the numbers it passes (below).
-      written = keepCalled(*source, *module, main, entry);
-    else
-      wrote = writeCalls(*source, *module, main, entry);
+    if (holdsCalls) {
+      if (!schedule.empty())
+        keepsCalls = keepCalled(*source, *module, main, entry);
+      else if (putIn) [[unlikely]]
+        // As written, with values put in: the calls are kept until each runs
+        // its function timed for the numbers it passes (below).
+        written = keepCalled(*source, *module, main, entry);
+      else
+        wrote = writeCalls(*source, *module, main, entry);
+    }
     // A value a call passes on reaches the lengths of the operations it
     // wrote: they are folded too, and the marks of the values go.
     if (putIn)
@@ -2276,13 +2297,6 @@ public:
          llvm::make_early_inc_range(module.getOps<mlir::func::FuncOp>()))
       if (!seen.contains(function))
         symbols.erase(function);
-  }
-
-  /// Whether `function` holds a pulse.call.
-  static bool holdsCall(mlir::func::FuncOp function) {
-    return function
-        .walk([](pulse::CallOp) { return mlir::WalkResult::interrupt(); })
-        .wasInterrupted();
   }
 
   /// For a function loaded as written whose calls run the functions
