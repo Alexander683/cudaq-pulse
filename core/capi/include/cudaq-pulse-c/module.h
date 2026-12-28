@@ -92,6 +92,13 @@ CQP_API cqp_status cqp_module_schedule(cqp_module module,
  * for same-timing definition swaps. The caller owns a non-NULL snapshot. */
 CQP_API cqp_status cqp_module_schedule_with_placed(
     cqp_module module, const cqp_schedule_options *options, cqp_module *placed);
+/* Schedule an exclusively owned module. On success *module retains ownership
+ * of the scheduled module. On failure it is freed and *module is NULL.
+ * If placed is provided, it must be a separate slot. The caller owns any
+ * non-NULL placed snapshot. */
+CQP_API cqp_status cqp_module_schedule_owned(
+    cqp_module *module, const cqp_schedule_options *options,
+    cqp_module *placed);
 
 typedef enum {
   CQP_RESULT_WAIT_DRIVE = 0,

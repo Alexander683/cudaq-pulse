@@ -121,7 +121,12 @@ static void check_modules(void) {
   cqp_buffer_free(bytecode);
   read_ir(loaded);
   cqp_module_free(loaded);
-  cqp_module_free(second);
+  cqp_module original = second, placed = NULL;
+  assert(cqp_module_schedule_owned(&second, &schedule, &placed) == CQP_OK);
+  assert(second == original && placed == NULL);
+  schedule.size = 0;
+  assert(cqp_module_schedule_owned(&second, &schedule, NULL) == CQP_ERR_ABI);
+  assert(second == NULL);
   cqp_module_free(first);
 }
 
