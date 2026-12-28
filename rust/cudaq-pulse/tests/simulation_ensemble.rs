@@ -1007,6 +1007,58 @@ fn explicit_timestep_warnings_match_python() {
 }
 
 #[test]
+fn default_timestep_resolves_fast_exchange_like_python() {
+    use cudaq_pulse::system::QuantumSystem;
+
+    let fixture: TargetDynamicsFixture = serde_json::from_str(include_str!(
+        "../../../tests/parity/simulation_target_dynamics.json"
+    ))
+    .unwrap();
+    let target = QuantumSystem::from_dict(&fixture.systems["separated"])
+        .unwrap()
+        .target()
+        .unwrap();
+    #[kernel]
+    fn separated_pair() -> BuildResult<()> {
+        let high = qudit(1)?;
+        let low = qudit(0)?;
+        let mut high_line = drive_line(&high)?;
+        let mut low_line = drive_line(&low)?;
+        wait(&mut high_line, 32)?;
+        wait(&mut low_line, 32)
+    }
+    let program = compile(
+        &separated_pair(&target).unwrap(),
+        &CompileOptions::default(),
+    )
+    .unwrap()
+    .lower(&[])
+    .unwrap();
+    let state = [
+        Complex64::new(0.5, 0.0),
+        Complex64::new(0.0, 0.5),
+        Complex64::new(-0.5, 0.0),
+        Complex64::new(0.0, 0.5),
+    ];
+    let options = SimOptions {
+        initial_state_vector: Some(&state),
+        ..SimOptions::default()
+    };
+    let implicit = simulate(&program, &options).unwrap();
+    check_simulation_options(&implicit, &fixture.cases["default_timestep"].options);
+    assert!(implicit.coarse_step_warning().is_none());
+    let explicit = simulate(
+        &program,
+        &SimOptions {
+            dt_ns: Some(0.5 / 21.0),
+            ..options
+        },
+    )
+    .unwrap();
+    assert_eq!(explicit.density, implicit.density);
+}
+
+#[test]
 fn transition_resolved_decay_matches_python() {
     use cudaq_pulse::system::QuantumSystem;
 

@@ -13,6 +13,7 @@ use super::{
     CpuProgramOptions, DensityResult, ExpectationStop, IqCallbackModel, IqTrace,
     MAX_PROGRAM_DIMENSION, MeasurementStop,
     classical::Handler,
+    coarse_step::default_timestep,
     defaults::with_simulation_options,
     iq::{CallbackPoint, DrawnIq, IqResult, IqSources},
 };
@@ -1672,6 +1673,26 @@ fn simulate_resolved(
         density.extend_from_slice(initial);
     }
     let (clock, stops) = program.simulation_module().expectation_stops()?;
+    let explicit_timestep = options.dt_ns;
+    // Preserve native step selection for flux tuning and the larger CPU registers.
+    let automatic_timestep = (explicit_timestep.is_none()
+        && options.program.steps == 0
+        && options.program.flux_tunings.is_empty()
+        && options.program.two_photon_couplings.is_empty()
+        && (dimension <= 4 || matches!(options.backend, SimulationBackend::Gpu(_))))
+    .then(|| {
+        default_timestep(
+            clock,
+            &options.program,
+            program.target().qudit_frequencies_hz(),
+            program.is_neutral_atom_model(),
+        )
+    });
+    let options_with_timestep = SimOptions {
+        dt_ns: explicit_timestep.or(automatic_timestep),
+        ..*options
+    };
+    let options = &options_with_timestep;
     let adaptive_waits = has_classical
         && program
             .simulation_module()
@@ -2130,7 +2151,7 @@ fn simulate_resolved(
         iq,
         times_ns: [times[0], end],
         acceptance: 1.0,
-        coarse_step_warning: options.dt_ns.and_then(|step| {
+        coarse_step_warning: explicit_timestep.and_then(|step| {
             if program.is_neutral_atom_model() {
                 CoarseStepWarning::neutral_atom(
                     step,

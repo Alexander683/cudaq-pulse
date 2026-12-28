@@ -27,35 +27,7 @@ impl CoarseStepWarning {
         options: &CpuProgramOptions<'_>,
         compiled_frequencies: &[f64],
     ) -> Option<Self> {
-        let mut fastest = None;
-        for &carrier in options.modes {
-            let index = carrier as usize;
-            let count = options.level_counts.get(index).copied().unwrap_or(2);
-            if count < 3 {
-                continue;
-            }
-            let alpha = options.anharmonicity_hz.get(index).copied().unwrap_or(0.0);
-            let high = (count - 1) as f64;
-            let spread = alpha.abs() * high * (high - 1.0) / 2.0;
-            keep_fastest(&mut fastest, spread, Source::Ladder(carrier, count));
-        }
-        let frequencies = if options.qudit_frequency_hz.is_empty() {
-            compiled_frequencies
-        } else {
-            options.qudit_frequency_hz
-        };
-        for coupling in options.couplings {
-            let [left, right] = coupling.qudits;
-            if !options.modes.contains(&left) || !options.modes.contains(&right) {
-                continue;
-            }
-            if let (Some(a), Some(b)) = (
-                frequencies.get(left as usize),
-                frequencies.get(right as usize),
-            ) {
-                keep_fastest(&mut fastest, (a - b).abs(), Source::Exchange(left, right));
-            }
-        }
+        let fastest = oscillator_frequency(options, compiled_frequencies);
         let (hz, source) = fastest.filter(|(hz, _)| hz * dt_ns > MAX_HZ_NS)?;
         let frequency = if hz >= 1e9 {
             format!("{:.4} GHz", PythonGeneral(hz / 1e9))
@@ -98,10 +70,7 @@ impl CoarseStepWarning {
     ) -> Option<Self> {
         let mut total_hz = 0.0;
         let mut strongest: Option<&ResidualZZ> = None;
-        for term in terms {
-            if term.levels != Some([1, 1]) || !term.qudits.iter().all(|id| modes.contains(id)) {
-                continue;
-            }
+        for term in neutral_pairs(modes, terms) {
             let rate = term.rate_hz.abs();
             total_hz += rate;
             if strongest.is_none_or(|current| rate > current.rate_hz.abs()) {
@@ -138,6 +107,69 @@ impl CoarseStepWarning {
              so the result may be wrong. {suggestion}"
         )))
     }
+}
+
+pub(super) fn default_timestep(
+    clock_ghz: f64,
+    options: &CpuProgramOptions<'_>,
+    compiled_frequencies: &[f64],
+    neutral_atom: bool,
+) -> f64 {
+    let cycle_ns = clock_ghz.recip();
+    let mut fastest = oscillator_frequency(options, compiled_frequencies).map_or(0.0, |(hz, _)| hz);
+    if neutral_atom {
+        let sum = neutral_pairs(options.modes, options.residual_zz)
+            .map(|term| term.rate_hz.abs())
+            .sum::<f64>();
+        fastest = fastest.max(sum);
+    }
+    let timestep = 0.05_f64.min(1e9 / STEPS_PER_PERIOD as f64 / fastest);
+    cycle_ns / (cycle_ns / timestep - 1e-9).ceil().max(1.0)
+}
+
+fn neutral_pairs<'a>(
+    modes: &'a [i64],
+    terms: &'a [ResidualZZ],
+) -> impl Iterator<Item = &'a ResidualZZ> {
+    terms.iter().filter(|term| {
+        term.levels == Some([1, 1]) && term.qudits.iter().all(|id| modes.contains(id))
+    })
+}
+
+fn oscillator_frequency(
+    options: &CpuProgramOptions<'_>,
+    compiled_frequencies: &[f64],
+) -> Option<(f64, Source)> {
+    let mut fastest = None;
+    for &carrier in options.modes {
+        let index = carrier as usize;
+        let count = options.level_counts.get(index).copied().unwrap_or(2);
+        if count < 3 {
+            continue;
+        }
+        let alpha = options.anharmonicity_hz.get(index).copied().unwrap_or(0.0);
+        let high = (count - 1) as f64;
+        let spread = alpha.abs() * high * (high - 1.0) / 2.0;
+        keep_fastest(&mut fastest, spread, Source::Ladder(carrier, count));
+    }
+    let frequencies = if options.qudit_frequency_hz.is_empty() {
+        compiled_frequencies
+    } else {
+        options.qudit_frequency_hz
+    };
+    for coupling in options.couplings {
+        let [left, right] = coupling.qudits;
+        if !options.modes.contains(&left) || !options.modes.contains(&right) {
+            continue;
+        }
+        if let (Some(a), Some(b)) = (
+            frequencies.get(left as usize),
+            frequencies.get(right as usize),
+        ) {
+            keep_fastest(&mut fastest, (a - b).abs(), Source::Exchange(left, right));
+        }
+    }
+    fastest
 }
 
 enum Source {

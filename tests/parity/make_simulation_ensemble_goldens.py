@@ -217,7 +217,7 @@ def transition_dynamics_oracle():
 
 
 def target_dynamics_oracle():
-    def hardware(frames, override=False, spectator=True):
+    def hardware(frames, override=False, spectator=True, separated=False):
         t1 = [0.0, 0.12, 0.06] if override else [0.08, 0.052, 0.06]
         t2 = [0.09, 0.025, 0.11] if override else [0.043, 0.071, 0.11]
         return pulse.quantum_system(
@@ -237,7 +237,7 @@ def target_dynamics_oracle():
                 )
                 for carrier, frequency, population in (
                     (0, 4.0e9, 0.17),
-                    (1, 4.008e9, 0.09),
+                    (1, 6.1e9 if separated else 4.008e9, 0.09),
                     (2, 4.032e9, 0.3),
                 )
                 if spectator or carrier != 2
@@ -273,9 +273,11 @@ def target_dynamics_oracle():
         ],
     )
     bare = hardware("bare")
+    separated = hardware("bare", spectator=False, separated=True)
     dressed = hardware("dressed")
     dressed_complete = hardware("dressed", spectator=False)
     pair = wait_on_two_carriers.lower(bare.qudits[1], bare.qudits[0])
+    separated_pair = wait_on_two_carriers.lower(separated.qudits[1], separated.qudits[0])
     single = wait_one.lower(bare.qudits[0])
     dressed_single = drive_one.lower(dressed.qudits[1])
     dressed_pair = wait_on_two_carriers.lower(
@@ -294,6 +296,7 @@ def target_dynamics_oracle():
             single, initial_state=qubit_state, dt_ns=0.02, dephasing="t2_echo"
         ),
         "coupled": pulse.simulate(pair, initial_state=pair_state, dt_ns=0.02),
+        "default_timestep": pulse.simulate(separated_pair, initial_state=pair_state),
         "overrides": pulse.simulate(
             pair,
             quantum_system=hardware("bare", override=True),
@@ -349,6 +352,7 @@ def target_dynamics_oracle():
     return {
         "systems": {
             "bare": bare.as_dict(),
+            "separated": separated.as_dict(),
             "dressed": dressed.as_dict(),
             "dressed_complete": dressed_complete.as_dict(),
             "mixed_layout": mixed_layout.as_dict(),
