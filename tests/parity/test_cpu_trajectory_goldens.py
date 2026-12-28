@@ -12,6 +12,7 @@ from cudaq_pulse.ops import expectation  # noqa: F401 - resolved by the kernel t
 from cudaq_pulse.systems import cat_chain
 
 GOLDEN = Path(__file__).with_name("cpu_trajectory.json")
+LARGE_GOLDEN = Path(__file__).with_name("cpu_trajectory_large.json")
 
 
 def centred_population(a):
@@ -62,5 +63,50 @@ def test_seeded_cpu_trajectory_reference_is_reproducible():
         np.testing.assert_allclose(actual[key], expected[key], rtol=0.0, atol=1e-10)
 
 
+@pulse.kernel
+def decay_pair(storage, buffer):
+    wait(get_drive_line(storage), 40 * pulse.ns)
+    wait(get_drive_line(buffer), 40 * pulse.ns)
+
+
+def large_trajectory_oracle():
+    system = cat_chain(1).as_dict()
+    system["name"] = "large-trajectory-reference"
+    system["model"]["dense_up_to"] = 128
+    system["model"]["levels"] = {"0": 12, "1": 12}
+    system["qudits"][1].update(t1_us=0.001, t2_star_us=0.002)
+    target = pulse.QuantumSystem.from_dict(system)
+    program = decay_pair.lower(target.qudits[0], target.qudits[1])
+    initial = np.zeros(144)
+    initial[12] = 1
+    shots = 64
+    seed = 301
+    dt_ns = 0.1
+    result = pulse.simulate(
+        program, shots_count=shots, seed=seed, dt_ns=dt_ns, initial_state=initial
+    )
+    return {
+        "system": system,
+        "shots": shots,
+        "seed": seed,
+        "dt_ns": dt_ns,
+        "solver": type(result).__name__,
+        "times_ns": list(result.times_ns),
+        "dims": list(result.dims),
+        "initial_basis": 12,
+        "populations": [result.level_populations(qudit) for qudit in result.qudits],
+    }
+
+
+def test_large_cpu_trajectory_reference_is_reproducible():
+    expected = json.loads(LARGE_GOLDEN.read_text(encoding="utf-8"))
+    actual = large_trajectory_oracle()
+    assert actual["solver"] == expected["solver"] == "_TrajectoryResult"
+    assert actual["dims"] == expected["dims"] == [12, 12]
+    np.testing.assert_allclose(actual["populations"], expected["populations"], rtol=0, atol=1e-10)
+    assert actual["times_ns"] == expected["times_ns"]
+
+
 if __name__ == "__main__":
     GOLDEN.write_text(json.dumps(trajectory_oracle(), sort_keys=True) + "\n", encoding="utf-8")
+    LARGE_GOLDEN.write_text(json.dumps(large_trajectory_oracle(), sort_keys=True) + "\n", encoding="utf-8")

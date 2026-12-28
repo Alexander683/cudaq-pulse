@@ -111,3 +111,65 @@ fn model_selects_seeded_cpu_trajectories_and_reports_uncertainty() {
     .unwrap();
     assert_ne!(first.density, other.density);
 }
+
+#[test]
+fn cpu_trajectories_apply_cat_register_factors_above_128_levels() {
+    #[derive(Deserialize)]
+    struct LargeFixture {
+        system: serde_json::Value,
+        shots: usize,
+        seed: u64,
+        dt_ns: f64,
+        times_ns: [f64; 2],
+        dims: [usize; 2],
+        initial_basis: usize,
+        populations: [Vec<f64>; 2],
+    }
+
+    #[kernel]
+    fn decay_pair() -> BuildResult<()> {
+        let storage = qudit(0)?;
+        let buffer = qudit(1)?;
+        let mut storage_line = drive_line(&storage)?;
+        let mut buffer_line = drive_line(&buffer)?;
+        wait(&mut storage_line, NS.checked_scale(40.0)?)?;
+        wait(&mut buffer_line, NS.checked_scale(40.0)?)
+    }
+
+    let fixture: LargeFixture = serde_json::from_str(include_str!(
+        "../../../tests/parity/cpu_trajectory_large.json"
+    ))
+    .unwrap();
+    let target = QuantumSystem::from_dict(&fixture.system)
+        .unwrap()
+        .target()
+        .unwrap();
+    let program = compile(&decay_pair(&target).unwrap(), &CompileOptions::default())
+        .unwrap()
+        .lower(&[])
+        .unwrap();
+    let mut state = vec![Complex64::default(); fixture.dims.iter().product()];
+    state[fixture.initial_basis].real = 1.0;
+    let result = simulate(
+        &program,
+        &SimOptions {
+            initial_state_vector: Some(&state),
+            shots_count: Some(fixture.shots),
+            dt_ns: Some(fixture.dt_ns),
+            seed: Some(fixture.seed),
+            ..SimOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(result.trajectory_count(), Some(fixture.shots));
+    assert_eq!(result.times_ns, fixture.times_ns);
+    assert_eq!(result.dims, fixture.dims);
+    assert_eq!(result.density.dimension(), state.len());
+    for (qudit, expected) in [0, 1].into_iter().zip(fixture.populations) {
+        let actual = result.level_populations(qudit).unwrap();
+        assert_eq!(actual.len(), expected.len());
+        for (left, right) in actual.into_iter().zip(expected) {
+            assert!((left - right).abs() < 1e-9);
+        }
+    }
+}
