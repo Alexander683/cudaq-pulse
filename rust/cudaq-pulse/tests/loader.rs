@@ -255,6 +255,16 @@ fn rebind_loaded_numbers_preserves_placement_and_prior_programs() {
     let new = original
         .rebind(&[("first", LoadValue::Float(0.25))])
         .unwrap();
+    let generic = original.generic();
+    assert_eq!(generic.parameters(), ["first", "second"]);
+    let bound = generic
+        .bind(&[LoadValue::Float(0.25), LoadValue::Float(0.375)])
+        .unwrap();
+    assert_eq!(
+        bound.mlir(IrLevel::Pulse).unwrap(),
+        new.mlir(IrLevel::Pulse).unwrap()
+    );
+    assert!(generic.bind(&[LoadValue::Float(0.25)]).is_err());
     assert_eq!(new.events(10).unwrap(), original.events(10).unwrap());
     let bytes = new
         .export_v2(&ExportOptions::new("transmon_surface17", &target))

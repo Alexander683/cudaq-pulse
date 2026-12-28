@@ -340,7 +340,7 @@ pub use builder::{
 };
 pub use compiler::{
     Argument, CacheInfo, CompileError, CompileMetrics, CompileOptions, CompiledKernel,
-    DEFAULT_PASSES, IdleAlign, IdleColour, IdleFill, IdleOutcome, IdleReplacement,
+    DEFAULT_PASSES, GenericSchedule, IdleAlign, IdleColour, IdleFill, IdleOutcome, IdleReplacement,
     IdleReplacementError, IdleWindow, IdleWindowStatus, Pass, Schedule, Scheduled, ShotReset,
     ShotTiming, ShotTimingOptions, StaggeredIdleFill, StaggeredIdleReplacement, compile, load,
     load_with_classical,
