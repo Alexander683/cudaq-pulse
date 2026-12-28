@@ -44,6 +44,7 @@ const SourceEditor = ({
   const language = monacoLanguage(path);
   const sdkSource = browserRuntime && !snapshot && (language === "python" || language === "rust");
   const browserPython = language === "python" && import.meta.env.VITE_PULSE_PYTHON_RUNTIME === "1";
+  const browserRust = language === "rust" && import.meta.env.VITE_PULSE_RUST_RUNTIME === "1";
 
   const handleEditorMount: OnMount = useCallback((ed) => {
     editorRef.current = ed;
@@ -81,7 +82,7 @@ const SourceEditor = ({
             path ? pulseLanguageNames[language] ?? "" : ""}
         </span>
         {sdkSource && <span className="text-[10px] text-[var(--muted)]">
-          {browserPython ? "Browser capture supports independent drives, waits and tone shifts" : "Runs in the local Pulse Lab"}
+          {browserPython ? "Browser Python" : browserRust ? "Browser Rust recorder" : "Runs in the local Pulse Lab"}
         </span>}
         <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-1.5">
           <button type="button" className={control} onClick={onNewSource} disabled={loading}>New source</button>

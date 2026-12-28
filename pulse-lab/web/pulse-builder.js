@@ -120,6 +120,8 @@ let desiredSource;
 let desiredRecording;
 let workingPath;
 let initialized = false;
+let receiveInitialContext;
+const initialContext = new Promise(resolve => { receiveInitialContext = resolve; });
 
 function showContext(source, linked) {
   const context = document.getElementById("pulse-builder-context");
@@ -142,8 +144,9 @@ async function selectSource(source, recording) {
       await builder.open(run.visual_source.path, {
         snapshot: run.id, operation: recording.operation,
         run: point?.schedule ? {...run, schedule: point.schedule} : run,
+        current: () => generation === sourceRequest,
       });
-      showContext(undefined);
+      if (generation === sourceRequest) showContext(undefined);
       return;
     }
     if (selectedRecipe && !recipes.some(item => item.path === selectedRecipe)) await refresh();
@@ -151,7 +154,9 @@ async function selectSource(source, recording) {
     const linked = await graphFor(source);
     if (generation !== sourceRequest) return;
     const next = linked?.path ?? (builder.snapshot ? workingPath : null);
-    if (next && (next !== builder.path || builder.snapshot) && !builder.dirty) await builder.open(next);
+    if (next && (next !== builder.path || builder.snapshot) && !builder.dirty) {
+      await builder.open(next, {current: () => generation === sourceRequest});
+    }
     if (generation === sourceRequest) showContext(source, linked);
   } catch (error) {
     status(error.message, true);
@@ -184,6 +189,7 @@ window.addEventListener("message", async event => {
       recording?.operation !== desiredRecording?.operation || recording?.point !== desiredRecording?.point;
     desiredSource = source;
     desiredRecording = recording;
+    receiveInitialContext();
     if (initialized && (selectionChanged || recipeChanged)) await selectSource(source, recording);
   }
 });
@@ -196,7 +202,8 @@ async function start() {
   try {
     const [workspace, capabilities] = await Promise.all([rpc("workspace"), rpc("capabilities"), refresh()]);
     visualExecution = Boolean(capabilities.routine_adapters?.visual);
-    const recipe = recipes.find(item => item.path === workspace.default_recipe);
+    if (window.parent !== window) await initialContext;
+    const recipe = recipes.find(item => item.path === (selectedRecipe ?? workspace.default_recipe));
     const startingSource = desiredSource || recipe?.source;
     active = await graphFor(startingSource);
     await builder.present();

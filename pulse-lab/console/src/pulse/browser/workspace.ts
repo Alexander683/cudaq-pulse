@@ -91,6 +91,7 @@ interface BrowserRun {
   input_revision: string;
   source: SourceFile;
   recipe: SourceFile;
+  pythonScript?: SourceFile;
   profile?: SourceFile;
   composition?: SourceFile;
   graph?: SourceFile;
@@ -691,6 +692,16 @@ async function plan(recipe: Recipe, suppliedSource?: SourceFile, suppliedProfile
       return typeof value !== "number" || !Number.isFinite(value) || (parameter.type === "integer" && !Number.isSafeInteger(value));
     })) fail(`Visual parameter ${parameter.name} needs a ${parameter.type === "integer" ? "whole number" : "number"}.`);
   }
+  if (options.waveform_duration_parameters !== undefined) {
+    const names = options.waveform_duration_parameters;
+    if (!Array.isArray(names) || !names.every(name => typeof name === "string")) fail("Choose named waveform duration parameters.");
+    for (const name of names) {
+      if (points.some(point => {
+        const value = point[name];
+        return typeof value !== "number" || !Number.isFinite(value) || value < 1 || value > 4096;
+      })) fail(`Set waveform duration ${name} from 1 to 4,096 cycles at every point.`);
+    }
+  }
   if (options.concrete && points.some(point => Object.keys(point).length)) fail("A concrete Pulse MLIR program has no parameters to bind.");
   const { shots, seed } = samplingOptions(recipe, options);
   return {
@@ -709,7 +720,7 @@ function publicPoint(point: BrowserPoint) {
 
 function publicRun(run: BrowserRun, summary = false) {
   const first = run.results[0];
-  const files = [run.source, run.recipe, run.profile, run.composition, run.graph, run.sourceLink].flatMap(input =>
+  const files = [run.source, run.recipe, run.pythonScript, run.profile, run.composition, run.graph, run.sourceLink].flatMap(input =>
     input ? [[input.path, { revision: input.revision, size: bytes(input.text).byteLength }]] : []);
   return { ...run.status, input_revision: run.input_revision,
     source_revision: (run.graph ?? run.source).revision, files: Object.fromEntries(files),
@@ -932,6 +943,15 @@ async function submit(params: Record<string, unknown>, draft = false, reviewed?:
     }
     input = await file(current.path, params.text);
   }
+  let pythonScript: SourceFile | undefined;
+  if (params.python_script !== undefined) {
+    const snapshot = calibrationOptions(params.python_script, "Python script snapshot");
+    const path = projectPath(snapshot.path);
+    if (!/\.py$/i.test(path) || typeof snapshot.text !== "string" || !snapshot.text.trim()) {
+      fail("Give the Python script snapshot its .py path and source text.");
+    }
+    pythonScript = await file(path, snapshot.text);
+  }
   const validated = await plan(recipe, input);
   const index = action === "compile" ? Number(params.point_index ?? 0) : undefined;
   if (index !== undefined && (!Number.isInteger(index) || index < 0 || index >= validated.points.length)) fail("Choose a valid experiment point.");
@@ -967,9 +987,10 @@ async function submit(params: Record<string, unknown>, draft = false, reviewed?:
   const seed = action === "run" && shots > 0 ? validated.seed ?? crypto.getRandomValues(new Uint32Array(1))[0] : undefined;
   const options = seed === undefined ? validated.options : { ...validated.options, seed };
   return start({
-    source, recipe: saved, profile, composition, graph, sourceLink, visual,
+    source, recipe: saved, pythonScript, profile, composition, graph, sourceLink, visual,
     input_revision: await revision(saved.revision + source.revision + (profile?.revision ?? "") +
-      (composition?.revision ?? "") + (graph?.revision ?? "") + (sourceLink?.revision ?? "") + (seed ?? "")), displayed,
+      (composition?.revision ?? "") + (graph?.revision ?? "") + (sourceLink?.revision ?? "") +
+      (pythonScript?.revision ?? "") + (seed ?? "")), displayed,
     engine: { action, source: source.text, entry: emitted?.entry ?? recipe.routine.entry, options, points, shots },
   }, {
     recipe, recipe_path: saved.path, recipe_revision: saved.revision, action,
@@ -1109,7 +1130,7 @@ export async function browserRpc(method: string, params: Record<string, unknown>
     }
     case "read_snapshot_file": {
       const run = await getRun(params.id);
-      return [run.source, run.recipe, run.profile, run.composition, run.graph, run.sourceLink].find(input => input?.path === params.path) ??
+      return [run.source, run.recipe, run.pythonScript, run.profile, run.composition, run.graph, run.sourceLink].find(input => input?.path === params.path) ??
         fail("Captured file unavailable.", "not_found");
     }
     case "read_run_visual": {

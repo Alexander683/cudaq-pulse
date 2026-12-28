@@ -31,6 +31,7 @@ export type SourceRegistration = {
 };
 
 interface PulseBuilderFrameProps {
+  contextReady: boolean;
   source?: string;
   recipe?: string;
   onDraft?: (draft: Draft) => boolean | void | Promise<boolean | void>;
@@ -38,7 +39,7 @@ interface PulseBuilderFrameProps {
   onRegister?: (source: SourceRegistration) => void;
 }
 
-export default function PulseBuilderFrame({ source, recipe, onDraft, onCompiled, onRegister }: PulseBuilderFrameProps) {
+export default function PulseBuilderFrame({ contextReady, source, recipe, onDraft, onCompiled, onRegister }: PulseBuilderFrameProps) {
   const frame = useRef<HTMLIFrameElement>(null);
   const callbacks = useRef({ onDraft, onCompiled, onRegister });
   callbacks.current = { onDraft, onCompiled, onRegister };
@@ -52,12 +53,13 @@ export default function PulseBuilderFrame({ source, recipe, onDraft, onCompiled,
   const point = snapshot ? params.get("point") : null;
 
   function syncFrame() {
-    if (location.pathname === "/") {
+    if (frame.current) frame.current.inert = !contextReady;
+    if (location.pathname === "/" && contextReady) {
       frame.current?.contentWindow?.postMessage({ channel: "pulse-console", action: "context", source, recipe, theme, fontScale, snapshot, operation, point }, window.location.origin);
     }
   }
 
-  useEffect(syncFrame, [source, recipe, theme, fontScale, snapshot, operation, point, location.pathname]);
+  useEffect(syncFrame, [contextReady, source, recipe, theme, fontScale, snapshot, operation, point, location.pathname]);
   useEffect(() => {
     function receive(event: MessageEvent) {
       const target = frame.current?.contentWindow;
@@ -94,5 +96,6 @@ export default function PulseBuilderFrame({ source, recipe, onDraft, onCompiled,
     return () => window.removeEventListener("message", receive);
   }, [navigate]);
 
-  return <iframe ref={frame} onLoad={syncFrame} src={builderUrl()} title="Pulse Builder" className="block h-full min-h-[165px] w-full min-w-0 border-0" />;
+  return <iframe ref={frame} onLoad={syncFrame} src={builderUrl()} title="Pulse Builder" aria-busy={!contextReady}
+    className="block h-full min-h-[165px] w-full min-w-0 border-0" />;
 }

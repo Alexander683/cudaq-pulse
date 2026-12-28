@@ -142,6 +142,7 @@ def main():
     parser.add_argument("--engine", type=Path, required=True, help="Directory containing the linked browser Pulse ABI")
     parser.add_argument("--electronics", type=Path, help="Directory containing the built electronics WebAssembly module")
     parser.add_argument("--python-runtime", type=Path, help="Optional runtime from pages/prepare-browser-python.py")
+    parser.add_argument("--rust-runtime", type=Path, help="Optional prepared browser Rust source runtime")
     parser.add_argument("--output", type=Path, required=True, help="New directory for the static application")
     parser.add_argument("--base", default="/cudaq-pulse/pulse-lab/", help="Absolute URL subpath with a trailing slash")
     parser.add_argument("--console", type=Path, default=APP / "console", help="Console source directory with npm dependencies installed")
@@ -164,6 +165,9 @@ def main():
         python_runtime = args.python_runtime.resolve(strict=True) if args.python_runtime else None
         python_tools = runpy.run_path(str(PAGES_TOOLS / "prepare-browser-python.py")) if python_runtime else None
         python_provenance = python_tools["validate"](python_runtime, provenance) if python_tools else None
+        rust_runtime = args.rust_runtime.resolve(strict=True) if args.rust_runtime else None
+        rust_tools = runpy.run_path(str(PAGES_TOOLS / "prepare-browser-rust.py")) if rust_runtime else None
+        rust_provenance = rust_tools["validate"](rust_runtime, provenance) if rust_tools else None
         if electronics:
             electronics_notices = electronics_license_directory(electronics, electronics_provenance)
     except (OSError, ValueError) as error:
@@ -181,7 +185,8 @@ def main():
         subprocess.run(
             ["npm", "run", "build", "--", "--base", args.base, "--outDir", str(site), "--emptyOutDir"],
             cwd=console, env={**os.environ, "VITE_PULSE_RUNTIME": "browser",
-                              "VITE_PULSE_PYTHON_RUNTIME": "1" if python_runtime else "0"}, check=True,
+                              "VITE_PULSE_PYTHON_RUNTIME": "1" if python_runtime else "0",
+                              "VITE_PULSE_RUST_RUNTIME": "1" if rust_runtime else "0"}, check=True,
         )
         (site / "engine").mkdir()
         for filename in ENGINE:
@@ -245,6 +250,16 @@ def main():
                     raise ValueError("The Python runtime notice changed during packaging.")
             metadata["python"] = python_provenance
             metadata["licenses"]["python"] = "licenses/browser-python/"
+        if rust_runtime and rust_provenance:
+            runtime = site / "rust-runtime"
+            runtime.mkdir()
+            for name in ("manifest.json", *rust_provenance["files"], *rust_provenance["notices"]):
+                target = runtime / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(rust_runtime / name, target)
+            rust_tools["validate"](runtime, provenance)
+            metadata["rust_source_compiler"] = {key: value for key, value in rust_provenance.items() if key != "notices"}
+            metadata["licenses"]["rust_source_compiler"] = "rust-runtime/licenses/"
         (site / "release.json").write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
         (site / ".nojekyll").touch()
         site.rename(output)

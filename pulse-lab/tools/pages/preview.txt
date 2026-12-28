@@ -17,7 +17,9 @@ workspace to edit and run Pulse MLIR or Pulse Builder graphs, derive and attach
 control electronics, or inspect QEC detector rounds. The shared Pulse C ABI and
 electronics SDK run locally in WebAssembly. Experiments are stored in the browser.
 
-If Browser Python is included, open Compiler Explorer to capture a supported Python
-routine and simulate its Pulse MLIR. Use the native Lab for the full Python and Rust
-SDKs and hardware. The workspace picker can import compatible simulation bundles
-and compiled points. Notices are under cudaq-pulse/pulse-lab/licenses/.
+In Compiler Explorer, use the bundled Python runtime to capture a kernel or run a
+workspace script against the browser compiler. Use Rust source to build and import
+an editable Rust recorder. The Rust toolchain loads on the first build. Use the
+native Lab for local Python environments, general Cargo projects, and hardware
+adapters. The workspace picker imports compatible workspaces, runs, and compiled
+points. Notices are under cudaq-pulse/pulse-lab/licenses/ and rust-runtime/licenses/.

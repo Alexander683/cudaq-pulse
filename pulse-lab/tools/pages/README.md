@@ -1,6 +1,6 @@
 # Build and serve the Pulse Lab preview
 
-In `NVIDIA/cudaq-pulse`, pushes to `pulse-lab-preview` build the browser Lab on Ubuntu, exercise it in Chrome, and upload the `pulse-lab-preview` Actions artifact. The Lab-only ZIP contains a static site at `cudaq-pulse/pulse-lab/` and a root `README.txt` with local serving instructions. The preview workflow runs with read-only repository permissions. Its artifact uses the same base path as the project Pages site.
+In `NVIDIA/cudaq-pulse`, pushes to `pulse-lab-preview` build the browser Lab on Ubuntu, exercise it in Chrome with both bundled language toolchains, and upload the `pulse-lab-preview` Actions artifact. The Lab-only ZIP contains a static site at `cudaq-pulse/pulse-lab/` and a root `README.txt` with local serving instructions. The preview workflow runs with read-only repository permissions. Its artifact uses the same base path as the project Pages site.
 
 GitHub Pages provides one deployment per repository. A separate public Pages URL needs a separate Pages project. The branch artifact can be tested without a Pages deployment.
 
@@ -46,7 +46,7 @@ python3 tools/pages/make-native-chevron-fixture.py \
 
 Create or import a workspace in the browser to compile Pulse MLIR and visual programs and simulate them locally. The CPU engine supports ideal level-resolving readout, exact and seeded sampled branches, bounded classical handlers, explicit exchange and ZZ interactions, sampled flux, two-photon terms, and single-carrier Number and Parity expectations. Each starter includes editable Python and Rust examples in Compiler Explorer. Use the local Lab for full Python and Rust SDK execution and hardware adapters. Use **Download browser experiment** or **Download browser point** to transfer supported runs or compiled points from local Run history.
 
-## Include the optional browser Python recorder
+## Include the optional browser Python runtime
 
 The preparer fetches the official [Pyodide 0.27.7 npm tarball](https://registry.npmjs.org/pyodide/-/pyodide-0.27.7.tgz) and the upstream licenses, verifies pinned SHA-256 digests, and archives the SDK frontend from the same Git revision used by the browser engine.
 
@@ -62,12 +62,12 @@ To prepare the runtime offline, replace `--fetch` with `--pyodide /path/to/pyodi
 - `CPYTHON-LICENSE` [CPython 3.12.7 license](https://raw.githubusercontent.com/python/cpython/v3.12.7/LICENSE)
 - `EMSCRIPTEN-LICENSE` [Emscripten 3.1.58 license](https://raw.githubusercontent.com/emscripten-core/emscripten/3.1.58/LICENSE)
 
-Add `--python-runtime "$PULSE_RELEASE_WORK/browser-python"` when invoking `stage-browser-lab.py` or `package-browser-lab.py`. The additional assets are about 15 MiB uncompressed. The static site starts the worker and loads the compiler assets only when you click **Compile Python**. `release.json` records the SDK revision and runtime checksums. License files are under `licenses/browser-python/`.
+Add `--python-runtime "$PULSE_RELEASE_WORK/browser-python"` when invoking `stage-browser-lab.py` or `package-browser-lab.py`. The additional assets are about 15 MiB uncompressed. The static site loads Python when you click **Compile Python** or **Run Python script**. `release.json` records the SDK revision and runtime checksums. License files are under `licenses/browser-python/`.
 
 In Compiler Explorer, open **Python example** or select a workspace `.py` file. **Compile Python** captures the current editor draft through CPython and the pinned SDK's bytecode tracer. **Open Python experiment** opens the generated MLIR experiment for simulation. The built-in single carrier has a 2 GHz clock and a 5 GHz default drive tone. Parameters remain symbolic in the MLIR, so the captured experiment can bind new values or sweep them.
 
 - Use `@pulse.kernel` or `@pulse.kernel(schedule="asap")`. Assign the drive line with `port = get_drive_line(q)` at the start of the kernel. Use `drive(port, square(cycles, amplitude))` or `drive(port, gaussian(cycles, amplitude, sigma_cycles))`. Both accept the optional `tone=port.tone` argument.
-- Shift the default tone using `shift_frequency(port.tone, delta_hz)` or `shift_phase(port.tone, delta_rad)`. The amplitude and both shifts accept finite real literals or declared `float` parameters with literal defaults. Capture accepts up to eight such parameters. A phase or amplitude used in the Python source has a magnitude limit of 1,000,000, and a frequency shift has a magnitude limit of 1 THz.
+- Shift the default tone using `shift_frequency(port.tone, delta_hz)` or `shift_phase(port.tone, delta_rad)`. Drive amplitudes and tone shifts accept inline expressions such as `gain * amplitude + bias`. Use parentheses, addition, subtraction, multiplication, and unary minus, with up to 16 operators per expression. The operands are finite real literals, imported calibration constants, or declared `float` parameters with literal defaults. Capture accepts up to eight parameters. Each operand used in a phase or amplitude expression can have a magnitude up to 1,000,000, or up to 1 THz in a frequency shift. The SDK preserves the expression when the experiment binds or sweeps its parameters.
 - Use positive integer literal durations in cycles for drives and `wait(port, cycles)`. Gaussian sigma is a positive real literal in cycles. Drives, waits, and sigma are each bounded at 4,096 cycles. Use `for _ in range(count)` with a literal count from 1 to 128 and no more than three nested loops. A capture can expand to 256 operations and 65,536 cycles.
 
 ```python
@@ -83,17 +83,71 @@ def ramsey(q: pulse.Qudit, amplitude: float = 0.125, detuning_hz: float = 0.0, p
     drive(port, gaussian(16, amplitude, 4))
 ```
 
-Use the local Lab toolchain for other SDK operations, hardware and arbitrary Python scripts.
+In the Transmons workspace, **Python script example** opens a script that reads `routines/chevron.mlir`, compiles one point, and runs a three-point amplitude sweep. **Run Python script** executes the current editor draft with top-level `await`. Import `read_text`, `compile_mlir`, `simulate_mlir`, and `read_artifact` from `pulse_lab` to work with saved workspace files and the existing browser compiler and CPU simulator. The script receives the regular run record and can read its artifacts by name. **Inspect Python compile** and **Inspect Python simulation** open those same records in Run. Each record captures the exact Python draft and its Pulse MLIR input. Run scripts you trust.
 
-With a Python file open, **Two-carrier example** stages an editable kernel and a saved `cudaq-pulse.system/1` device profile. **Python device profile** also accepts an existing workspace system profile with one or two independent transmons. Set the program clock, physical carrier frequencies, positive drive scales, and a layout listing each physical carrier in parameter order. The example has a 2.5 GHz clock, physical frequencies of 4.8 and 5.3 GHz, and a layout of `[1, 0]`. Its first qudit parameter drives physical carrier 1. For two carriers, annotate both leading parameters as `pulse.Qudit` and assign and drive each of their own lines. The captured experiment preserves the selected profile and uses the two-carrier `|11⟩` basis population as its default scalar metric.
+Use the local Lab toolchain for native SDK execution and hardware.
+
+With a Python file open, **Two-carrier example** stages an editable kernel and a saved `cudaq-pulse.system/1` device profile. **Python device profile** also accepts an existing workspace system profile with one to four independent transmons. Set the program clock, physical carrier frequencies, positive drive scales, and a layout listing each physical carrier in parameter order. The example has a 2.5 GHz clock, physical frequencies of 4.8 and 5.3 GHz, and a layout of `[1, 0]`. Its first qudit parameter drives physical carrier 1. Annotate each leading parameter as `pulse.Qudit` and assign and drive its own line. The experiment preserves the selected profile, and Run shows all basis populations with the all-excited state as the default scalar metric.
+
+To reuse a calibration, save a Python file containing numeric literal assignments such as `GAIN = 1.25`. After the SDK import and before the kernel, use `from calibrations.current import GAIN` to load `calibrations/current.py`. The Lab looks beside the kernel first and then at the workspace root. **Compile Python** uses the kernel draft and each module's saved revision. The generated Pulse MLIR includes the path and SHA-256 of each imported revision. Imported values are fixed at capture. Edit and save the module and capture again to change them. Put values you plan to sweep in the kernel signature.
+
+**Flux tuning example** stages a two-transmon system with static exchange and an SDK frequency table for a physical flux line. The kernel uses `get_coupling_line(tuned)` for the calibrated carrier and a `float` parameter for the square waveform's duration in program cycles. The recorder preserves the selected layout and line timing. Sweep the duration from 1 to 4,096 cycles and inspect the recorded populations and density matrix in Run. This profile uses one controller on the program clock and the CPU simulator. Driven pair couplers and controller export for coupling lines require other tooling.
 
 This device path supports two-level transmons with physical indices starting at zero, the default control system, and zero relaxation and dephasing. It uses the supplied clock, independent drive frequencies, and amplitude scales. Use the native toolchain for coupled carriers, custom controllers and calibration definitions.
 
-**Measurement example** stages a readout kernel, a probe kernel, and their shared single-carrier dispersive device profile. A measurement kernel allocates its drive and readout lines at the start with `get_drive_line(q)` and `get_readout_line(q)`. Use top-level `sync(drive_line, readout_line)` to align preparation and readout. End with one `readout(readout_line, square(cycles, amplitude))`, or assign one `probe(readout_line, square(cycles, amplitude))` and end with `acquire(probe_pulse, offset, square(window_cycles, weight))`. The integration window uses a nonnegative integer offset and a literal square weight and fits within the probe pulse. You can supply two discriminator rows of three real literals as an optional fourth argument.
+**Measurement example** stages readout, probe, and active-reset kernels with a shared single-carrier dispersive device profile. A measurement kernel allocates its drive and readout lines at the start with `get_drive_line(q)` and `get_readout_line(q)`. Use top-level `sync(drive_line, readout_line)` to align preparation and readout. End with one `readout(readout_line, square(cycles, amplitude))`, or assign one `probe(readout_line, square(cycles, amplitude))` and end with `acquire(probe_pulse, offset, square(window_cycles, weight))`. The integration window uses a nonnegative integer offset and a literal square weight and fits within the probe pulse. You can supply two discriminator rows of three real literals as an optional fourth argument.
 
-Choose a single-carrier system profile with a dispersive readout, an explicit resonator frequency, and zero depletion. Run records exact outcome probabilities with the native SDK's ideal level-readout convention. Probe captures retain the integration weights and discriminator in Pulse MLIR and show the acquisition window in Run. Use the local Lab for in-kernel feedback, modeled readout errors, or analog I/Q simulation.
+Choose a single-carrier system profile with a dispersive readout, an explicit resonator frequency, and zero depletion. Run records exact outcome probabilities with the native SDK's ideal level-readout convention. Probe captures retain the integration weights and discriminator in Pulse MLIR and show the acquisition window in Run. For an active reset, assign the readout result, sync the two lines, and end the kernel with `if measured:` around one square drive. Use `if not measured:` to drive on the ground-state outcome. Use the local Lab for additional feedback constructs, modeled readout errors, or analog I/Q simulation.
 
-Add `--require-python` to the packaged smoke command for an opt-in build. Chrome edits and captures the square, Gaussian Ramsey, two-carrier, readout, and probe drafts in Monaco, verifies Pulse MLIR source and profile digests, and compares timing and outcomes with the native references. The smoke also checks that interpreter assets load only after the explicit compile. The default-build smoke verifies that the runtime, capture code, and Python actions are absent.
+The staged inverted-reply kernel declares one classical bit inverter with `@pulse.classical(max_latency_ns=0)`, a `pulse.Bits` argument, a `bool` return annotation, and the exact body `return not bit[0]`. After syncing, submit the single measured bit with `answer = invert.submit([measured]).result()` and condition the final square drive on `if answer:`. The SDK's actual specialized callable is compiled into MLIR. The portable recipe registers that callable with the existing `not_bit` simulator handler, and Run records the submitted bit, returned bit, and call time.
+
+The staged retained reset kernels use `@pulse.kernel(schedule="asap", unroll_threshold=0)` and one top-level `for _ in range(count)` after the line assignments. Each round prepares the carrier, reads out or acquires one probe window, syncs both lines, conditionally applies one square drive, and syncs again. Use a literal count from two to six for exact ideal branches. Scheduled Pulse MLIR retains the loop and branch. Readout captures include a structured controller loop, and probe captures show the retained acquisition-window count and per-round shift in Run.
+
+Add `--require-python` to the packaged smoke command for an opt-in build. Chrome edits and captures the square, Gaussian Ramsey, two-carrier, readout, probe, conditioned-drive, inverted-reply, retained-reset, and symbolic calibration drafts in Monaco. It compares timing, branch polarity, and outcomes with the native references and verifies source, profile, and calibration module digests. It exercises a calibrated Ramsey grid with fixed and swept parameters, then stages a missing calibration module and matches the 16 basis populations of a four-carrier drive sweep. The smoke also checks that interpreter assets load only after the explicit compile. The default-build smoke verifies that the runtime, capture code, and Python actions are absent.
+
+## Include the optional browser Rust compiler
+
+Pass `--rust-runtime /path/to/prepared-runtime` to `stage-browser-lab.py` or `package-browser-lab.py` to add **Rust source** to Compiler Explorer. Open the editable recorder example or select a `.rs` file and target JSON, then choose **Build and import**. The selected source uses the active editor draft when it is open. The Lab also stages saved `.rs` files in the selected file's directory and its subdirectories. Use normal Rust declarations such as `mod calibration;` or `include!("calibration/tuning.rs")`. The selected target JSON uses its saved revision. A build stages up to 32 Rust sources, with up to 1 MiB per input and 4 MiB total for Rust source. The Lab compiles in a network-disabled Linux guest, records the SHA-256 of each input in the generated Pulse MLIR, and opens the experiment in Run. The first build downloads the optional toolchain from the same site. The worker can reuse the guest for subsequent edits during that Compiler Explorer session.
+
+The guest includes Rust 1.101.0, the pinned CUDA-Q Pulse Rust SDK and its procedural macros, `serde_json`, and the `wasm32-unknown-unknown` standard library. The compiler accepts the [Rust recorder contract](rust-recorder.md#recorder-contract). Use the local Lab for Cargo projects with additional dependencies, hardware adapters, and general Rust SDK execution. Compile requires a secure browser context such as HTTPS or `http://localhost` and enough memory for the 1 GiB emulated guest.
+
+To prepare a runtime, start with the [recorder build crate](rust-recorder.md#build-with-cargo). Apply `cudaq-pulse-electronics-wasm.patch` to the SDK checkout at `98cdf3f08ef8fbb21e19bcbe4aacea1c91d33d5a`. Use the Linux i686 Rust 1.101.0 toolchain with the matching Wasm target and an offline cache corresponding to `rust-recorder/Cargo.lock`. The lockfile records the registry archive checksums. Rust loads the Linux i686 `.so` procedural macros while compiling the user's source. Build the dependency closure with object code so each browser compile only needs to compile the recorder and link it against precompiled objects.
+
+```sh
+CUDAQ_PULSE_SYS_NO_LINK=1 cargo +1.101.0-i686-unknown-linux-gnu --config 'profile.release.lto="off"' rustc \
+  --offline --locked --release --target wasm32-unknown-unknown -- \
+  -C link-arg=--max-memory=67108864
+mkdir -p linked-deps/host linked-deps/wasm
+cp target/release/build/*/*/out/*.so linked-deps/host/
+cp target/wasm32-unknown-unknown/release/build/*/*/out/*.rlib linked-deps/wasm/
+tar -cf recorder-dependencies.tar -C linked-deps .
+```
+
+If the closure was built with the recorder crate's default LTO profile, prelink its Wasm bitcode with `rust-lld` from Rust 1.101.0 and `llvm-ar` from the Emscripten SDK 4.0.21. The preparer accepts either closure. Prelinking keeps the original Rust crate metadata and i686 procedural macros.
+
+```sh
+python3 tools/pages/prelink-browser-rust-dependencies.py \
+  --dependencies recorder-dependencies.tar \
+  --rust-lld /path/to/rust-1.101.0/rust-lld \
+  --llvm-ar /path/to/emsdk/upstream/bin/llvm-ar \
+  --output recorder-dependencies-with-objects.tar
+```
+
+`prepare-browser-rust.py` combines the closure with the pinned v86 0.5.530 npm archive, BIOS binaries, Buildroot image, and Rust compiler and target archives listed in its `INPUTS`. Provide a `guest-runtime.tar` rooted at the extracted Debian i386 `libc6`, `libgcc-s1`, and `zlib1g` packages. The program copies the required libraries under `lib/i386-linux-gnu/`. Supply the vendor and guest licenses, source provenance, and Cargo lockfile in the notices directory.
+
+```sh
+python3 tools/pages/prepare-browser-rust.py \
+  --inputs /path/to/pinned-inputs \
+  --dependencies /path/to/recorder-dependencies.tar \
+  --notices /path/to/runtime-notices \
+  --output "$PULSE_RELEASE_WORK/browser-rust"
+```
+
+The release records `rust_source_compiler` in `release.json`. The opt-in runtime assets are served under `rust-runtime/`, and that directory's manifest records asset and license hashes. Serve the optional build over a host that can deliver its large runtime archive as a regular same-origin file.
+
+The branch workflow builds the Rust dependency closure in a pinned Debian i386 container using `build-browser-rust.sh`. The script verifies the distribution archives, vendors the locked Cargo dependencies, compiles Wasm objects and i686 procedural macros, and packages their notices with the browser compiler. It takes a fresh build directory and the same local SDK repository used by the Wasm engine. The GitHub artifact includes its installed runtime, and the Chrome gate edits an unsaved Rust draft, verifies both input digests, and simulates the imported experiment.
+
+Pass `--require-rust-source` to `smoke-browser-lab.mjs` to verify the archive and capture an unsaved Monaco draft in Chrome. The smoke compares the recorded source and target SHA-256 digests, verifies the saved source is intact, and checks the simulated pulse schedule and population. The browser runs the toolchain in the guest, so this check runs on a normal Chrome host without system i686 libraries.
 
 ## Serve a temporary standalone site
 

@@ -211,6 +211,10 @@ For bounded classical feedback in a Pulse MLIR simulation, open **Edit experimen
 
 In a browser package built with Python capture, open **Compiler Explorer → Python example**. Use **Compile Python** to capture the editor draft, then **Open Python experiment** to edit or run the generated Pulse MLIR. [Build the browser Python package](tools/pages/README.md)
 
+For Python host code, use **Run Python script** in Compiler Explorer. The script can read workspace Pulse MLIR, bind parameters, run sweeps, and read recorded artifacts through the browser engine. The recorded run keeps the exact script draft and MLIR. [Browser Python scripts](tools/pages/README.md#include-the-optional-browser-python-runtime)
+
+With the browser Rust runtime included, use **Rust source → Open editable recorder example**, then **Build and import**. The recorder uses the current Rust editor draft and saves its captured program as an experiment. [Browser Rust compiler](tools/pages/README.md#include-the-optional-browser-rust-compiler)
+
 Open a compatible direct Pulse MLIR simulation or a visual simulation lowered to Pulse MLIR in **Run → Recorded runs**. In its details, use **Download browser experiment**. Import the result as an experiment bundle in the browser workspace picker. The bundle includes the exact captured source, sweep bindings, shot settings, and compatible device data.
 
 Direct Pulse MLIR bundles carry captured exchange, static ZZ, sampled flux tuning, and two-photon coupling settings when they match the browser CPU simulator’s model inputs.

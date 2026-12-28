@@ -6,14 +6,20 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
-import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { createReadStream } from "node:fs";
+import { mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { extname, join, resolve, sep } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { smokeRustSource, validateRustSourceCompiler } from "./smoke-browser-rust-source.mjs";
+import { smokePythonScript } from "./smoke-browser-python-script.mjs";
+import { smokePythonFlux } from "./smoke-browser-python-flux.mjs";
 
-assert(process.argv[2] && process.argv.slice(3).every(arg => ["--require-provenance", "--require-electronics", "--require-python"].includes(arg)),
-  "Usage: node smoke-browser-lab.mjs <packaged lab directory> [--require-provenance] [--require-electronics] [--require-python]");
+const options = ["--require-provenance", "--require-electronics", "--require-python", "--require-rust-source"];
+assert(process.argv[2] && process.argv.slice(3).every(arg => options.includes(arg)),
+  `Usage: node smoke-browser-lab.mjs <packaged lab directory> ${options.map(arg => `[${arg}]`).join(" ")}`);
 const requireProvenance = process.argv.includes("--require-provenance");
+const requireRustSource = process.argv.includes("--require-rust-source");
 const root = resolve(process.argv[2]);
 const release = JSON.parse(await readFile(join(root, "release.json"), "utf8"));
 const { base } = release;
@@ -42,6 +48,11 @@ for (const name of ["pulse_engine.mjs", "pulse_engine.wasm"]) {
 for (const name of ["LICENSE", "NOTICE", "THIRD_PARTY_NOTICES"]) {
   assert((await readFile(join(root, "licenses", "cudaq-pulse-c", name))).length > 0, name);
 }
+const rustSource = release.rust_source_compiler;
+if (requireRustSource) assert(rustSource, "The packaged Lab is missing its optional browser Rust compiler");
+if (rustSource) await validateRustSourceCompiler(root, release, revision);
+else assert(!(await readdir(root)).includes("rust-runtime"), "Default packaging includes optional Rust runtime assets");
+
 const pythonAssets = ["pulse-frontend.tar.gz", "pyodide-lock.json", "pyodide.asm.js", "pyodide.asm.wasm", "pyodide.mjs", "python_stdlib.zip"];
 const python = release.python;
 if (process.argv.includes("--require-python")) assert(python, "The packaged Lab is missing its optional Python runtime");
@@ -57,7 +68,7 @@ if (python) {
   }
 } else {
   assert(!(await readdir(join(root, "engine"))).includes("python"), "Default packaging includes browser Python assets");
-  assert(!(await readdir(join(root, "assets"))).some(name => /BrowserPythonCompile|pythonCapture\.worker/.test(name)),
+  assert(!(await readdir(join(root, "assets"))).some(name => /BrowserPythonCompile|pythonCapture\.worker|pythonRun\.worker/.test(name)),
     "Default packaging includes the browser Python capture code");
 }
 
@@ -75,9 +86,13 @@ const server = createServer(async (request, response) => {
     if (request.method !== "GET" || !path.startsWith(base)) throw new Error("No resource");
     const file = resolve(root, decodeURIComponent(path.slice(base.length)) || "index.html");
     if (!file.startsWith(root + sep)) throw new Error("No resource");
-    const content = await readFile(file);
+    const info = await stat(file);
+    if (!info.isFile()) throw new Error("No resource");
     served.add(path);
-    response.writeHead(200, { "Content-Type": mime.get(extname(file)) ?? "application/octet-stream" }).end(content);
+    response.writeHead(200, { "Content-Type": mime.get(extname(file)) ?? "application/octet-stream", "Content-Length": info.size });
+    const stream = createReadStream(file);
+    response.on("close", () => stream.destroy());
+    stream.on("error", error => response.destroy(error)).pipe(response);
   } catch {
     response.writeHead(404).end();
   }
@@ -98,7 +113,7 @@ const chrome = spawn(chromePath, [
 ], { stdio: ["ignore", "ignore", "pipe", "pipe", "pipe"] });
 
 const pending = new Map();
-const exceptions = [];
+const exceptions = new Map();
 let failure;
 let stderr = "";
 let fragments = "";
@@ -115,7 +130,11 @@ chrome.stdio[4].setEncoding("utf8").on("data", data => {
   for (const line of messages) {
     const message = JSON.parse(line);
     if (message.method === "Runtime.exceptionThrown") {
-      exceptions.push(message.params.exceptionDetails.exception?.description ?? message.params.exceptionDetails.text);
+      const { exceptionId, exception, text } = message.params.exceptionDetails;
+      exceptions.set(exceptionId, exception?.description ?? text);
+    } else if (message.method === "Runtime.exceptionRevoked") {
+      // Chrome revokes a reported rejection when the application handles it asynchronously.
+      exceptions.delete(message.params.exceptionId);
     }
     pending.get(message.id)?.(message);
   }
@@ -517,7 +536,7 @@ try {
   const insideBuilder = expression => evaluate(`(() => {
     const frame = document.querySelector('iframe[title="Pulse Builder"]');
     const doc = frame?.contentDocument;
-    if (!doc) return false;
+    if (!doc || frame.getAttribute("aria-busy") === "true") return false;
     const click = label => {
       const button = [...doc.querySelectorAll("button")].find(el => el.textContent.trim() === label);
       if (!button || button.disabled) return false;
@@ -530,10 +549,32 @@ try {
     `doc.querySelector(".visual-toolbar p")?.textContent.includes(${JSON.stringify(resetGraph)}) &&
     doc.querySelector(".visual-code")?.textContent.includes("pulse.drag")`), "load the calibrated graph and its generated preview");
   assert(await insideBuilder('click("Preview source")'));
-  await until(() => insideBuilder(`Boolean(doc.querySelector(".visual-output-disclosure[open] .visual-code")?.textContent.includes("pulse.drag") &&
-    doc.querySelector(".visual-toolbar")?.getBoundingClientRect().top >= 0)`), "show generated MLIR with the Builder toolbar visible");
+  let builderPreview;
+  await until(async () => {
+    builderPreview = await insideBuilder(`({
+      generated: Boolean(doc.querySelector(".visual-output-disclosure[open] .visual-code")?.textContent.includes("pulse.drag")),
+      toolbarTop: doc.querySelector(".visual-toolbar")?.getBoundingClientRect().top,
+      status: doc.querySelector(".visual-feedback")?.textContent
+    })`);
+    return builderPreview.generated && builderPreview.toolbarTop >= 0;
+  }, "show generated MLIR with the Builder toolbar visible").catch(error => {
+    throw new Error(`${error.message} ${JSON.stringify(builderPreview)}`, { cause: error });
+  });
   assert(await insideBuilder(`(doc.querySelector(".visual-output-disclosure > summary").click(), true)`));
   await until(() => insideBuilder(`Boolean(doc.querySelector(".visual-channel-strip")?.getClientRects().length)`), "return to the Builder sequence");
+  await until(() => insideBuilder(`[...doc.querySelectorAll(".visual-toolbar button")].some(button =>
+    button.textContent.trim() === "Preview source" && !button.disabled)`), "finish the first source preview");
+  assert(await insideBuilder(`(() => {
+    if (!click("Preview source")) return false;
+    const disclosure = doc.querySelector(".visual-output-disclosure[open]");
+    if (!disclosure) return false;
+    disclosure.querySelector("summary").click();
+    return !disclosure.open;
+  })()`));
+  await until(() => insideBuilder(`[...doc.querySelectorAll(".visual-toolbar button")].some(button =>
+    button.textContent.trim() === "Preview source" && !button.disabled)`), "finish the source refresh after Back to sequence");
+  assert(await insideBuilder(`!doc.querySelector(".visual-output-disclosure[open]") &&
+    Boolean(doc.querySelector(".visual-channel-strip")?.getClientRects().length)`), "The completed preview reopened after Back to sequence");
 
   const measuredRecipe = "experiments/measured-drive.lab.json";
   const measuredSource = "routines/measured-drive.pulse.json";
@@ -1038,7 +1079,8 @@ try {
       script.searchParams.set("workspace", workspace);
       script.hash = "/?" + new URLSearchParams({ source });
       await navigate(script.href);
-      const executionHint = extension === "py" && python ? "Browser capture supports independent drives" : "Runs in the local Pulse Lab";
+      const executionHint = extension === "py" && python ? "Browser Python"
+        : extension === "rs" && rustSource ? "Browser Rust recorder" : "Runs in the local Pulse Lab";
       await until(() => evaluate(`(() => {
         const editor = document.querySelector(".pulse-compiler-source");
         const selected = [...(editor?.querySelectorAll('button[aria-pressed="true"]') ?? [])]
@@ -1087,7 +1129,7 @@ try {
   const pythonRequests = () => requests.filter(({ path }) => path.startsWith(base + "engine/python/"));
   assert.deepEqual(pythonRequests(), [], "Opening Compiler Explorer fetched the optional Python runtime");
   if (python) {
-    async function editPythonNumber(path, prefix, before, after, suffix = ")") {
+    async function editPythonValue(path, prefix, before, after, suffix = ")") {
       await until(() => evaluate(`Boolean(document.querySelector(${JSON.stringify(sourceEditor)})) &&
         new URLSearchParams(location.hash.split("?")[1]).get("source") === ${JSON.stringify(path)} &&
         [...document.querySelectorAll(".pulse-compiler button")].some(button => button.textContent.trim() === "Compile Python" && !button.disabled)`),
@@ -1096,7 +1138,7 @@ try {
       const needle = `${prefix}${before}${suffix}`;
       const draft = original.replace(needle, `${prefix}${after}${suffix}`);
       assert.notEqual(original, draft);
-      // Select only the number so editor indentation is irrelevant to the test.
+      // Select only the value so editor indentation is irrelevant to the test.
       await until(() => evaluate(`(() => {
         const root = document.querySelector('.pulse-compiler-source .monaco-editor');
         for (let node = root; node; node = node.parentElement) {
@@ -1116,7 +1158,7 @@ try {
           }
         }
         return false;
-      })()`), "the Python number selected in Monaco");
+      })()`), "the Python value selected in Monaco");
       await page("Input.insertText", { text: after });
       await until(() => evaluate('document.querySelector(".pulse-compiler-source")?.textContent.includes("Draft")'), "the edited Python draft");
       assert.equal((await rpc("read_file", { path })).text, original, "The Python edit is still a draft");
@@ -1141,14 +1183,18 @@ try {
       return { path, recipe, mlir };
     }
 
-    async function runPythonCapture(path) {
+    async function runPythonExperiment(path) {
       await startRun();
-      const run = await until(async () => {
+      return until(async () => {
         const latest = (await rpc("list_runs")).find(item => item.recipe_path === path && item.action === "run");
         if (latest?.status === "failed") throw new Error(JSON.stringify(latest.error));
         return latest?.status === "succeeded" && latest;
       }, "the captured Python program simulated by the Wasm Pulse engine");
-      return rpc("get_point", { id: run.id, index: 0 });
+    }
+
+    async function runPythonCapture(path) {
+      const run = await runPythonExperiment(path);
+      return { ...await rpc("get_point", { id: run.id, index: 0 }), runId: run.id };
     }
 
     async function runSeededPythonPoint(path, name, recipe, parameters) {
@@ -1165,7 +1211,7 @@ try {
     const driveRanges = point => point.schedule.events.filter(event => event.operation === "drive")
       .map(event => [event.start_cycles, event.duration_cycles]);
     await clickButton("Python example");
-    const draft = await editPythonNumber("routines/browser-python-drive.py", "range(", "3", "4");
+    const draft = await editPythonValue("routines/browser-python-drive.py", "range(", "3", "4");
     assert.deepEqual(pythonRequests(), [], "Editing Python fetched the runtime before compile");
     const capturedSquare = await capturePython(draft);
     assert.deepEqual(capturedSquare.recipe.parameters, { amplitude: 0.125 });
@@ -1190,7 +1236,7 @@ def ramsey(q: pulse.Qudit, amplitude: float = 0.125, detuning_hz: float = 0.0, p
 ` });
     pythonRoute.hash = "/?" + new URLSearchParams({ source: ramseySource });
     await navigate(pythonRoute.href);
-    const editedRamsey = await editPythonNumber(ramseySource, "wait(port, ", "10", "11");
+    const editedRamsey = await editPythonValue(ramseySource, "wait(port, ", "10", "11");
     const capturedRamsey = await capturePython(editedRamsey);
     assert.deepEqual(capturedRamsey.recipe.parameters, { amplitude: 0.125, detuning_hz: 0, phase_rad: 0.125 });
     // Native CPU reference at the browser's Pulse pin, two levels, a 2 GHz clock,
@@ -1215,7 +1261,7 @@ def ramsey(q: pulse.Qudit, amplitude: float = 0.125, detuning_hz: float = 0.0, p
     await clickButton("Two-carrier example");
     const pairPath = "routines/browser-python-independent-pair.py";
     const devicePath = "devices/browser-python-independent-pair.json";
-    const editedPair = await editPythonNumber(pairPath, "wait(right_port, ", "3", "4");
+    const editedPair = await editPythonValue(pairPath, "wait(right_port, ", "3", "4");
     const select = '[aria-label="Python device profile"]';
     assert.equal(await evaluate(`document.querySelector(${JSON.stringify(select)})?.value`), devicePath);
     const chooseDevice = path => evaluate(`(() => {
@@ -1265,7 +1311,7 @@ def ramsey(q: pulse.Qudit, amplitude: float = 0.125, detuning_hz: float = 0.0, p
     const savedReadoutProfile = "devices/browser-python-readout.json";
     const readoutPath = "routines/browser-python-readout.py";
     const probePath = "routines/browser-python-probe.py";
-    const editedReadout = await editPythonNumber(readoutPath, "square(", "32", "36", ", 0.05)");
+    const editedReadout = await editPythonValue(readoutPath, "square(", "32", "36", ", 0.05)");
     const readoutCapture = await capturePython(editedReadout);
     const profileText = (await rpc("read_file", { path: savedReadoutProfile })).text;
     assert(readoutCapture.mlir.includes(`Python device SHA-256 ${sha256(profileText)}`));
@@ -1279,7 +1325,7 @@ def ramsey(q: pulse.Qudit, amplitude: float = 0.125, detuning_hz: float = 0.0, p
 
     pythonRoute.hash = "/?" + new URLSearchParams({ source: probePath });
     await navigate(pythonRoute.href);
-    const editedProbe = await editPythonNumber(probePath, "acquire(probe_pulse, ", "4", "6", ",");
+    const editedProbe = await editPythonValue(probePath, "acquire(probe_pulse, ", "4", "6", ",");
     const probeCapture = await capturePython(editedProbe);
     assert(probeCapture.mlir.includes(`Python device SHA-256 ${sha256(profileText)}`));
     assert.match(probeCapture.mlir, /pulse\.probe /);
@@ -1305,13 +1351,316 @@ def ramsey(q: pulse.Qudit, amplitude: float = 0.125, detuning_hz: float = 0.0, p
       });
     }
     console.log("Chrome captured native-equivalent Python readout and probe timing, exact branches, and the recorded acquisition window.");
+
+    const resetPath = "routines/browser-python-active-reset.py";
+    const negativePath = "routines/browser-python-ground-conditional.py";
+    const savedReset = (await rpc("read_file", { path: resetPath })).text;
+    await rpc("create_file", { path: negativePath, text: savedReset });
+    const resetPoints = [
+      { sourcePath: resetPath, name: "Python active reset", before: ["square(", "32", "36", ", 0.05)"],
+        positive: true, end: 26, population: 0.0670989882377177 },
+      { sourcePath: negativePath, name: "Python ground-conditioned drive", before: ["if ", "measured", "not measured", ":"],
+        positive: false, end: 24, population: 0.7751724065112888 },
+    ];
+    for (const { sourcePath, name, before, positive, end, population } of resetPoints) {
+      pythonRoute.hash = "/?" + new URLSearchParams({ source: sourcePath });
+      await navigate(pythonRoute.href);
+      const resetDraft = await editPythonValue(sourcePath, ...before);
+      await until(() => evaluate(`[...document.querySelector(${JSON.stringify(select)})?.options ?? []]
+        .some(option => option.value === ${JSON.stringify(savedReadoutProfile)})`), "the dispersive device profile available to Python");
+      await chooseDevice(savedReadoutProfile);
+      const captured = await capturePython(resetDraft);
+      assert.match(captured.mlir, /scf\.if/);
+      const path = `experiments/browser-python-reset-${positive ? "excited" : "ground"}.lab.json`;
+      const point = await runSeededPythonPoint(path, name, captured.recipe, { amplitude: 0.125, reset_amplitude: 0.25 });
+      assert.deepEqual(point.measurements, [{ readout: 0, qudit: 0, iteration: [], start_ns: 8, end_ns: end }]);
+      const artifact = await rpc("read_artifact", { id: point.runId, index: 0, name: "controller" });
+      const drives = JSON.parse(artifact.text).events.filter(event => event.kind === "drive");
+      assert.deepEqual(drives.map(event => [event.start_cycles, event.duration_cycles]), [[0, 16], [2 * end, 16]]);
+      assert.equal(drives[1].conditions.length, 1);
+      assert.equal(drives[1].conditions[0].test, "is_set");
+      assert.equal(drives[1].conditions[0].arm, positive);
+      assert(Math.abs(point.metrics.population - population) < 1e-11);
+      for (const [level, expected] of [0.7701511529340697, 0.2298488470659302].entries()) {
+        const branch = point.branches.find(item => item.levels[0] === level);
+        assert(branch && Math.abs(branch.probability - expected) < 1e-11);
+      }
+    }
+    console.log("Chrome captured both Python measurement-branch polarities and matched native correction timing and output populations.");
+
+    const replyPath = "routines/browser-python-inverted-reply.py";
+    pythonRoute.hash = "/?" + new URLSearchParams({ source: replyPath });
+    await navigate(pythonRoute.href);
+    const replyDraft = await editPythonValue(replyPath, "square(", "32", "34", ", 0.05)");
+    const replyCapture = await capturePython(replyDraft);
+    assert.match(replyCapture.mlir, /classical\.callable @invert__1 /);
+    assert.match(replyCapture.mlir, /classical\.submit /);
+    const handlers = { invert__1: { kind: "not_bit" } };
+    assert.deepEqual(replyCapture.recipe.routine.options.classical_handlers, handlers);
+    const portableReply = await rpc("export_browser_experiment", { path: replyCapture.path });
+    assert.deepEqual(portableReply.recipe.routine.options.classical_handlers, handlers);
+    const reply = await runPythonCapture(replyCapture.path);
+    assert.deepEqual(reply.measurements, [{ readout: 0, qudit: 0, iteration: [], start_ns: 8, end_ns: 25 }]);
+    const replyController = await rpc("read_artifact", { id: reply.runId, index: 0, name: "controller" });
+    const replyDrives = JSON.parse(replyController.text).events.filter(event => event.kind === "drive");
+    assert.deepEqual(replyDrives.map(event => [event.start_cycles, event.duration_cycles]), [[0, 16], [51, 16]]);
+    assert.equal(replyDrives[1].conditions[0].test, "answer");
+    assert.equal(replyDrives[1].conditions[0].arm, true);
+    assert(Math.abs(reply.metrics.population - 0.7751724065112887) < 1e-11);
+    for (const [level, probability] of [0.7701511529340697, 0.2298488470659302].entries()) {
+      const branch = reply.branches.find(item => item.levels[0] === level);
+      assert(branch && Math.abs(branch.probability - probability) < 1e-11);
+      assert.deepEqual(branch.calls, [{ function: "invert__1", inputs: [[level]], answer: [[1 - level]], start_ns: 25, in_time: true }]);
+    }
+    console.log("Chrome captured the native Python bit reply, replayed its registered handler, and matched both replies and the correction timing.");
+
+    const readoutLoopPath = "routines/browser-python-retained-reset.py";
+    const probeLoopPath = "routines/browser-python-retained-probe.py";
+    const loopCases = [
+      { source: readoutLoopPath, label: "Retained Python readout reset", edit: ["range(", "3", "4"],
+        times: [[8, 24], [40, 56], [72, 88], [104, 120]], levels: "0101",
+        branchProbability: 0.04048387473636557, population: 0.054641598523981115, count: 4, acquisition: false },
+      { source: probeLoopPath, label: "Retained Python probe reset", edit: ["acquire(signal, ", "4", "6", ","],
+        times: [[11, 19], [43, 51], [75, 83]], levels: "101",
+        branchProbability: 0.05256614183090273, population: 0.05540432044314822, count: 3, acquisition: true },
+    ];
+    for (const { source, label, edit, times, levels, branchProbability, population, count, acquisition } of loopCases) {
+      pythonRoute.hash = "/?" + new URLSearchParams({ source });
+      await navigate(pythonRoute.href);
+      const draft = await editPythonValue(source, ...edit);
+      const capture = await capturePython(draft);
+      assert.equal((capture.mlir.match(/\bscf\.for\b/g) ?? []).length, 1);
+      assert.equal((capture.mlir.match(/\bscf\.if\b/g) ?? []).length, 1);
+      assert.deepEqual(capture.recipe.routine.options.controller, acquisition ? undefined : { version: 2 });
+      const path = `experiments/browser-python-retained-${acquisition ? "probe" : "readout"}.lab.json`;
+      const point = await runSeededPythonPoint(path, label, capture.recipe, { amplitude: 0.125, reset_amplitude: 0.25 });
+      assert.deepEqual(point.measurements.map(({ start_ns, end_ns, iteration }) => [start_ns, end_ns, iteration]),
+        times.map(([start, end], index) => [start, end, [index]]));
+      assert.equal(point.branches.length, 2 ** count);
+      const branch = point.branches.find(item => item.levels.join("") === levels);
+      assert(branch && Math.abs(branch.probability - branchProbability) < 1e-11);
+      assert(Math.abs(point.metrics.population - population) < 1e-11);
+      const scheduled = await rpc("read_artifact", { id: point.runId, index: 0, name: "scheduled_mlir" });
+      assert.equal((scheduled.text.match(/\bscf\.for\b/g) ?? []).length, 1);
+      assert.equal((scheduled.text.match(/\bscf\.if\b/g) ?? []).length, 1);
+      if (acquisition) {
+        const windows = await rpc("read_artifact", { id: point.runId, index: 0, name: "acquisition_windows" });
+        assert.deepEqual(JSON.parse(windows.text).windows, [{ qudit: 0, end_cycles: 38, rounds: [{ trips: 3, shift_cycles: 64 }] }]);
+        await until(() => evaluate('document.querySelector(\'[aria-label="Scheduled acquisition windows"] tbody\')?.textContent.includes("64 cycles/round")'),
+          "the retained acquisition window in Run");
+      } else {
+        const controller = await rpc("read_artifact", { id: point.runId, index: 0, name: "controller" });
+        const structured = JSON.parse(controller.text);
+        assert.equal(structured.format, "cudaq-pulse.controller/2");
+        const loop = structured.events[0];
+        assert.deepEqual([loop.kind, loop.trips, loop.period_cycles], ["loop", 4, 64]);
+        const correction = loop.body.find(event => event.kind === "play" && event.conditions?.length);
+        assert.deepEqual([correction.start_cycles, correction.duration_cycles, correction.conditions[0].arm], [48, 16, true]);
+      }
+    }
+    console.log("Chrome retained both Python reset loops and matched the native outcomes and acquisition timing by round.");
+    await smokePythonScript({ url, navigate, clickButton, evaluate, until, rpc, editPythonValue });
+    await smokePythonFlux({ url, navigate, clickButton, until, rpc, editPythonValue, capturePython });
+
+    const calibratedSource = "routines/browser-python-calibrated-ramsey.py";
+    await rpc("create_file", { path: calibratedSource, text: `import cudaq_pulse as pulse
+
+@pulse.kernel(schedule="asap")
+def calibrated_ramsey(
+    q: pulse.Qudit,
+    amplitude: float = 0.125,
+    gain: float = 1.25,
+    bias: float = -0.02,
+    detuning_hz: float = 0.0,
+    phase_rad: float = 0.125,
+):
+    port = get_drive_line(q)
+    shift_frequency(port.tone, gain * detuning_hz - 1250000.0)
+    drive(port, gaussian(16, gain * amplitude + bias, 4))
+    wait(port, 11)
+    shift_phase(port.tone, -(phase_rad - bias))
+    drive(port, gaussian(16, gain * (amplitude + bias) - 0.01, 4))
+` });
+    pythonRoute.hash = "/?" + new URLSearchParams({ source: calibratedSource });
+    await navigate(pythonRoute.href);
+    const calibratedDraft = await editPythonValue(calibratedSource, "gain * (amplitude + bias) - ", "0.01", "0.015", ", 4)");
+    const calibrated = await capturePython(calibratedDraft);
+    assert.deepEqual(calibrated.recipe.parameters, { amplitude: 0.125, gain: 1.25, bias: -0.02, detuning_hz: 0, phase_rad: 0.125 });
+    for (const op of ["mulf", "addf", "subf", "negf"]) assert(calibrated.mlir.includes(`arith.${op} `));
+    const sweepPath = "experiments/browser-python-calibrated-ramsey.lab.json";
+    const amplitudes = [0.05, 0.125, 0.25];
+    const detunings = [-2, 0, 2];
+    const fixed = { gain: 1.25, bias: -0.02, phase_rad: 0.125 };
+    await rpc("create_recipe", { path: sweepPath, recipe: {
+      ...calibrated.recipe, name: "Browser Python calibrated Ramsey sweep", parameters: fixed,
+      axes: [
+        { name: "amplitude", type: "float", spacing: "values", values: amplitudes },
+        { name: "detuning_hz", type: "float", unit: "MHz", spacing: "values", values: detunings },
+      ],
+    } });
+    pythonRoute.hash = "/run?" + new URLSearchParams({ recipe: sweepPath });
+    await navigate(pythonRoute.href);
+    await until(() => evaluate(`document.querySelector("#run select")?.value === ${JSON.stringify(sweepPath)}`),
+      "the symbolic calibration sweep in Run");
+    const sweep = await runPythonExperiment(sweepPath);
+    assert.equal(sweep.completed_points, 9);
+    // Native pinned SDK CPU results with the same five symbolic bindings.
+    const populations = [
+      0.022807850172058525, 0.023646426164838044, 0.023978570071862708,
+      0.30499969985695613, 0.31753629675272865, 0.3225040301778471,
+      0.8964121382794294, 0.9367815931162911, 0.9525225302773394,
+    ];
+    const frequencies = [4_996_250_000, 4_998_750_000, 5_001_250_000];
+    const phases = [-0.46308625617596655, -0.2510287520586555, -0.03897124794134447];
+    const pulseAmplitudes = [[0.0425, 0.0225], [0.13625, 0.11625], [0.2925, 0.2725]];
+    for (const [index, expected] of populations.entries()) {
+      const row = Math.floor(index / detunings.length);
+      const column = index % detunings.length;
+      const result = await rpc("get_point", { id: sweep.id, index });
+      assert.deepEqual(result.point, { amplitude: amplitudes[row], detuning_hz: detunings[column] * 1e6, ...fixed });
+      assert.deepEqual(driveRanges(result), [[0, 16], [27, 16]]);
+      assert(Math.abs(result.metrics.population - expected) < 1e-11);
+      const artifact = await rpc("read_artifact", { id: sweep.id, index, name: "controller" });
+      const drives = JSON.parse(artifact.text).events.filter(event => event.kind === "drive");
+      assert.equal(drives.length, 2);
+      for (const [pulse, event] of drives.entries()) {
+        assert.equal(event.frequency_hz, frequencies[column]);
+        assert(Math.abs(event.phase_rad - (pulse === 0 ? 0 : phases[column])) < 1e-11);
+        assert(Math.abs(event.waveform.params.amplitude - pulseAmplitudes[row][pulse]) < 1e-11);
+      }
+    }
+    console.log("Chrome preserved symbolic Python arithmetic and matched nine native calibration points with fixed and swept bindings.");
+
+    const registerFile = "routines/browser-python-four-carrier.py";
+    const calibrationFile = "calibrations/current.py";
+    const calibration = `"""Calibration snapshot for the independent carrier fixture."""
+GAIN = 1.25
+BIAS = -0.02
+DETUNING = 250000.0
+PHASE = 0.125
+`;
+    const fourCarrierDevice = "devices/browser-python-four-carrier.json";
+    await rpc("import_browser_device_profile", { path: fourCarrierDevice, text: JSON.stringify({
+      format: "cudaq-pulse.system/1", name: "Four independent transmons", clock_ghz: 2.5,
+      model: { kind: "transmon" }, layout: [3, 1, 0, 2], qudits: [
+        {"index": 0, "frequency_hz": 4800000000.0, "t1_us": 0, "t2_star_us": 0, "drive": {"kind": "drive", "amplitude_scale_rad_per_ns": 0.9}},
+        {"index": 1, "frequency_hz": 5300000000.0, "t1_us": 0, "t2_star_us": 0, "drive": {"kind": "drive", "amplitude_scale_rad_per_ns": 1.35}},
+        {"index": 2, "frequency_hz": 4200000000.0, "t1_us": 0, "t2_star_us": 0, "drive": {"kind": "drive", "amplitude_scale_rad_per_ns": 0.8}},
+        {"index": 3, "frequency_hz": 5900000000.0, "t1_us": 0, "t2_star_us": 0, "drive": {"kind": "drive", "amplitude_scale_rad_per_ns": 1.2}},
+      ],
+    }) });
+    await rpc("create_file", { path: registerFile, text: `import cudaq_pulse as pulse
+from calibrations.current import GAIN, BIAS, DETUNING, PHASE as FRAME_OFFSET
+
+
+@pulse.kernel(schedule="asap")
+def independent_register(
+    a: pulse.Qudit, b: pulse.Qudit, c: pulse.Qudit, d: pulse.Qudit, amplitude: float = 0.125,
+):
+    a_port = get_drive_line(a)
+    b_port = get_drive_line(b)
+    c_port = get_drive_line(c)
+    d_port = get_drive_line(d)
+    drive(a_port, square(8, GAIN * amplitude + BIAS))
+    wait(b_port, 2)
+    drive(b_port, gaussian(12, amplitude, 3))
+    shift_frequency(c_port.tone, DETUNING)
+    drive(c_port, square(6, amplitude + BIAS))
+    shift_phase(d_port.tone, FRAME_OFFSET)
+    wait(d_port, 3)
+    drive(d_port, square(9, amplitude))
+    wait(a_port, 4)
+    drive(a_port, square(8, GAIN * amplitude))
+` });
+    pythonRoute.hash = "/?" + new URLSearchParams({ source: registerFile });
+    await navigate(pythonRoute.href);
+    const registerDraft = await editPythonValue(registerFile, "wait(b_port, ", "2", "4");
+    await until(() => evaluate(`Boolean(document.querySelector(${JSON.stringify(select)})?.querySelector(
+      'option[value="devices/browser-python-four-carrier.json"]'))`), "the four-carrier Python device");
+    await chooseDevice(fourCarrierDevice);
+    await clickButton("Compile Python");
+    await until(() => evaluate(`document.querySelector(".pulse-compiler [role=alert]")?.textContent.includes("calibrations.current")`),
+      "an actionable error for the missing saved module");
+    await rpc("create_file", { path: calibrationFile, text: calibration });
+    const capturedRegister = await capturePython(registerDraft);
+    assert(capturedRegister.mlir.includes(`Python import SHA-256 ${sha256(calibration)} "${calibrationFile}"`));
+    assert.deepEqual(capturedRegister.recipe.parameters, { amplitude: 0.125 });
+    assert.deepEqual(capturedRegister.recipe.routine.options.modes, [0, 1, 2, 3]);
+    assert.equal(capturedRegister.recipe.routine.options.population_level, 15);
+    // Native CPU reference with the same calibration module, device layout, and pulse schedule.
+    const registerPopulations = [
+      [
+        0.9450064536666364, 0.000992723473221552, 0.008928958802004328, 9.379816359932629e-06,
+        0.0049158939708434215, 5.164116412626548e-06, 4.644816400343297e-05, 4.879351085309743e-08,
+        0.039472618702568, 4.146574341916986e-05, 0.00037295976640321803, 3.9179194296064833e-07,
+        0.00020533532606535574, 2.1570349785485732e-07, 1.9401250212041695e-06, 2.038089400141666e-09,
+      ],
+      [
+        0.6451659325667153, 0.008368188426592794, 0.03939312005737931, 0.0005109523530870046,
+        0.02136332113528945, 0.000277095066277359, 0.0013044208198780705, 1.6919119050651212e-05,
+        0.255400759228882, 0.0033127007651394514, 0.015594488587218793, 0.00020226985397359397,
+        0.008457062227344879, 0.00010969316048139053, 0.0005163788893575534, 6.697743332706091e-06,
+      ],
+      [
+        0.10201486737723388, 0.006562851473179843, 0.028261532729162275, 0.0018181295126389106,
+        0.014453375307601928, 0.0009298189242711943, 0.004004068699332327, 0.0002575909623981715,
+        0.5424161314607093, 0.03489487948676796, 0.15026742298151355, 0.009667049550472026,
+        0.07684903292020945, 0.004943875368115273, 0.021289754296349335, 0.0013696189500444116,
+      ],
+    ];
+    const registerTiming = [
+      [3, 0, 8, 5_900_000_000],
+      [1, 4, 12, 5_300_000_000],
+      [0, 0, 6, 4_800_250_000],
+      [2, 3, 9, 4_200_000_000],
+      [3, 12, 8, 5_900_000_000],
+    ];
+    const registerSweep = "experiments/browser-python-four-carrier.lab.json";
+    const values = [0.05, 0.125, 0.25];
+    await rpc("create_recipe", { path: registerSweep, recipe: {
+      ...capturedRegister.recipe, name: "Browser Python four-carrier calibration sweep",
+      parameters: {}, axes: [{ name: "amplitude", type: "float", spacing: "values", values }],
+    } });
+    pythonRoute.hash = "/run?" + new URLSearchParams({ recipe: registerSweep });
+    await navigate(pythonRoute.href);
+    await until(() => evaluate(`document.querySelector("#run select")?.value === ${JSON.stringify(registerSweep)}`),
+      "the four-carrier calibration sweep in Run");
+    const registerRun = await runPythonExperiment(registerSweep);
+    assert.equal(registerRun.completed_points, values.length);
+    for (const [index, amplitude] of values.entries()) {
+      const point = await rpc("get_point", { id: registerRun.id, index });
+      assert.deepEqual(point.point, { amplitude });
+      assert.equal(point.populations.length, 16);
+      point.populations.forEach((population, basis) => {
+        assert(Math.abs(population - registerPopulations[index][basis]) < 1e-11);
+      });
+      assert.equal(point.metrics.population, point.populations[15]);
+      const artifact = await rpc("read_artifact", { id: registerRun.id, index, name: "controller" });
+      const drives = JSON.parse(artifact.text).events.filter(event => event.kind === "drive");
+      assert.deepEqual(drives.map(event => [event.qudit, event.start_cycles, event.duration_cycles, event.frequency_hz]), registerTiming);
+      assert(Math.abs(drives[0].waveform.params.amplitude - (1.25 * amplitude - 0.02)) < 1e-11);
+      assert(Math.abs(drives.at(-1).waveform.params.amplitude - 1.25 * amplitude) < 1e-11);
+    }
+    console.log("Chrome compiled a Python draft with a saved calibration module and matched all 16 native basis populations across three four-carrier sweep points.");
   } else {
     assert(!await evaluate('[...document.querySelectorAll(".pulse-compiler button")].some(button => button.textContent.trim() === "Python example")'));
   }
 
   assert(served.has(base + "engine/pulse_engine.wasm"), "Chrome did not fetch the packaged WebAssembly engine");
+  const rustRequests = () => requests.filter(({ path }) => path.startsWith(base + "rust-runtime/"));
+  assert.deepEqual(rustRequests(), [], "Opening Compiler Explorer loaded the optional Rust toolchain");
+  if (requireRustSource) {
+    const rustRoute = new URL(url);
+    rustRoute.hash = "/";
+    await navigate(rustRoute.href);
+    await smokeRustSource({ clickButton, evaluate, page, rpc, until });
+    const loads = rustRequests().filter(({ path }) => path === base + "rust-runtime/toolchain.tar.gz");
+    assert.equal(loads.length, 1, "An explicit Rust build should load the toolchain once");
+  } else if (!rustSource) {
+    assert(!await evaluate('[...document.querySelectorAll(".pulse-compiler button")].some(button => button.textContent.trim() === "Rust source")'));
+  }
   assert(!requests.some(({ method, path }) => method !== "GET" || /(?:^|\/)api(?:\/|$)/.test(path)), "The static runtime attempted a host API request");
-  assert.deepEqual(exceptions, []);
+  assert.deepEqual([...exceptions.values()], []);
   console.log(`Chrome ran ${job.points} WebAssembly sweep points at ${base}, verified calibrated graph preview, device setup, checkpoints, seeded feedback, adaptive waits, compile-only transport inspection, and starter and custom QEC memory simulations.`);
 } catch (error) {
   console.error(stderr);
@@ -1322,6 +1671,9 @@ def ramsey(q: pulse.Qudit, amplitude: float = 0.125, detuning_hz: float = 0.0, p
     chrome.kill();
     await Promise.race([stopped, delay(3000).then(() => chrome.kill("SIGKILL"))]);
   }
-  await new Promise(done => server.close(done));
+  await new Promise(done => {
+    server.close(done);
+    server.closeAllConnections();
+  });
   await rm(profile, { recursive: true, force: true });
 }

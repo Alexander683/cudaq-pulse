@@ -22,6 +22,7 @@ jobs:
     timeout-minutes: 240
     env:
       CMAKE_BUILD_PARALLEL_LEVEL: "4"
+      PULSE_RUST_BUILDER_IMAGE: debian@sha256:8e7be210f02f8e939cfd6fafa065ac9bef1149d7cba7e7118a9260561a492e90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -79,16 +80,37 @@ jobs:
           sdk_repository="$RUNNER_TEMP/pulse-engine/cudaq-pulse"
           bash pulse-lab/tools/pages/build-electronics-wasm.sh "$RUNNER_TEMP/pulse-electronics" "$sdk_repository"
 
+      - name: Restore the browser Rust toolchain
+        id: rust-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/pulse-browser-rust/install
+          key: pulse-lab-browser-rust-${{ runner.os }}-${{ runner.arch }}-${{ env.PULSE_RUST_BUILDER_IMAGE }}-${{ hashFiles('pulse-lab/tools/pages/build-browser-rust.sh', 'pulse-lab/tools/pages/fetch-browser-rust-inputs.py', 'pulse-lab/tools/pages/prepare-browser-rust.py', 'pulse-lab/tools/pages/rust-recorder/**', 'pulse-lab/tools/pages/cudaq-pulse-electronics-wasm.patch', 'pulse-lab/tools/pages/build-browser-engine.sh', 'pulse-lab/examples/rust-browser-recorder.rs', 'pulse-lab/browser-starter/devices/chevron-target.json') }}
+
+      - name: Build the pinned browser Rust toolchain
+        if: steps.rust-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "$RUNNER_TEMP/pulse-browser-rust"
+          docker run --rm --platform linux/386 \
+            --mount "type=bind,src=$PWD/pulse-lab,dst=/lab,readonly" \
+            --mount "type=bind,src=$RUNNER_TEMP/pulse-engine/cudaq-pulse,dst=/sdk,readonly" \
+            --mount "type=bind,src=$RUNNER_TEMP/pulse-browser-rust,dst=/work" \
+            "$PULSE_RUST_BUILDER_IMAGE" \
+            bash -euc 'apt-get update && apt-get install -y --no-install-recommends ca-certificates curl gcc libc6-dev git python3 xz-utils &&
+              bash /lab/tools/pages/build-browser-rust.sh /work /sdk'
+
       - name: Stage the static preview and test it in Chrome
         run: |
           python3 pulse-lab/tools/pages/stage-browser-lab.py \
             --engine-install "$RUNNER_TEMP/pulse-engine/install" \
             --electronics-install "$RUNNER_TEMP/pulse-electronics/install" \
             --python-runtime "$RUNNER_TEMP/pulse-browser-python" \
+            --rust-runtime "$RUNNER_TEMP/pulse-browser-rust/install" \
             --docs-html "$RUNNER_TEMP/pulse-lab-preview/cudaq-pulse" \
             --require-provenance
           node pulse-lab/tools/pages/smoke-browser-lab.mjs \
-            "$RUNNER_TEMP/pulse-lab-preview/cudaq-pulse/pulse-lab" --require-provenance --require-electronics --require-python
+            "$RUNNER_TEMP/pulse-lab-preview/cudaq-pulse/pulse-lab" \
+            --require-provenance --require-electronics --require-python --require-rust-source
           cp pulse-lab/tools/pages/preview.txt "$RUNNER_TEMP/pulse-lab-preview/README.txt"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

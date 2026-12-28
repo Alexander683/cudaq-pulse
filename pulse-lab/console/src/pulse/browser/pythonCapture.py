@@ -9,10 +9,13 @@ import math
 import re
 import sys
 import types
+from contextlib import contextmanager
+from itertools import pairwise
 
 
-RESERVED = {"_", "pulse", "float", "get_drive_line", "get_readout_line", "drive", "square", "gaussian",
+RESERVED = {"_", "pulse", "float", "bool", "get_drive_line", "get_readout_line", "get_coupling_line", "drive", "square", "gaussian",
             "wait", "sync", "range", "shift_phase", "shift_frequency", "readout", "probe", "acquire"}
+MAX_CARRIERS = 4
 
 
 def require(condition, node, message):
@@ -58,15 +61,74 @@ def independent_readout(settings):
     return frequency
 
 
-def independent_device(text):
+def default_fields(document, fields, defaults):
+    return isinstance(document, dict) and all(key in fields or key in defaults and value == defaults[key]
+                                              for key, value in document.items())
+
+
+def flux_device(document, clock, carriers):
+    message = "Choose two exchange-coupled transmons with one tabulated flux tuning and one matching controller coupling line."
+    control = document.get("control_system")
+    defaults = {"links": {}, "max_concurrent_drives": None, "max_concurrent_readouts": None,
+                "line_switch_penalty_cycles": 0, "reference_clock_ghz": None}
+    if not default_fields(control, {"controllers"}, defaults):
+        raise ValueError(message)
+    controllers = control.get("controllers")
+    if not isinstance(controllers, list) or len(controllers) != 1:
+        raise ValueError(message)
+    controller = controllers[0]
+    defaults = {"cycles_per_timestep": 1, "instruction_cycles": 1, "min_idle_cycles": 0,
+                "sample_rate_ghz": None, "waveform_memory_samples": None, "max_frequencies_per_line": None,
+                "detectors": {}, "detector_recovery_cycles": 0, "feedback_latency_cycles": 0, "max_pulses": None,
+                "max_fine_delay_ns": 0, "alignment_tolerance_cycles": 0, "supports_timeouts": True,
+                "readout_lines": [], "clock_skew_cycles": 0, "supports": None, "backend": None, "model": None,
+                "version": None}
+    if (not default_fields(controller, {"clock_ghz", "drive_lines", "coupling_lines"}, defaults) or
+            controller.get("clock_ghz", clock) != clock or controller.get("drive_lines") != [0, 1]):
+        raise ValueError("Use one controller on the program clock with drive lines for both physical carriers.")
+    lines = controller.get("coupling_lines")
+    tunings = document.get("tunings")
+    exchange = document.get("couplings")
+    if (len(carriers) != 2 or not all(isinstance(rows, list) and len(rows) == 1 and isinstance(rows[0], dict)
+                                    for rows in (lines, tunings, exchange)) or document.get("residual_zz", [])):
+        raise ValueError(message)
+    line, tuning, coupling = lines[0], tunings[0], exchange[0]
+    carrier = tuning.get("qudit")
+    strength = coupling.get("strength_hz")
+    if (type(carrier) is not int or carrier not in carriers or line.get("qudits") != [carrier] or
+            line.keys() - {"qudits", "delay_ns", "cycles_per_timestep", "sample_rate_ghz"} or
+            coupling.get("qudits") not in ([0, 1], [1, 0]) or coupling.keys() - {"qudits", "strength_hz"} or
+            type(strength) not in (int, float) or not 0 < abs(strength) <= 1e12):
+        raise ValueError(message)
+    amplitudes, frequencies = tuning.get("amplitudes"), tuning.get("values")
+    if (tuning.get("kind") != "table" or tuning.keys() - {"qudit", "kind", "amplitudes", "values", "source"} or
+            not isinstance(tuning.get("source", ""), str) or not isinstance(amplitudes, list) or
+            not isinstance(frequencies, list) or len(amplitudes) != len(frequencies) or len(amplitudes) < 2 or
+            any(type(value) not in (int, float) or not math.isfinite(value) for value in amplitudes) or
+            any(type(value) not in (int, float) or not 0 < value <= 1e12 for value in frequencies) or
+            not amplitudes[0] <= 0 <= amplitudes[-1] or
+            any(left >= right for left, right in pairwise(amplitudes))):
+        raise ValueError("Use a frequency table with increasing finite amplitudes spanning zero.")
+    return {"line": line, "carrier": carrier, "exchange_couplings": [{"carriers": [0, 1], "strength_hz": strength}],
+            "flux_tunings": [{"carrier": carrier, "points": [
+                {"amplitude": amplitude, "frequency_hz": frequency,
+                 "anharmonicity_hz": carriers[carrier]["anharmonicity"]}
+                for amplitude, frequency in zip(amplitudes, frequencies, strict=True)
+            ]}]}
+
+
+def browser_device(text):
     if text is None:
         return {"name": "Browser Python single-carrier simulator", "clock": 2, "layout": [0],
                 "carriers": [{"frequency": 5e9, "scale": 1}]}
     device = json.loads(text)
+    has_flux = isinstance(device, dict) and bool(device.get("tunings"))
+    fields = {"format", "name", "clock_ghz", "model", "layout", "qudits", "attribution", "written_by"}
+    if has_flux:
+        fields |= {"control_system", "couplings", "residual_zz", "tunings"}
     if (not isinstance(device, dict) or device.get("format") != "cudaq-pulse.system/1" or
-            device.get("model") != {"kind": "transmon"} or
-            device.keys() - {"format", "name", "clock_ghz", "model", "layout", "qudits", "attribution"}):
-        raise ValueError("Choose a CUDA-Q Pulse system/1 profile with independent transmons and the default control system.")
+            device.get("model") != {"kind": "transmon"} or device.keys() - fields):
+        raise ValueError("Choose a CUDA-Q Pulse system/1 profile for independent transmons or a flux-tuned transmon pair.")
     clock = device.get("clock_ghz")
     name = device.get("name")
     if (not isinstance(name, str) or not name.strip() or not isinstance(device.get("attribution", ""), str) or
@@ -74,14 +136,19 @@ def independent_device(text):
         raise ValueError("Give the Python device profile a name and a clock from 0.001 to 1,000 GHz.")
     rows = device.get("qudits")
     layout = device.get("layout")
-    if not isinstance(rows, list) or not 1 <= len(rows) <= 2:
-        raise ValueError("Choose a Python device profile with one or two physical carriers.")
+    if not isinstance(rows, list) or not 1 <= len(rows) <= MAX_CARRIERS:
+        raise ValueError(f"Choose a Python device profile with one to {MAX_CARRIERS} physical carriers.")
     ids = list(range(len(rows)))
     if (not isinstance(layout, list) or not all(type(index) is int for index in layout) or sorted(layout) != ids):
         raise ValueError("Give the Python device profile an explicit layout containing every physical carrier once.")
     carriers = {}
     for row in rows:
-        if (not isinstance(row, dict) or row.keys() - {"index", "frequency_hz", "drive", "t1_us", "t2_star_us", "readout"} or
+        fields = {"index", "frequency_hz", "drive", "t1_us", "t2_star_us", "readout"}
+        defaults = {}
+        if has_flux:
+            fields.add("anharmonicity_hz")
+            defaults = {"label": "", "t2_echo_us": None, "thermal_population": 0}
+        if (not default_fields(row, fields, defaults) or
                 any(type(row.get(key, 0)) not in (int, float) or row.get(key, 0) != 0 for key in ("t1_us", "t2_star_us"))):
             raise ValueError("Browser Python capture supports independent, two-level carriers without relaxation or dephasing.")
         index = row.get("index")
@@ -96,11 +163,19 @@ def independent_device(text):
         if type(scale) not in (int, float) or not 0 < scale <= 1e6:
             raise ValueError("Give each Python carrier a positive drive scale of at most 1,000,000 rad/ns.")
         carriers[index] = {"frequency": frequency, "scale": scale}
-        if "readout" in row:
+        if has_flux:
+            anharmonicity = row.get("anharmonicity_hz") or 0
+            if type(anharmonicity) not in (int, float) or not abs(anharmonicity) <= 1e12 or row.get("readout") is not None:
+                raise ValueError("Use a finite anharmonicity and no readout on the flux-tuned device.")
+            carriers[index]["anharmonicity"] = anharmonicity
+        elif "readout" in row:
             if len(rows) != 1:
                 raise ValueError("Browser Python measurement uses one independent carrier and readout line.")
             carriers[index]["readout"] = independent_readout(row["readout"])
-    return {"name": name.strip(), "clock": clock, "layout": layout, "carriers": [carriers[index] for index in ids]}
+    projected = {"name": name.strip(), "clock": clock, "layout": layout, "carriers": [carriers[index] for index in ids]}
+    if has_flux:
+        projected["flux"] = flux_device(device, clock, carriers)
+    return projected
 
 
 def literal(node):
@@ -113,13 +188,13 @@ def literal(node):
     return None
 
 
-def bounded(node, maximum, label):
+def bounded(node, maximum, label, *, minimum=1):
     value = literal(node)
-    require(type(value) is int and 1 <= value <= maximum, node, f"Use a literal {label} from 1 to {maximum}.")
+    require(type(value) is int and minimum <= value <= maximum, node, f"Use a literal {label} from {minimum} to {maximum}.")
     return value
 
 
-def waveform_cycles(waveform, bindings, square_only=False):
+def waveform_cycles(waveform, bindings, *, square_only=False, arithmetic=False, durations=None):
     square = call(waveform, "square", 2)
     if square_only:
         require(square, waveform, "Use square(cycles, amplitude) here.")
@@ -127,10 +202,15 @@ def waveform_cycles(waveform, bindings, square_only=False):
         require(square or call(waveform, "gaussian", 3), waveform,
                 "Use square(cycles, amplitude) or gaussian(cycles, amplitude, sigma_cycles).")
     duration, amplitude, *shape = waveform.args
-    number(amplitude, bindings, 1e6, "amplitude")
+    check_amplitude = calibration_number if arithmetic else number
+    check_amplitude(amplitude, bindings, 1e6, "amplitude")
     if shape:
         sigma = literal(shape[0])
         require(sigma is not None and 0 < sigma <= 4096, shape[0], "Use a literal Gaussian sigma greater than zero and at most 4,096 cycles.")
+    if durations is not None and isinstance(duration, ast.Name) and duration.id in durations:
+        require(1 <= bindings[duration.id] <= 4096, duration, "Choose a flux duration default from 1 to 4,096 cycles.")
+        durations[duration.id] = True
+        return 4096
     return bounded(duration, 4096, "waveform duration in cycles")
 
 
@@ -141,21 +221,42 @@ def number(node, bindings, maximum, label):
     return value
 
 
+def calibration_number(node, bindings, maximum, label):
+    """Validate expression syntax and leaves before the SDK traces the original bytecode."""
+    pending = [node]
+    operators = 0
+    while pending:
+        value = pending.pop()
+        if isinstance(value, ast.BinOp):
+            require(isinstance(value.op, (ast.Add, ast.Sub, ast.Mult)), value,
+                    f"Use +, - or * in an expression for {label}.")
+            pending.extend((value.right, value.left))
+        elif isinstance(value, ast.UnaryOp) and isinstance(value.op, ast.USub):
+            pending.append(value.operand)
+        else:
+            number(value, bindings, maximum, label)
+            continue
+        operators += 1
+        require(operators <= 16, node, f"Use up to 16 arithmetic operators in an expression for {label}.")
+
+
 def symbol(name, node, forbidden):
     valid = re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,79}", name) and not name.startswith("__") and name not in forbidden
     require(valid, node, "Choose a distinct name that does not shadow a pulse operation.")
 
 
-def parameters(kernel, carrier_count):
+def parameters(kernel, carrier_count, inverter, constants):
     args = kernel.args
     qudit_count = len(args.args) - len(args.defaults)
     require(not (args.posonlyargs or args.vararg or args.kwonlyargs or args.kwarg or kernel.type_params or kernel.returns)
-            and 1 <= qudit_count <= 2 and len(args.defaults) <= 8,
-            kernel, "Use one or two leading qudit parameters followed by up to eight float parameters with numeric defaults.")
+            and 1 <= qudit_count <= MAX_CARRIERS and len(args.defaults) <= 8,
+            kernel, f"Use one to {MAX_CARRIERS} leading qudit parameters followed by up to eight float parameters with numeric defaults.")
     carriers = "1 carrier" if carrier_count == 1 else f"{carrier_count} carriers"
     require(qudit_count == carrier_count, kernel, f"The selected Python device has {carriers}. Match its carrier count to the kernel's leading qudits.")
     qudits, bindings = args.args[:qudit_count], args.args[qudit_count:]
-    reserved = RESERVED | {kernel.name}
+    reserved = RESERVED | {kernel.name} | constants.keys()
+    if inverter is not None:
+        reserved.add(inverter)
     for qudit in qudits:
         symbol(qudit.arg, qudit, reserved)
         require((qudit_count == 1 and qudit.annotation is None) or attribute(qudit.annotation, "pulse", "Qudit"),
@@ -170,7 +271,14 @@ def parameters(kernel, carrier_count):
     return [qudit.arg for qudit in qudits], values, reserved
 
 
-def sequence(statements, ports, bindings, readouts, depth=0):
+def synchronizes(operation, ports, readouts):
+    if not call(operation, "sync", 2):
+        return False
+    lines = {arg.id for arg in operation.args if isinstance(arg, ast.Name)}
+    return len(lines & ports) == 1 and len(lines & readouts) == 1
+
+
+def sequence(statements, ports, bindings, readouts, depth=0, *, flux_ports=frozenset(), durations=None):
     driven = set()
     events = cycles = 0
     for stmt in statements:
@@ -178,14 +286,17 @@ def sequence(statements, ports, bindings, readouts, depth=0):
             require(depth < 3 and named(stmt.target, "_") and not stmt.orelse and call(stmt.iter, "range", 1),
                     stmt, "Repeat with 'for _ in range(count)' and at most three nested loops.")
             count = bounded(stmt.iter.args[0], 128, "loop count")
-            inner_driven, inner_events, inner_cycles = sequence(stmt.body, ports, bindings, readouts, depth + 1)
+            inner_driven, inner_events, inner_cycles = sequence(
+                stmt.body, ports, bindings, readouts, depth + 1, flux_ports=flux_ports, durations=durations)
             driven.update(inner_driven)
             events += count * inner_events
             cycles += count * inner_cycles
         elif isinstance(stmt, ast.Expr) and drive_call(stmt.value):
             line, waveform = stmt.value.args
-            require(isinstance(line, ast.Name) and line.id in ports, line, "Drive a declared drive line.")
-            cycles += waveform_cycles(waveform, bindings)
+            require(isinstance(line, ast.Name) and line.id in ports | flux_ports, line, "Drive a declared drive or flux line.")
+            flux = line.id in flux_ports
+            require(not flux or not stmt.value.keywords, stmt, "Drive a flux line with a baseband waveform.")
+            cycles += waveform_cycles(waveform, bindings, arithmetic=True, durations=durations if flux else None)
             driven.add(line.id)
             events += 1
         elif isinstance(stmt, ast.Expr) and call(stmt.value, "wait", 2):
@@ -194,9 +305,8 @@ def sequence(statements, ports, bindings, readouts, depth=0):
             cycles += bounded(duration, 4096, "wait in cycles")
             events += 1
         elif isinstance(stmt, ast.Expr) and call(stmt.value, "sync", 2):
-            lines = {arg.id for arg in stmt.value.args if isinstance(arg, ast.Name)}
-            require(depth == 0 and len(lines & ports) == 1 and len(lines & readouts) == 1,
-                    stmt, "Use sync(drive_line, readout_line) outside loops.")
+            require(depth == 0 and synchronizes(stmt.value, ports, readouts | flux_ports),
+                    stmt, "Sync a drive line with a readout or flux line outside loops.")
             events += 1
         elif isinstance(stmt, ast.Expr) and (call(stmt.value, "shift_phase", 2) or call(stmt.value, "shift_frequency", 2)):
             tone, delta = stmt.value.args
@@ -204,18 +314,18 @@ def sequence(statements, ports, bindings, readouts, depth=0):
                     isinstance(tone.value, ast.Name) and tone.value.id in ports,
                     tone, "Shift a declared drive line's default tone.")
             if stmt.value.func.id == "shift_phase":
-                number(delta, bindings, 1e6, "phase in radians")
+                calibration_number(delta, bindings, 1e6, "phase in radians")
             else:
-                number(delta, bindings, 1e12, "frequency shift in Hz")
+                calibration_number(delta, bindings, 1e12, "frequency shift in Hz")
             events += 1
         else:
-            require(False, stmt, "Use drives, waits, synchronization, default-tone shifts or bounded for-range loops before the terminal measurement. Use the native Pulse Lab for feedback and other operations.")
+            require(False, stmt, "Use drives, waits, synchronization, default-tone shifts or bounded for-range loops before the readout. Use the native Pulse Lab for other operations.")
         require(events <= 256 and cycles <= 65536, stmt, "Use at most 256 expanded operations and 65,536 cycles.")
     return driven, events, cycles
 
 
 def line_allocations(statements, qudits, bindings, reserved, device):
-    drives, readouts = set(), set()
+    drives, readouts, flux_ports = set(), set(), set()
     binding_names = set(bindings)
     remaining = set(qudits)
     index = 0
@@ -223,44 +333,53 @@ def line_allocations(statements, qudits, bindings, reserved, device):
         if not isinstance(assignment, ast.Assign):
             break
         drive = call(assignment.value, "get_drive_line", 1)
-        if not drive and not call(assignment.value, "get_readout_line", 1):
+        operation = assignment.value
+        flux = isinstance(operation, ast.Call) and named(operation.func, "get_coupling_line")
+        if not (drive or flux or call(operation, "get_readout_line", 1)):
             break
+        if flux:
+            require(call(operation, "get_coupling_line", 1), operation,
+                    "Use get_coupling_line(qudit) for a calibrated flux line. Use the host for a driven pair coupler.")
         require(len(assignment.targets) == 1 and isinstance(assignment.targets[0], ast.Name), assignment,
-                "Assign each drive or readout line to a distinct name.")
+                "Assign each pulse line to a distinct name.")
         qudit = assignment.value.args[0]
         if drive:
             require(isinstance(qudit, ast.Name) and qudit.id in remaining, assignment,
                     "Assign one drive line per declared qudit.")
             remaining.remove(qudit.id)
+        elif flux:
+            profile = device.get("flux")
+            require(profile and not flux_ports and isinstance(qudit, ast.Name) and qudit.id in qudits and
+                    device["layout"][qudits.index(qudit.id)] == profile["carrier"], assignment,
+                    "Fetch the flux line of the physical carrier with a saved frequency table.")
         else:
             require(not readouts and len(qudits) == 1 and named(qudit, qudits[0]) and
                     "readout" in device["carriers"][0], assignment,
                     "Choose a saved single-carrier device with a supported dispersive readout.")
         port = assignment.targets[0].id
-        symbol(port, assignment, reserved | binding_names | drives | readouts)
-        (drives if drive else readouts).add(port)
+        symbol(port, assignment, reserved | binding_names | drives | readouts | flux_ports)
+        (drives if drive else flux_ports if flux else readouts).add(port)
         index += 1
-    require(not remaining, statements[0] if statements else None,
+    require(not remaining or device.get("flux"), statements[0] if statements else None,
             "Start by assigning one drive line per qudit, for example port = get_drive_line(q).")
-    return drives, readouts, statements[index:]
+    return drives, readouts, flux_ports, statements[index:]
 
 
-def terminal_measurement(statements, readouts, bindings, reserved):
-    if not readouts:
-        return statements, None, 0, 0
-    last = statements[-1] if statements else None
-    if isinstance(last, ast.Expr) and call(last.value, "readout", 2):
-        line, waveform = last.value.args
-        require(isinstance(line, ast.Name) and line.id in readouts, line, "Use the declared readout line.")
-        return statements[:-1], "readout", 1, waveform_cycles(waveform, bindings, square_only=True)
-    message = "End with readout(line, square(...)) or a named probe followed by one acquire. Use the native Lab for measurement feedback."
-    require(isinstance(last, ast.Expr) and (call(last.value, "acquire", 3) or call(last.value, "acquire", 4)) and
-            len(statements) >= 2, last, message)
-    prepared = statements[-2]
-    probe, offset, weights, *levels = last.value.args
+def readout_cycles(operation, readouts, bindings):
+    line, waveform = operation.args
+    require(isinstance(line, ast.Name) and line.id in readouts, line, "Use the declared readout line.")
+    return waveform_cycles(waveform, bindings, square_only=True)
+
+
+def is_acquire(operation):
+    return call(operation, "acquire", 3) or call(operation, "acquire", 4)
+
+
+def probe_cycles(prepared, operation, readouts, bindings, reserved):
+    probe, offset, weights, *levels = operation.args
     require(isinstance(prepared, ast.Assign) and len(prepared.targets) == 1 and
             isinstance(prepared.targets[0], ast.Name) and call(prepared.value, "probe", 2) and
-            named(probe, prepared.targets[0].id), prepared, message)
+            named(probe, prepared.targets[0].id), prepared, "Assign a named probe immediately before acquiring it.")
     symbol(probe.id, prepared, reserved)
     line, waveform = prepared.value.args
     require(isinstance(line, ast.Name) and line.id in readouts, line, "Use the declared readout line for the probe.")
@@ -277,34 +396,239 @@ def terminal_measurement(statements, readouts, bindings, reserved):
         for row in rows.elts:
             for coefficient in row.elts:
                 number(coefficient, {}, 1e6, "a discriminator coefficient")
-    return statements[:-2], "acquire", 2, pulse_cycles
+    return pulse_cycles
 
 
-def validate(source, device):
-    tree = ast.parse(source, filename="<Pulse Lab editor>")
-    body = tree.body[1:] if ast.get_docstring(tree) is not None else tree.body
-    require(len(body) == 2 and isinstance(body[0], ast.Import) and
-            [(item.name, item.asname) for item in body[0].names] == [("cudaq_pulse", "pulse")] and
-            isinstance(body[1], ast.FunctionDef), tree, "Start with 'import cudaq_pulse as pulse' and define one pulse kernel.")
-    kernel = body[1]
-    symbol(kernel.name, kernel, RESERVED)
+def bit_reply(statement, inverter, measured, reserved):
+    message = "Assign the built-in reply with answer = invert.submit([measured]).result()."
+    require(isinstance(statement, ast.Assign) and len(statement.targets) == 1 and isinstance(statement.targets[0], ast.Name),
+            statement, message)
+    result = statement.targets[0].id
+    symbol(result, statement, reserved | {measured})
+    value = statement.value
+    require(isinstance(value, ast.Call) and not (value.args or value.keywords) and
+            isinstance(value.func, ast.Attribute) and value.func.attr == "result", statement, message)
+    submit = value.func.value
+    require(isinstance(submit, ast.Call) and attribute(submit.func, inverter, "submit") and
+            not submit.keywords and len(submit.args) == 1 and isinstance(submit.args[0], ast.List) and
+            len(submit.args[0].elts) == 1 and named(submit.args[0].elts[0], measured), statement, message)
+    return result
+
+
+def conditioned_drive(statements, ports, readouts, bindings, reserved, inverter, *, allow_probe=False):
+    branch = statements[-1]
+    tail_length = 4 if inverter is not None else 3
+    require(len(statements) >= tail_length and not branch.orelse and len(branch.body) == 1, branch,
+            "End with one measurement-conditioned drive. Use the native Lab for multiple arms or nested feedback.")
+    outcome, align, *reply = statements[-tail_length:-1]
+    require(isinstance(outcome, ast.Assign) and len(outcome.targets) == 1 and isinstance(outcome.targets[0], ast.Name), outcome,
+            "Assign the measurement result immediately before syncing and testing it.")
+    result = outcome.targets[0].id
+    symbol(result, outcome, reserved)
+    require(isinstance(align, ast.Expr) and synchronizes(align.value, ports, readouts), align,
+            "Sync the drive and readout lines between readout and the conditional drive.")
+    if inverter is not None:
+        answer = bit_reply(reply[0], inverter, result, reserved)
+        require(named(branch.test, answer), branch.test, "Test the registered bit reply with 'if answer'.")
+    else:
+        test = branch.test
+        if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
+            test = test.operand
+        require(named(test, result), branch.test, "Test the measured result with 'if result' or 'if not result'.")
+    correction = branch.body[0]
+    require(isinstance(correction, ast.Expr) and drive_call(correction.value), correction,
+            "Use one square drive inside the measurement-conditioned branch.")
+    line, waveform = correction.value.args
+    require(isinstance(line, ast.Name) and line.id in ports, line, "Drive the declared drive line.")
+    correction_cycles = waveform_cycles(waveform, bindings, square_only=True, arithmetic=True)
+    if call(outcome.value, "readout", 2):
+        cycles = readout_cycles(outcome.value, readouts, bindings) + correction_cycles
+        return statements[:-tail_length], "readout", tail_length, cycles
+    require(allow_probe and is_acquire(outcome.value) and len(statements) > tail_length, outcome,
+            "Use a readout or assign a probe and acquire its window inside a retained reset loop.")
+    tail_length += 1
+    cycles = probe_cycles(statements[-tail_length], outcome.value, readouts, bindings, reserved | {result}) + correction_cycles
+    return statements[:-tail_length], "acquire", tail_length, cycles
+
+
+def terminal_measurement(statements, ports, readouts, bindings, reserved, inverter):
+    last = statements[-1] if statements else None
+    if inverter is not None:
+        require(readouts and isinstance(last, ast.If), last, "Use the declared bit reply in a terminal readout-conditioned drive.")
+    if not readouts:
+        return statements, None, 0, 0
+    if isinstance(last, ast.If):
+        return conditioned_drive(statements, ports, readouts, bindings, reserved, inverter)
+    if isinstance(last, ast.Expr) and call(last.value, "readout", 2):
+        return statements[:-1], "readout", 1, readout_cycles(last.value, readouts, bindings)
+    message = "End with one readout, a named probe and acquire, or one measurement-conditioned drive."
+    require(isinstance(last, ast.Expr) and is_acquire(last.value) and
+            len(statements) >= 2, last, message)
+    cycles = probe_cycles(statements[-2], last.value, readouts, bindings, reserved)
+    return statements[:-2], "acquire", 2, cycles
+
+
+def retained_reset(statements, ports, readouts, bindings, reserved, inverter, retained):
+    loop = statements[-1]
+    require(retained and inverter is None and len(statements) == 1 and named(loop.target, "_") and
+            not loop.orelse and call(loop.iter, "range", 1), loop,
+            "Use one 'for _ in range(count)' reset loop after allocating the lines and set unroll_threshold=0.")
+    count = bounded(loop.iter.args[0], 6, "retained measurement round count", minimum=2)
+    require(len(loop.body) >= 2 and isinstance(loop.body[-2], ast.If) and isinstance(loop.body[-1], ast.Expr) and
+            synchronizes(loop.body[-1].value, ports, readouts), loop,
+            "End each retained round with a conditioned drive and a final sync of both lines.")
+    body, measurement, measurement_events, measurement_cycles = conditioned_drive(
+        loop.body[:-1], ports, readouts, bindings, reserved, None, allow_probe=True)
+    require(not any(isinstance(stmt, ast.For) for stmt in body), loop,
+            "Use one retained measurement loop without nested loops.")
+    driven, events, cycles = sequence(body, ports, bindings, readouts)
+    return driven, measurement, count * (events + measurement_events + 1), count * (cycles + measurement_cycles)
+
+
+def bit_inverter(declaration):
+    message = ("The browser supports one @pulse.classical(max_latency_ns=0) bit inverter "
+               "with signature (bit: pulse.Bits) -> bool and body 'return not bit[0]'.")
+    require(isinstance(declaration, ast.FunctionDef) and len(declaration.decorator_list) == 1, declaration, message)
+    decorator = declaration.decorator_list[0]
+    args = declaration.args
+    require(isinstance(decorator, ast.Call) and attribute(decorator.func, "pulse", "classical") and
+            not decorator.args and len(decorator.keywords) == 1 and decorator.keywords[0].arg == "max_latency_ns" and
+            literal(decorator.keywords[0].value) == 0 and
+            not (args.posonlyargs or args.vararg or args.kwonlyargs or args.kwarg or args.defaults or declaration.type_params) and
+            len(args.args) == 1 and attribute(args.args[0].annotation, "pulse", "Bits") and named(declaration.returns, "bool"),
+            declaration, message)
+    body = declaration.body[1:] if ast.get_docstring(declaration) is not None else declaration.body
+    require(len(body) == 1 and isinstance(body[0], ast.Return), declaration, message)
+    value = body[0].value
+    require(isinstance(value, ast.UnaryOp) and isinstance(value.op, ast.Not) and
+            isinstance(value.operand, ast.Subscript) and named(value.operand.value, args.args[0].arg) and
+            isinstance(value.operand.slice, ast.Constant) and type(value.operand.slice.value) is int and value.operand.slice.value == 0,
+            body[0], message)
+    symbol(declaration.name, declaration, RESERVED)
+    return declaration.name
+
+
+def retains_loops(kernel):
     require(len(kernel.decorator_list) == 1, kernel, "Use one @pulse.kernel decorator.")
     decorator = kernel.decorator_list[0]
-    require(attribute(decorator, "pulse", "kernel") or
-            (isinstance(decorator, ast.Call) and attribute(decorator.func, "pulse", "kernel") and not decorator.args and
-             len(decorator.keywords) == 1 and decorator.keywords[0].arg == "schedule" and
-             isinstance(decorator.keywords[0].value, ast.Constant) and decorator.keywords[0].value.value == "asap"),
-            decorator, "Use @pulse.kernel or @pulse.kernel(schedule='asap').")
-    qudits, bindings, reserved = parameters(kernel, len(device["layout"]))
+    if attribute(decorator, "pulse", "kernel"):
+        return False
+    message = "Use @pulse.kernel with an ASAP schedule and optionally unroll_threshold=0."
+    require(isinstance(decorator, ast.Call) and attribute(decorator.func, "pulse", "kernel") and not decorator.args,
+            decorator, message)
+    keywords = {keyword.arg: keyword.value for keyword in decorator.keywords}
+    require(keywords and len(keywords) == len(decorator.keywords) and not keywords.keys() - {"schedule", "unroll_threshold"},
+            decorator, message)
+    schedule = keywords.get("schedule")
+    require(schedule is None or isinstance(schedule, ast.Constant) and schedule.value == "asap", decorator, message)
+    unroll = keywords.get("unroll_threshold")
+    require(unroll is None or isinstance(unroll, ast.Constant) and type(unroll.value) is int and unroll.value == 0,
+            decorator, message)
+    return unroll is not None
+
+
+def program(source, path):
+    tree = ast.parse(source, filename=path)
+    body = tree.body[1:] if ast.get_docstring(tree) is not None else tree.body
+    require(len(body) >= 2 and isinstance(body[0], ast.Import) and
+            [(item.name, item.asname) for item in body[0].names] == [("cudaq_pulse", "pulse")] and
+            isinstance(body[-1], ast.FunctionDef), tree,
+            "Start with 'import cudaq_pulse as pulse', then define one pulse kernel.")
+    declarations = body[1:-1]
+    inverter = bit_inverter(declarations.pop()) if declarations and isinstance(declarations[-1], ast.FunctionDef) else None
+    imported_names = set()
+    for declaration in declarations:
+        require(isinstance(declaration, ast.ImportFrom) and declaration.level == 0 and
+                re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]{0,127}", declaration.module or ""), declaration,
+                "Use 'from module import CONSTANT' for saved calibration files before the optional bit inverter and kernel.")
+        root = declaration.module.split(".")[0]
+        require(root != "cudaq_pulse" and root not in sys.stdlib_module_names, declaration,
+                "Import calibration constants from a workspace module with a distinct name.")
+        for item in declaration.names:
+            local_name = item.asname or item.name
+            symbol(item.name, declaration, RESERVED)
+            symbol(local_name, declaration, RESERVED | imported_names | {inverter})
+            imported_names.add(local_name)
+    require(len({item.module for item in declarations}) <= 8 and len(imported_names) <= 32, tree,
+            "Use up to eight saved calibration modules and 32 imported constants.")
+    return tree, body[-1], inverter, declarations
+
+
+def workspace_imports(source, path):
+    try:
+        _, _, _, imports = program(source, path)
+        return json.dumps({"modules": list(dict.fromkeys(item.module for item in imports))})
+    except SyntaxError as reason:
+        return json.dumps({"error": f"Line {reason.lineno or 1}. {reason.msg}"})
+    except ValueError as reason:
+        return json.dumps({"error": str(reason)})
+
+
+def calibration_module(name, path, source):
+    module = types.ModuleType(name)
+    module.__file__ = path
+    try:
+        tree = ast.parse(source, filename=path)
+        body = tree.body[1:] if ast.get_docstring(tree) is not None else tree.body
+        for statement in body:
+            require(isinstance(statement, ast.Assign) and len(statement.targets) == 1 and
+                    isinstance(statement.targets[0], ast.Name), statement,
+                    "Use numeric calibration assignments such as GAIN = 1.25.")
+            key = statement.targets[0].id
+            symbol(key, statement, RESERVED | module.__dict__.keys())
+            module.__dict__[key] = number(statement.value, {}, 1e12, "the calibration constant")
+    except SyntaxError as reason:
+        raise ValueError(f"{path}. Line {reason.lineno or 1}. {reason.msg}") from reason
+    except ValueError as reason:
+        raise ValueError(f"{path}. {reason}") from reason
+    return module
+
+
+@contextmanager
+def staged_imports(imports, workspace):
+    modules, constants = {}, {}
+    for declaration in imports:
+        name = declaration.module
+        if name not in modules:
+            require(name in workspace, declaration, f"Save the Python calibration module {name!r} in this workspace.")
+            require(name not in sys.modules, declaration, f"Choose a distinct name for the calibration module {name!r}.")
+            file = workspace[name]
+            modules[name] = calibration_module(name, file["path"], file["source"])
+        module = modules[name]
+        for item in declaration.names:
+            value = getattr(module, item.name, None)
+            require(type(value) in (int, float), declaration, f"{module.__file__} must define {item.name!r}.")
+            constants[item.asname or item.name] = value
+    sys.modules.update(modules)
+    try:
+        yield constants
+    finally:
+        for name in modules:
+            del sys.modules[name]
+
+
+def validate(tree, kernel, inverter, device, constants):
+    symbol(kernel.name, kernel, RESERVED | {inverter} | constants.keys())
+    retained = retains_loops(kernel)
+    qudits, bindings, reserved = parameters(kernel, len(device["layout"]), inverter, constants)
+    numbers = constants | bindings
     statements = kernel.body[1:] if ast.get_docstring(kernel) is not None else kernel.body
-    ports, readouts, statements = line_allocations(statements, qudits, bindings, reserved, device)
-    body, measurement, measurement_events, measurement_cycles = terminal_measurement(
-        statements, readouts, bindings, reserved | bindings.keys() | ports | readouts)
-    driven, events, cycles = sequence(body, ports, bindings, readouts)
-    require(driven == ports, kernel, "Add a drive on each declared line.")
-    require(events + measurement_events <= 256 and cycles + measurement_cycles <= 65536,
-            kernel, "Use at most 256 expanded operations and 65,536 cycles.")
-    return tree, kernel.name, bindings, measurement
+    ports, readouts, flux_ports, statements = line_allocations(statements, qudits, numbers, reserved, device)
+    reserved = reserved | bindings.keys() | ports | readouts | flux_ports
+    durations = dict.fromkeys(bindings, False)
+    measurement_loop = bool(readouts and statements and isinstance(statements[-1], ast.For))
+    if measurement_loop:
+        driven, measurement, events, cycles = retained_reset(
+            statements, ports, readouts, numbers, reserved, inverter, retained)
+    else:
+        body, measurement, measurement_events, measurement_cycles = terminal_measurement(
+            statements, ports, readouts, numbers, reserved, inverter)
+        driven, events, cycles = sequence(body, ports, numbers, readouts, flux_ports=flux_ports, durations=durations)
+        events += measurement_events
+        cycles += measurement_cycles
+    require(driven == ports | flux_ports and driven, kernel, "Add a drive on each declared line.")
+    require(events <= 256 and cycles <= 65536, kernel, "Use at most 256 expanded operations and 65,536 cycles.")
+    return bindings, measurement, measurement_loop, [name for name, used in durations.items() if used]
 
 
 def identity_keys(mapping, first, second):
@@ -347,10 +671,27 @@ def install_frontend_bridge():
     sys.modules[native.__name__] = native
 
 
-def capture(source, device_text=None):
+def registered_reply(builder, namespace, inverter):
+    if inverter is None:
+        if builder.classical:
+            raise ValueError("Use the native Lab for unregistered classical replies.")
+        return {}
+    if len(builder.classical) != 1:
+        raise ValueError("The SDK recording must declare exactly one supported bit reply.")
+    declaration = builder.classical[0]
+    # Use the SDK's specialized callable name, including its instantiated bit width.
+    if (declaration.implementation is not namespace[inverter].implementation or
+            [arg.descriptor for arg in declaration.args] != ["bits:1"] or
+            [result.descriptor for result in declaration.results] != ["bits:1"] or declaration.max_latency_ns != 0):
+        raise ValueError("The SDK recording does not match the registered one-bit inversion.")
+    return {declaration.name: {"kind": "not_bit"}}
+
+
+def capture(source, device_text=None, workspace_text=None, source_path="<Pulse Lab editor>"):
     try:
-        device = independent_device(device_text)
-        tree, name, bindings, measurement = validate(source, device)
+        device = browser_device(device_text)
+        tree, declaration, inverter, imports = program(source, source_path)
+        workspace = json.loads(workspace_text) if workspace_text else {}
         install_frontend_bridge()
         import cudaq_pulse as pulse
         from cudaq_pulse.kernel.bytecode_bridge import _trace_kernel_with_builder
@@ -358,19 +699,32 @@ def capture(source, device_text=None):
         from cudaq_pulse.kernel.packed_ir_builder import PackedIRBuilder
 
         # Emit the user's original code using CPython and the SDK's own recorder.
-        namespace = {"__name__": "pulse_lab_editor"}
-        exec(compile(tree, "<Pulse Lab editor>", "exec"), namespace)
-        handle = types.SimpleNamespace(fingerprint="pulse-lab-browser-independent-carriers")
+        namespace = {"__name__": "pulse_lab_editor", "__file__": source_path}
+        name = declaration.name
+        with staged_imports(imports, workspace) as constants:
+            bindings, measurement, measurement_loop, durations = validate(tree, declaration, inverter, device, constants)
+            exec(compile(tree, source_path, "exec"), namespace)
+        handle = types.SimpleNamespace(fingerprint="pulse-lab-browser-transmons")
         qudits = tuple(pulse.Qudit(handle, physical, logical) for logical, physical in enumerate(device["layout"]))
         builder = PackedIRBuilder(name=name, clock_ghz=device["clock"])
-        builder.unroll_threshold = 8
+        if flux := device.get("flux"):
+            from cudaq_pulse.controller import CouplingLine
+
+            # Give the SDK recorder its clock and line facts without constructing a native controller.
+            controller = types.SimpleNamespace(
+                coupling_lines=(CouplingLine(**flux["line"]),), cycles_per_timestep=1, sample_rate_ghz=None,
+                max_fine_delay_ns=0, alignment_tolerance_cycles=0, space_updates=False)
+            builder.machine = types.SimpleNamespace(controller=controller, _system=None)
+        kernel = namespace[name]
+        builder.unroll_threshold = 8 if kernel.unroll_threshold is None else kernel.unroll_threshold
         params = tuple(Parameter(param, index, "f64") for index, param in enumerate(bindings))
-        _trace_kernel_with_builder(namespace[name].__wrapped__, builder, (*qudits, *params))
+        _trace_kernel_with_builder(kernel.__wrapped__, builder, (*qudits, *params))
         words = builder.get_buffer()
         if builder.qudit_count != len(qudits) or not 0 < len(words) <= 16384:
             raise ValueError("The browser recording must match the selected carriers and contain at most 16,384 packed words.")
         return json.dumps({"name": name, "parameters": bindings, "words": list(map(str, words)), "device": device,
-                           "measurement": measurement})
+                           "measurement": measurement, "measurement_loop": measurement_loop, "durations": durations,
+                           "handlers": registered_reply(builder, namespace, inverter)})
     except SyntaxError as reason:
         return json.dumps({"error": f"Line {reason.lineno or 1}. {reason.msg}"})
     except Exception as reason:

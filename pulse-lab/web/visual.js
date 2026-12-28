@@ -2627,7 +2627,9 @@ export function installVisualEditor(root, hooks) {
     const request = ++generationRequest;
     const program = state.program;
     const activeKey = key();
-    if (!passive && state.preview && state.previewKey === activeKey) {
+    const hasCurrentPreview = state.preview && state.previewKey === activeKey;
+    const openedBeforeGeneration = embedded && (outputDisclosure.open || hasCurrentPreview);
+    if (!passive && hasCurrentPreview) {
       state.outputTab = "source";
       renderOutput();
       revealOutput();
@@ -2652,7 +2654,9 @@ export function installVisualEditor(root, hooks) {
     state.outputTab = "source";
     if (!passive) report("Generated source for " + state.language + ".");
     renderOutput();
-    if (!passive && request === generationRequest && state.program === program && key() === activeKey) revealOutput();
+    if (!passive && !openedBeforeGeneration && request === generationRequest && state.program === program && key() === activeKey) {
+      revealOutput();
+    }
   }
 
   async function saveProgram() {
@@ -2886,7 +2890,7 @@ export function installVisualEditor(root, hooks) {
     }
   }
 
-  async function open(path, {force = false, snapshot = null, operation = null, run = null} = {}) {
+  async function open(path, {force = false, snapshot = null, operation = null, run = null, current} = {}) {
     const request = ++openRequest;
     if (!snapshot && !state.snapshot && state.saved?.path === path && !force) { render(); return; }
     if (state.dirty && !window.confirm("Discard unsaved visual program edits?")) return;
@@ -2896,7 +2900,7 @@ export function installVisualEditor(root, hooks) {
     const capturedSource = snapshot && saved.source
       ? await rpc("read_snapshot_file", {id: snapshot, path: saved.source})
       : null;
-    if (request !== openRequest) return;
+    if (request !== openRequest || (current && !current())) return;
     if (state.dirty && JSON.stringify(state.program) !== previousProgram) {
       report("The graph changed while opening another program. Save your edits before switching.", true);
       return;

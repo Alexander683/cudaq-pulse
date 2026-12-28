@@ -19,6 +19,7 @@ def main():
     parser.add_argument("--engine-install", type=Path, required=True, help="CudaqPulseCAPI install prefix")
     parser.add_argument("--electronics-install", type=Path, help="Control electronics WebAssembly install prefix")
     parser.add_argument("--python-runtime", type=Path, help="Optional prepared browser Python runtime")
+    parser.add_argument("--rust-runtime", type=Path, help="Optional prepared browser Rust source runtime")
     parser.add_argument("--docs-html", type=Path, required=True, help="Root of the Pages artifact")
     parser.add_argument("--console", type=Path, default=APP / "console", help="Console source with npm dependencies installed")
     parser.add_argument("--notices", type=Path, help="Engine notices directory when stored outside the install prefix")
@@ -43,6 +44,7 @@ def main():
             "--base", "/cudaq-pulse/pulse-lab/", "--console", str(args.console), "--notices", str(notices),
             *(["--electronics", str(electronics / "lib")] if electronics else []),
             *(["--python-runtime", str(args.python_runtime.resolve(strict=True))] if args.python_runtime else []),
+            *(["--rust-runtime", str(args.rust_runtime.resolve(strict=True))] if args.rust_runtime else []),
             *(["--require-provenance"] if args.require_provenance else []),
         ], check=True)
         # Builds are staged outside the existing documentation's file tree.

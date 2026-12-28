@@ -20,6 +20,8 @@ import { ExperimentDialog, NewSourceDialog } from "./ProjectAuthoring";
 import type { GeneratedRoutine } from "./authoring";
 import "./compiler.css";
 
+const BrowserRustSourceBuild = import.meta.env.VITE_PULSE_RUST_RUNTIME === "1"
+  ? lazy(() => import("./BrowserRustSourceBuild")) : undefined;
 const BrowserPythonCompile = import.meta.env.VITE_PULSE_PYTHON_RUNTIME === "1"
   ? lazy(() => import("./BrowserPythonCompile")) : undefined;
 const MIN_PANE_WIDTH = 300;
@@ -265,6 +267,11 @@ const CompilerTab = ({ active = true, toolchain, savedRevision }: {
             aria-expanded={filesOpen} aria-controls="compiler-workspace-files" onClick={() => showFiles(open => !open)}>Workspace files</button>
           {!browserRuntime && active && !compiler.snapshot && <RustRecorderBuild path={compiler.path} paths={compiler.paths}
             drafts={compiler.draftPaths} onCreated={compiler.openCreatedSource} onOpen={compiler.selectPath} />}
+          {browserRuntime && BrowserRustSourceBuild && <Suspense fallback={null}>
+            <BrowserRustSourceBuild path={compiler.path} paths={compiler.paths} drafts={compiler.draftPaths}
+              visible={active && !compiler.snapshot} editorSource={sourceText} loading={compiler.loading}
+              onCreated={compiler.openCreatedSource} />
+          </Suspense>}
           {browserRuntime && BrowserPythonCompile && active && !compiler.snapshot && <Suspense fallback={null}>
             <BrowserPythonCompile path={compiler.path} paths={compiler.paths} source={sourceText} loading={compiler.loading}
               onCreated={compiler.openCreatedSource} onOpen={compiler.selectPath} />
@@ -330,7 +337,7 @@ const CompilerTab = ({ active = true, toolchain, savedRevision }: {
                 <div className="min-h-0 flex-1 overflow-auto">
                   <div hidden={!isPulse} className="h-full">
                     {(builderOpened || builderActive) && (
-                      <PulseBuilderFrame source={compiler.path} recipe={compiler.recipe?.path} onDraft={compiler.editGenerated} onCompiled={compiler.loadBuilderResult}
+                      <PulseBuilderFrame contextReady={!compiler.loading} source={compiler.path} recipe={compiler.recipe?.path} onDraft={compiler.editGenerated} onCompiled={compiler.loadBuilderResult}
                         onRegister={generated => setAuthoring({ type: "experiment", source: generated.path, generated })}
                       />
                     )}
