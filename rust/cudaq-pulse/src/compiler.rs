@@ -56,7 +56,9 @@ pub use schedule_usage::{
 pub use scheduled_lines::{ScheduledLine, ScheduledLineComponent};
 pub(crate) use shot::ShotHardware;
 pub use shot::{ShotReset, ShotTiming, ShotTimingOptions};
-pub(crate) use split::{check_total_instructions, has_limits as has_instruction_limits};
+pub(crate) use split::{
+    check_line_instructions, check_total_instructions, has_limits as has_instruction_limits,
+};
 pub use static_cache::{Static, StaticCompileError, StaticKernelCache};
 pub use timings::{CompileReport, CompileTimings};
 

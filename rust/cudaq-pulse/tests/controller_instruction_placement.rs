@@ -162,3 +162,59 @@ fn explicit_condition_readout_limit_matches_python() {
     };
     assert_eq!(check(&placed, Some(&fits)).unwrap().violation_count, 0);
 }
+
+#[kernel]
+fn shared_instructions() -> BuildResult<()> {
+    let mut first = drive_line(&qudit(0)?)?;
+    let mut second = drive_line(&qudit(1)?)?;
+    repeat(0..3, LoopMode::Recorded, {
+        drive(&mut first, square(24, 0.1)?)?;
+        sync(&mut first, &mut second)?;
+        drive(&mut second, square(24, 0.1)?)?;
+        sync(&mut first, &mut second)
+    })
+}
+
+#[test]
+fn explicit_line_instructions_combine_parallel_outputs_like_python() {
+    use cudaq_pulse::controller::Capability;
+
+    let fixtures: Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/controller_instruction_placement.json"
+    ))
+    .unwrap();
+    let group = &fixtures["line_instruction_overrides"];
+    let target = QuantumSystem::from_dict(&group["system"])
+        .unwrap()
+        .target()
+        .unwrap();
+    let placed = compile(
+        &shared_instructions(&target).unwrap(),
+        &CompileOptions {
+            schedule: Schedule::Asap,
+            passes: &[],
+            ..CompileOptions::default()
+        },
+    )
+    .unwrap()
+    .lower(&[])
+    .unwrap();
+    for case in group["cases"].as_object().unwrap().values() {
+        let mut override_system = group["system"].clone();
+        override_system["control_system"]["controllers"][0] = case["controller"].clone();
+        let override_system = QuantumSystem::from_dict(&override_system).unwrap();
+        let configuration = override_system
+            .control_configuration()
+            .unwrap()
+            .controllers()
+            .next()
+            .unwrap();
+        let limits = ControllerLimits {
+            instruction_lines: Some(configuration),
+            supports_loops: configuration.supports_capability(Capability::Loop),
+            ..ControllerLimits::default()
+        };
+        let expected: Vec<String> = serde_json::from_value(case["violations"].clone()).unwrap();
+        assert_eq!(check(&placed, Some(&limits)).unwrap().violations, expected);
+    }
+}

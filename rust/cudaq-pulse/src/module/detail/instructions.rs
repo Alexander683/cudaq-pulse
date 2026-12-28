@@ -34,7 +34,9 @@ pub(crate) enum InstructionKind {
         first: bool,
         end: usize,
     },
-    Global,
+    Global {
+        line: Option<usize>,
+    },
 }
 
 impl Module {
@@ -203,7 +205,11 @@ fn read_events(
                     end,
                 }
             }
-            _ => InstructionKind::Global,
+            _ => InstructionKind::Global {
+                line: usize::try_from(lines[index])
+                    .ok()
+                    .filter(|&line| line < raw.line_count),
+            },
         };
         events.push(InstructionEvent {
             kind,

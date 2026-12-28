@@ -8,7 +8,7 @@ import json
 from pathlib import Path
 
 import cudaq_pulse as pulse
-from cudaq_pulse.controller import ControllerLimitError
+from cudaq_pulse.controller import ControllerLimitError, DriveLine
 from cudaq_pulse.ops import (
     acquire,
     drive,
@@ -121,6 +121,46 @@ def condition_readouts():
     return {"system": data, "violations": list(pulse.controller.check(placed, limits=limited))}
 
 
+@pulse.kernel(unroll_threshold=0)
+def shared_instructions(a, b):
+    first, second = get_drive_line(a), get_drive_line(b)
+    for _ in range(3):
+        drive(first, square(24, 0.1))
+        sync(first, second)
+        drive(second, square(24, 0.1))
+        sync(first, second)
+
+
+def line_instruction_overrides():
+    target = system(pulse.ControlSystem(controllers=[pulse.Controller(drive_lines=[0, 1])]))
+    placed = pulse.compile(
+        shared_instructions, quantum_system=target, schedule="asap", passes=()
+    ).lower(*target.qudits)
+    cases = {}
+    for name, controller in (
+        (
+            "own_capacity",
+            pulse.Controller(
+                drive_lines=[DriveLine([0, 1], max_instructions=17)],
+                supports=("play", "wait", "sync"),
+                max_line_instructions={"drive": 24},
+            ),
+        ),
+        (
+            "role_capacity",
+            pulse.Controller(drive_lines=[DriveLine([0, 1])], max_line_instructions={"drive": 5}),
+        ),
+    ):
+        control = pulse.ControlSystem(controllers=[controller])
+        cases[name] = {
+            "controller": system(control).as_dict()["control_system"]["controllers"][0],
+            "violations": list(pulse.controller.check(placed, limits=controller)),
+        }
+    data = target.as_dict()
+    data.pop("written_by", None)
+    return {"system": data, "cases": cases}
+
+
 def fixture():
     slow = [
         capability for capability in pulse.Capability if capability is not pulse.Capability.LOOP
@@ -144,6 +184,7 @@ def fixture():
         "probe": record(probed, system(probe_box, 1), (2,)),
         "coupling": record(coupled, coupling_box, (2,)),
         "condition_readouts": condition_readouts(),
+        "line_instruction_overrides": line_instruction_overrides(),
     }
 
 

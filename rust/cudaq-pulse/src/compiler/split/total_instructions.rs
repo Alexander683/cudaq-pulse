@@ -156,7 +156,7 @@ fn participants(
                     controllers,
                 ),
             },
-            InstructionKind::Global => used.clone(),
+            InstructionKind::Global { .. } => used.clone(),
             InstructionKind::Loop { .. } => Owners::new(),
         })
         .collect())

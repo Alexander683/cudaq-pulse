@@ -4,6 +4,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     f64::consts::TAU,
+    ops::Range,
     sync::Arc,
 };
 
@@ -13,10 +14,12 @@ use super::backend_limits::{
     InstructionBudget, PhysicalLine, backend_budget, has_instruction_limits, physical_limit,
 };
 use crate::{
-    Error, Scheduled,
+    Error, Module, Scheduled,
     backends::{Backend, FlatProgram},
     controller::{ProgramCut, Shot, ShotTones},
     export::{ControllerEvent, ControllerProgram, EventKind, ExportOptions, LineRole},
+    module::{InstructionEvent, InstructionKind},
+    system::ControllerConfiguration,
 };
 
 mod total_instructions;
@@ -356,45 +359,140 @@ fn instruction_budget(
                 .or_insert((physical_line, LineCount::default()));
             count.add(played);
         }
+        let prefix = (controllers.len() > 1).then(|| row["name"].as_str().unwrap_or("controller"));
         for (line, played) in physical.into_values() {
-            let count = if runs_loops {
-                played.held
-            } else {
-                played.total
-            };
-            budget.least = budget.least.max(count.div_ceil(line.limit));
-            if count > line.limit {
-                let context = if runs_loops {
-                    ", a rolled loop's body counted once"
-                } else {
-                    ""
-                };
-                let prefix = if controllers.len() > 1 {
-                    format!("{}: ", row["name"].as_str().unwrap_or("controller"))
-                } else {
-                    String::new()
-                };
-                let mut violation = format!(
-                    "{prefix}{}: {count} instructions{context}; the line holds at most {}",
-                    line.label(),
-                    line.limit
-                );
-                if !runs_loops
-                    && let Some((trips, each)) = played
-                        .rounds
-                        .into_values()
-                        .max_by_key(|&(trips, each)| trips.saturating_mul(each))
-                    && each != 0
-                {
-                    let fixed = played.total.saturating_sub(trips.saturating_mul(each));
-                    let fit = line.limit.saturating_sub(fixed) / each;
-                    violation.push_str(&format!(". It does not support 'loop', so the loop of {trips} rounds is unrolled for it: {each} per round on this line; at most {fit} rounds fit"));
-                }
-                budget.violations.push(violation);
-            }
+            include_line_budget(&mut budget, line, played, runs_loops, prefix);
         }
     }
     Ok((program, budget))
+}
+
+pub(crate) fn check_line_instructions(
+    module: &Module,
+    configuration: ControllerConfiguration<'_>,
+    runs_loops: bool,
+) -> Result<Vec<String>, Error> {
+    let limits = configuration.as_dict();
+    if !has_instruction_limits(&limits) {
+        return Ok(Vec::new());
+    }
+    let events = module.instruction_events()?;
+    let mut counts = BTreeMap::new();
+    count_instruction_events(&events, 0..events.len(), 1, true, None, &mut counts);
+    let mut outputs = Vec::new();
+    let mut indices = BTreeMap::new();
+    for (index, line) in module.allocated_lines()?.into_iter().enumerate() {
+        let role = match line.role {
+            LineRole::Drive => "drive",
+            LineRole::Readout => "readout",
+            LineRole::Coupling => "coupling",
+        };
+        if let Some(played) = counts.get(&index)
+            && let Some(output) = physical_limit(role, &line.qudits, &limits)
+        {
+            let position = *indices.entry((role, output.index)).or_insert_with(|| {
+                outputs.push((output, LineCount::default()));
+                outputs.len() - 1
+            });
+            outputs[position].1.add(played);
+        }
+    }
+    let mut budget = InstructionBudget::default();
+    for (line, played) in outputs {
+        include_line_budget(&mut budget, line, played, runs_loops, None);
+    }
+    Ok(budget.violations)
+}
+
+fn include_line_budget(
+    budget: &mut InstructionBudget,
+    line: PhysicalLine<'_>,
+    played: LineCount,
+    runs_loops: bool,
+    controller: Option<&str>,
+) {
+    let count = if runs_loops {
+        played.held
+    } else {
+        played.total
+    };
+    budget.least = budget.least.max(count.div_ceil(line.limit));
+    if count <= line.limit {
+        return;
+    }
+    let context = if runs_loops {
+        ", a rolled loop's body counted once"
+    } else {
+        ""
+    };
+    let prefix = controller.map_or_else(String::new, |name| format!("{name}: "));
+    let mut violation = format!(
+        "{prefix}{}: {count} instructions{context}; the line holds at most {}",
+        line.label(),
+        line.limit,
+    );
+    if !runs_loops
+        && let Some((trips, each)) = played
+            .rounds
+            .into_values()
+            .max_by_key(|&(trips, each)| trips.saturating_mul(each))
+        && each != 0
+    {
+        let fixed = played.total.saturating_sub(trips.saturating_mul(each));
+        let fit = line.limit.saturating_sub(fixed) / each;
+        violation.push_str(&format!(". It does not support 'loop', so the loop of {trips} rounds is unrolled for it: {each} per round on this line; at most {fit} rounds fit"));
+    }
+    budget.violations.push(violation);
+}
+
+fn count_instruction_events(
+    events: &[InstructionEvent],
+    range: Range<usize>,
+    repeats: u64,
+    first: bool,
+    outer: Option<(usize, u64)>,
+    counts: &mut BTreeMap<usize, LineCount>,
+) {
+    let mut index = range.start;
+    while index < range.end {
+        let event = &events[index];
+        let lines = match &event.kind {
+            InstructionKind::Loop {
+                trips,
+                first: begins_at_zero,
+                end,
+            } => {
+                if *trips != 0 {
+                    count_instruction_events(
+                        events,
+                        index + 1..*end,
+                        repeats.saturating_mul(*trips),
+                        first && *begins_at_zero && event.first_iteration,
+                        outer.or(Some((index, *trips))),
+                        counts,
+                    );
+                }
+                index = *end;
+                continue;
+            }
+            InstructionKind::Line { line, .. } => std::slice::from_ref(line),
+            InstructionKind::Sync(lines) => lines.as_slice(),
+            InstructionKind::Global { line } => line.as_slice(),
+            InstructionKind::Submit { .. } | InstructionKind::Answer { .. } => &[],
+        };
+        for &line in lines {
+            let count = counts.entry(line).or_default();
+            count.total = count.total.saturating_add(repeats);
+            count.held = count
+                .held
+                .saturating_add(u64::from(first && event.first_iteration));
+            if let Some((loop_, trips)) = outer {
+                let (_, each) = count.rounds.entry(loop_).or_insert((trips, 0));
+                *each = each.saturating_add(repeats / trips);
+            }
+        }
+        index += 1;
+    }
 }
 
 pub(super) fn instruction_violations(scheduled: &Scheduled) -> Result<Vec<String>, Error> {
