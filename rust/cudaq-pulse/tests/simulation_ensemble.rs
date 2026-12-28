@@ -864,6 +864,178 @@ fn bare_simulation_target_dynamics_matches_python() {
     }
 }
 
+#[test]
+fn transition_resolved_decay_matches_python() {
+    use cudaq_pulse::system::QuantumSystem;
+
+    let fixture: TargetDynamicsFixture = serde_json::from_str(include_str!(
+        "../../../tests/parity/simulation_target_dynamics.json"
+    ))
+    .unwrap();
+    #[kernel]
+    fn wait_for_decay() -> BuildResult<()> {
+        let carrier = qudit(0)?;
+        let mut line = drive_line(&carrier)?;
+        wait(&mut line, 32)
+    }
+    let state = [
+        Complex64::new(0.5, 0.0),
+        Complex64::new(0.0, 0.5),
+        Complex64::new(-0.5, 0.0),
+        Complex64::new(0.0, -0.5),
+    ];
+    let uniform = 1.0 / 3.0_f64.sqrt();
+    let truncated = [
+        Complex64::new(uniform, 0.0),
+        Complex64::new(0.0, uniform),
+        Complex64::new(-uniform, 0.0),
+    ];
+    for (name, system, state, levels) in [
+        ("chain", "chain", state.as_slice(), &[][..]),
+        ("clique", "clique", state.as_slice(), &[][..]),
+        ("disconnected", "disconnected", state.as_slice(), &[][..]),
+        ("truncated_chain", "chain", truncated.as_slice(), &[3][..]),
+    ] {
+        let target = QuantumSystem::from_dict(&fixture.systems[system])
+            .unwrap()
+            .target()
+            .unwrap();
+        let program = compile(
+            &wait_for_decay(&target).unwrap(),
+            &CompileOptions::default(),
+        )
+        .unwrap()
+        .lower(&[])
+        .unwrap();
+        let result = simulate(
+            &program,
+            &SimOptions {
+                program: CpuProgramOptions {
+                    level_counts: levels,
+                    ..CpuProgramOptions::default()
+                },
+                initial_state_vector: Some(state),
+                dt_ns: Some(0.005),
+                ..SimOptions::default()
+            },
+        )
+        .unwrap_or_else(|error| panic!("{name}: {error}"));
+        let case = &fixture.cases[name];
+        assert_eq!(result.qudits, case.qudits, "{name}");
+        check_simulation_options(&result, &case.options);
+    }
+}
+
+#[test]
+fn partial_dressed_layout_dynamics_match_python() {
+    use cudaq_pulse::system::QuantumSystem;
+
+    let fixture: TargetDynamicsFixture = serde_json::from_str(include_str!(
+        "../../../tests/parity/simulation_target_dynamics.json"
+    ))
+    .unwrap();
+    let target = QuantumSystem::from_dict(&fixture.systems["mixed_layout"])
+        .unwrap()
+        .target()
+        .unwrap();
+    #[kernel]
+    fn wait_pair() -> BuildResult<()> {
+        let high = qudit(1)?;
+        let low = qudit(0)?;
+        let mut high_line = drive_line(&high)?;
+        let mut low_line = drive_line(&low)?;
+        wait(&mut high_line, 32)?;
+        wait(&mut low_line, 32)
+    }
+    #[kernel]
+    fn wait_triple() -> BuildResult<()> {
+        let high = qudit(2)?;
+        let middle = qudit(1)?;
+        let low = qudit(0)?;
+        let mut high_line = drive_line(&high)?;
+        let mut middle_line = drive_line(&middle)?;
+        let mut low_line = drive_line(&low)?;
+        wait(&mut high_line, 32)?;
+        wait(&mut middle_line, 32)?;
+        wait(&mut low_line, 32)
+    }
+    let compile_options = CompileOptions::default();
+    let pair = compile(&wait_pair(&target).unwrap(), &compile_options)
+        .unwrap()
+        .lower(&[])
+        .unwrap();
+    let triple = compile(&wait_triple(&target).unwrap(), &compile_options)
+        .unwrap()
+        .lower(&[])
+        .unwrap();
+    let zero = Complex64::default();
+    let pair_state = [
+        Complex64::new(0.5, 0.0),
+        Complex64::new(0.0, 0.5),
+        Complex64::new(-0.5, 0.0),
+        Complex64::new(0.0, 0.5),
+    ];
+    let uniform = 1.0 / 3.0_f64.sqrt();
+    let qutrit_state = [
+        Complex64::new(uniform, 0.0),
+        zero,
+        Complex64::new(0.0, uniform),
+        zero,
+        zero,
+        zero,
+        Complex64::new(-uniform, 0.0),
+        zero,
+        zero,
+    ];
+    let triple_state = [
+        zero,
+        Complex64::new(0.5, 0.0),
+        Complex64::new(0.0, 0.5),
+        Complex64::new(-0.5, 0.0),
+        Complex64::new(0.5, 0.0),
+        zero,
+        zero,
+        zero,
+    ];
+    for (name, program, state, levels) in [
+        (
+            "partial_dressed_pair",
+            &pair,
+            pair_state.as_slice(),
+            &[][..],
+        ),
+        (
+            "partial_dressed_qutrits",
+            &pair,
+            qutrit_state.as_slice(),
+            &[3, 3][..],
+        ),
+        (
+            "partial_dressed_triple",
+            &triple,
+            triple_state.as_slice(),
+            &[][..],
+        ),
+    ] {
+        let result = simulate(
+            program,
+            &SimOptions {
+                program: CpuProgramOptions {
+                    level_counts: levels,
+                    ..CpuProgramOptions::default()
+                },
+                initial_state_vector: Some(state),
+                dt_ns: Some(0.005),
+                ..SimOptions::default()
+            },
+        )
+        .unwrap_or_else(|error| panic!("{name}: {error}"));
+        let case = &fixture.cases[name];
+        assert_eq!(result.qudits, case.qudits, "{name}");
+        check_simulation_options(&result, &case.options);
+    }
+}
+
 #[derive(Deserialize)]
 struct Postselection {
     acceptance: f64,

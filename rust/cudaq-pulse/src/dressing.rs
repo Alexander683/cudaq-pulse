@@ -11,6 +11,13 @@ use std::{
 
 use crate::formatting::PythonFloat;
 
+#[path = "dressing_layout.rs"]
+mod layout;
+
+pub(crate) use layout::{
+    dressed_second_level, project_layout_anharmonicities, project_layout_frequencies,
+};
+
 const PLAIN_JACOBI_LIMIT: usize = 32;
 const HOPS: usize = 3;
 
@@ -245,6 +252,45 @@ impl Eigensystem {
         order.sort_by(|&a, &b| self.values[a].total_cmp(&self.values[b]));
         order
     }
+}
+
+/// Coordinates for the squared Euclidean distances between levels in one
+/// correlated noise block. The first level is the origin.
+pub(crate) fn noise_coordinates(
+    squared_distance: &[Vec<f64>],
+) -> Result<Option<Vec<Vec<f64>>>, SpectrumError> {
+    let n = squared_distance.len();
+    let means: Vec<_> = squared_distance
+        .iter()
+        .map(|row| float_sum(row.iter().copied()) / n as f64)
+        .collect();
+    let mean = float_sum(means.iter().copied()) / n as f64;
+    let scale = squared_distance
+        .iter()
+        .flatten()
+        .copied()
+        .fold(1e-300, f64::max);
+    let mut gram = Matrix::zeros(n)?;
+    for (i, row) in squared_distance.iter().enumerate() {
+        for (j, &distance) in row.iter().enumerate() {
+            gram[(i, j)] = (means[i] + means[j] - mean - distance) * 0.5;
+        }
+    }
+    let eigen = jacobi(gram)?;
+    if eigen.values.iter().any(|&value| value < -1e-9 * scale) {
+        return Ok(None);
+    }
+    let mut coordinates = vec![Vec::new(); n];
+    for (column, &value) in eigen.values.iter().enumerate() {
+        if value > 1e-12 * scale {
+            for (row, points) in coordinates.iter_mut().enumerate() {
+                points.push(
+                    (eigen.vectors[(row, column)] - eigen.vectors[(0, column)]) * value.sqrt(),
+                );
+            }
+        }
+    }
+    Ok(Some(coordinates))
 }
 
 /// Cyclic Jacobi rotations in the same order as the Python system solver.

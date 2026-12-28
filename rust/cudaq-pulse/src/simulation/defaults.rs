@@ -1,10 +1,15 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-use super::{CpuProgramOptions, SimOptions, ensemble::invalid};
+use std::collections::BTreeSet;
+
+use super::{CpuProgramOptions, SimOptions, ensemble::invalid, transition_decay};
 use crate::{
     Error, LineRole, Scheduled, Target,
-    system::{Coupling, ResidualZZ},
+    system::{
+        Coupling, ResidualZZ, dressed_second_level, project_layout_anharmonicities,
+        project_layout_frequencies,
+    },
     target::SimulationInteractions,
 };
 
@@ -40,6 +45,7 @@ pub(super) fn with_simulation_options<T>(
     };
     let mut t1 = infer_t1.then(|| vec![0.0; carrier_slots]);
     let mut t2 = infer_t2.then(|| vec![0.0; carrier_slots]);
+    let mut transition_operators = Vec::new();
     for &carrier in modes {
         let defaults = target.simulation_defaults(carrier).ok_or_else(|| {
             invalid(format!(
@@ -55,6 +61,33 @@ pub(super) fn with_simulation_options<T>(
         if infer_thermal {
             thermal[slot] = defaults.thermal_population;
         }
+        if (infer_t1 || infer_t2)
+            && let Some(fields) = target.simulation_transition_decay(carrier)
+            && !explicit
+                .collapse_operators
+                .iter()
+                .any(|operator| operator.carrier == carrier)
+        {
+            if defaults.thermal_population != 0.0 {
+                return Err(invalid(format!(
+                    "physical carrier {carrier} must state upward transitions instead of a thermal population with transition-resolved decay"
+                )));
+            }
+            transition_operators.extend(transition_decay::operators(
+                carrier,
+                levels[slot],
+                fields,
+                infer_t1,
+                infer_t2,
+                explicit.t1_ns.get(slot).copied().unwrap_or(0.0),
+                explicit
+                    .thermal_populations
+                    .get(slot)
+                    .copied()
+                    .unwrap_or(0.0),
+            )?);
+            continue;
+        }
         if let Some(t1) = &mut t1 {
             t1[slot] = scalar_decay(defaults.t1_ns, "T1", carrier, explicit)?;
         }
@@ -67,6 +100,22 @@ pub(super) fn with_simulation_options<T>(
     } else {
         InferredInteractions::default()
     };
+    let borrowed;
+    let collapse_operators = if transition_operators.is_empty() {
+        explicit.collapse_operators
+    } else {
+        borrowed = explicit
+            .collapse_operators
+            .iter()
+            .copied()
+            .chain(
+                transition_operators
+                    .iter()
+                    .map(|operator| operator.borrowed()),
+            )
+            .collect::<Vec<_>>();
+        &borrowed
+    };
     run(&SimOptions {
         program: CpuProgramOptions {
             modes,
@@ -78,6 +127,7 @@ pub(super) fn with_simulation_options<T>(
             },
             t1_ns: t1.as_deref().unwrap_or(explicit.t1_ns),
             t2_ns: t2.as_deref().unwrap_or(explicit.t2_ns),
+            collapse_operators,
             couplings: inferred_or(&interactions.exchange, explicit.couplings),
             residual_zz: inferred_or(&interactions.residual_zz, explicit.residual_zz),
             qudit_frequency_hz: inferred_or(&interactions.frequencies, explicit.qudit_frequency_hz),
@@ -145,7 +195,7 @@ impl InferredInteractions {
                     .cloned(),
             );
         }
-        if !explicit.couplings.is_empty() || model.exchange.is_empty() {
+        if !explicit.couplings.is_empty() {
             return Ok(inferred);
         }
         for coupling in model
@@ -161,61 +211,195 @@ impl InferredInteractions {
             }
             inferred.exchange.push(coupling.clone());
         }
-        let infer_frequencies = explicit.qudit_frequency_hz.is_empty();
+        let infer_frequencies =
+            explicit.qudit_frequency_hz.is_empty() && !model.exchange.is_empty();
         let infer_anharmonicity =
             explicit.anharmonicity_hz.is_empty() && modes.iter().any(|&id| levels[id as usize] > 2);
-        if infer_frequencies {
-            inferred.frequencies.resize(levels.len(), 0.0);
+        if !infer_frequencies && !infer_anharmonicity {
+            return Ok(inferred);
         }
-        if infer_anharmonicity {
-            inferred.anharmonicity.resize(levels.len(), 0.0);
+        let defaults: Vec<_> = modes
+            .iter()
+            .map(|&carrier| {
+                target
+                    .simulation_defaults(carrier)
+                    .expect("simulation modes were validated against the target")
+            })
+            .collect();
+        let active_levels: Vec<_> = modes
+            .iter()
+            .map(|&id| usize::try_from(levels[id as usize]).unwrap_or(0))
+            .collect();
+        if active_levels.iter().any(|&levels| levels < 2) {
+            return Ok(inferred); // The ensemble reports the invalid level count.
         }
-        for &carrier in modes {
-            let dropped_exchange = model.dressed_frames
-                && model.exchange.iter().any(|pair| {
-                    pair.strength_hz.is_some_and(|strength| strength != 0.0)
-                        && pair.qudits.contains(&carrier)
-                        && !ends_active(pair.qudits)
-                });
-            let kept_exchange = inferred.exchange.iter().any(|pair| {
-                pair.strength_hz.is_some_and(|strength| strength != 0.0)
-                    && pair.qudits.contains(&carrier)
-            });
-            let slot = carrier as usize;
-            if dropped_exchange
-                && kept_exchange
-                && (infer_frequencies || infer_anharmonicity && levels[slot] > 2)
-            {
-                return Err(invalid(format!(
-                    "physical carrier {carrier} has both retained and omitted exchange neighbours in a dressed frame; provide explicit simulation frequencies and anharmonicities"
-                )));
-            }
-            let defaults = target
-                .simulation_defaults(carrier)
-                .expect("simulation modes were validated against the target");
-            if infer_frequencies {
-                inferred.frequencies[slot] = if dropped_exchange {
-                    target.qudit_frequencies_hz()[slot]
-                } else {
+        let mut frequencies: Vec<_> = modes
+            .iter()
+            .zip(&defaults)
+            .map(|(&carrier, defaults)| {
+                if infer_frequencies {
                     defaults.bare_frequency_hz
-                };
+                } else {
+                    explicit
+                        .qudit_frequency_hz
+                        .get(carrier as usize)
+                        .copied()
+                        .unwrap_or(target.qudit_frequencies_hz()[carrier as usize])
+                }
+            })
+            .collect();
+        let mut anharmonicity: Vec<_> = defaults
+            .iter()
+            .map(|defaults| defaults.anharmonicity_hz)
+            .collect();
+        let affected = affected_carriers(model, modes);
+        if !affected.is_empty() {
+            let exchange = indexed_exchange(&inferred.exchange, modes);
+            if infer_frequencies {
+                let dressed: Vec<_> = modes
+                    .iter()
+                    .map(|&id| target.qudit_frequencies_hz()[id as usize])
+                    .collect();
+                project_layout_frequencies(&mut frequencies, &dressed, &exchange)
+                    .map_err(|error| invalid(error.to_string()))?;
             }
             if infer_anharmonicity {
-                inferred.anharmonicity[slot] = if dropped_exchange && levels[slot] > 2 {
-                    target
-                        .line_tones(carrier, LineRole::Drive)
-                        .and_then(|tones| {
-                            let tones = &tones.frequencies_hz;
-                            Some(tones.get(&[1, 2])? - tones.get(&[0, 1])?)
-                        })
-                        .ok_or_else(|| invalid(format!(
-                            "physical carrier {carrier} needs dressed 0–1 and 1–2 tones to infer its anharmonicity"
-                        )))?
-                } else {
-                    defaults.anharmonicity_hz
-                };
+                let desired_levels = modes
+                    .iter()
+                    .zip(&active_levels)
+                    .enumerate()
+                    .filter(|&(_, (&id, &levels))| levels > 2 && affected.contains(&id))
+                    .map(|(mode, (&id, _))| {
+                        target_second_level(target, model, id).map(|energy| (mode, energy))
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                project_layout_anharmonicities(
+                    &frequencies,
+                    &mut anharmonicity,
+                    &active_levels,
+                    &desired_levels,
+                    &exchange,
+                )
+                .map_err(|error| invalid(error.to_string()))?;
             }
+        }
+        if infer_frequencies {
+            inferred.frequencies = indexed_values(modes, frequencies, levels.len());
+        }
+        if infer_anharmonicity {
+            inferred.anharmonicity = indexed_values(modes, anharmonicity, levels.len());
         }
         Ok(inferred)
     }
+}
+
+fn indexed_values(modes: &[i64], values: Vec<f64>, slots: usize) -> Vec<f64> {
+    let mut indexed = vec![0.0; slots];
+    for (&carrier, value) in modes.iter().zip(values) {
+        indexed[carrier as usize] = value;
+    }
+    indexed
+}
+
+fn indexed_exchange(exchange: &[Coupling], modes: &[i64]) -> Vec<(usize, usize, f64)> {
+    exchange
+        .iter()
+        .filter_map(|pair| {
+            let [a, b] = pair.qudits;
+            let strength = pair.strength_hz.filter(|&strength| strength != 0.0)?;
+            Some((
+                modes.binary_search(&a).ok()?,
+                modes.binary_search(&b).ok()?,
+                strength,
+            ))
+        })
+        .collect()
+}
+
+fn affected_carriers(model: &SimulationInteractions, modes: &[i64]) -> BTreeSet<i64> {
+    let mut affected = BTreeSet::new();
+    if !model.dressed_frames {
+        return affected;
+    }
+    let active = |id| modes.binary_search(&id).is_ok();
+    for [a, b] in nonzero_pairs(model) {
+        if active(a) != active(b) {
+            affected.insert(if active(a) { a } else { b });
+        }
+    }
+    loop {
+        let size = affected.len();
+        for [a, b] in nonzero_pairs(model) {
+            if active(a) && active(b) && (affected.contains(&a) || affected.contains(&b)) {
+                affected.extend([a, b]);
+            }
+        }
+        if affected.len() == size {
+            return affected;
+        }
+    }
+}
+
+fn nonzero_pairs(model: &SimulationInteractions) -> impl Iterator<Item = [i64; 2]> + '_ {
+    model.exchange.iter().filter_map(|pair| {
+        pair.strength_hz
+            .filter(|&strength| strength != 0.0)
+            .map(|_| pair.qudits)
+    })
+}
+
+fn target_second_level(
+    target: &Target,
+    model: &SimulationInteractions,
+    carrier: i64,
+) -> Result<f64, Error> {
+    if let Some(tones) = target.line_tones(carrier, LineRole::Drive)
+        && let Some(&energy) = tones.frequencies_hz.get(&[0, 2])
+    {
+        return Ok(energy);
+    }
+    // The model may default to two levels even when this simulation uses
+    // three. Rebuild the whole-system level from the same local neighbourhood
+    // used by the target's dressed tones.
+    let mut neighbours = BTreeSet::from([carrier]);
+    for _ in 0..3 {
+        let mut next = neighbours.clone();
+        for [a, b] in nonzero_pairs(model) {
+            if neighbours.contains(&a) || neighbours.contains(&b) {
+                next.extend([a, b]);
+            }
+        }
+        if next == neighbours {
+            break;
+        }
+        neighbours = next;
+    }
+    let modes: Vec<_> = neighbours.into_iter().collect();
+    let defaults: Vec<_> = modes
+        .iter()
+        .map(|&id| {
+            target
+                .simulation_defaults(id)
+                .expect("target exchange carriers are known")
+        })
+        .collect();
+    let frequencies: Vec<_> = defaults
+        .iter()
+        .map(|qudit| qudit.bare_frequency_hz)
+        .collect();
+    let anharmonicity: Vec<_> = defaults
+        .iter()
+        .map(|qudit| qudit.anharmonicity_hz)
+        .collect();
+    let levels: Vec<_> = defaults.iter().map(|qudit| qudit.levels).collect();
+    dressed_second_level(
+        modes
+            .binary_search(&carrier)
+            .expect("the source carrier is in its neighbourhood"),
+        &frequencies,
+        &anharmonicity,
+        &levels,
+        &indexed_exchange(&model.exchange, &modes),
+    )
+    .map_err(|error| invalid(error.to_string()))
 }

@@ -162,6 +162,51 @@ def drive_one(q):
     drive(get_drive_line(q), square(32, 0.06))
 
 
+@pulse.kernel
+def wait_on_three_carriers(high, middle, low):
+    wait(get_drive_line(high), 32)
+    wait(get_drive_line(middle), 32)
+    wait(get_drive_line(low), 32)
+
+
+def transition_dynamics_oracle():
+    decay = {(0, 1): 0.4, (1, 0): 0.08, (2, 0): 0.055, (3, 2): 0.04}
+    coherence = {
+        "chain": {(0, 1): 0.05, (1, 2): 0.029, (2, 3): 0.024},
+        "clique": {(0, 1): 0.055, (0, 2): 0.041, (1, 2): 0.03, (2, 3): 0.018},
+        "disconnected": {(1, 2): 0.029},
+    }
+    systems = {
+        name: pulse.quantum_system(
+            name=f"transition-dynamics-{name}",
+            clock_ghz=2.0,
+            qudits={
+                0: PhysicalQudit(
+                    0,
+                    4.0e9,
+                    decay,
+                    pairs,
+                    anharmonicity_hz=-1.2e8,
+                    drive=MicrowaveDrive(amplitude_scale_rad_per_ns=1.0),
+                )
+            },
+            model=TransmonModel(levels={0: 4}),
+        )
+        for name, pairs in coherence.items()
+    }
+    schedules = {name: wait_one.lower(system.qudits[0]) for name, system in systems.items()}
+    state = [0.5, 0.5j, -0.5, -0.5j]
+    results = {
+        name: pulse.simulate(program, initial_state=state, dt_ns=0.005)
+        for name, program in schedules.items()
+    }
+    truncated_state = [1 / math.sqrt(3), 1j / math.sqrt(3), -1 / math.sqrt(3)]
+    results["truncated_chain"] = pulse.simulate(
+        schedules["chain"], levels=3, initial_state=truncated_state, dt_ns=0.005
+    )
+    return systems, results
+
+
 def target_dynamics_oracle():
     def hardware(frames, override=False, spectator=True):
         t1 = [0.0, 0.12, 0.06] if override else [0.08, 0.052, 0.06]
@@ -195,6 +240,28 @@ def target_dynamics_oracle():
             residual_zz=[ResidualZZ((0, 1), rate_hz=0.0 if override else 1.7e6)],
         )
 
+    mixed_layout = pulse.quantum_system(
+        name="partial-dressed-layout",
+        clock_ghz=2.0,
+        frames="dressed",
+        qudits={
+            index: PhysicalQudit(
+                index,
+                hz,
+                0.0,
+                0.0,
+                anharmonicity_hz=-2.1e8,
+                drive=MicrowaveDrive(amplitude_scale_rad_per_ns=1.0),
+            )
+            for index, hz in enumerate((4.0e9, 4.06e9, 4.12e9, 4.19e9))
+        },
+        model=TransmonModel(levels={index: 2 for index in range(4)}),
+        couplings=[
+            Coupling((0, 1), strength_hz=7e6),
+            Coupling((1, 2), strength_hz=9e6),
+            Coupling((2, 3), strength_hz=12e6),
+        ],
+    )
     bare = hardware("bare")
     dressed = hardware("dressed")
     dressed_complete = hardware("dressed", spectator=False)
@@ -204,6 +271,11 @@ def target_dynamics_oracle():
     dressed_pair = wait_on_two_carriers.lower(
         dressed_complete.qudits[1], dressed_complete.qudits[0]
     )
+    partial_pair = wait_on_two_carriers.lower(mixed_layout.qudits[1], mixed_layout.qudits[0])
+    partial_triple = wait_on_three_carriers.lower(
+        mixed_layout.qudits[2], mixed_layout.qudits[1], mixed_layout.qudits[0]
+    )
+    transition_systems, transition_results = transition_dynamics_oracle()
     qubit_state = [math.sqrt(0.4), 1j * math.sqrt(0.6)]
     pair_state = [0.5, 0.5j, -0.5, 0.5j]
     results = {
@@ -218,11 +290,28 @@ def target_dynamics_oracle():
         "dressed_spectators": pulse.simulate(dressed_single, initial_state=qubit_state, dt_ns=0.02),
         "dressed_complete": pulse.simulate(dressed_pair, initial_state=pair_state, dt_ns=0.02),
     }
+    results["partial_dressed_pair"] = pulse.simulate(
+        partial_pair, initial_state=pair_state, dt_ns=0.005
+    )
+    results["partial_dressed_qutrits"] = pulse.simulate(
+        partial_pair,
+        levels=3,
+        initial_state=[1 / math.sqrt(3), 0, 1j / math.sqrt(3), 0, 0, 0, -1 / math.sqrt(3), 0, 0],
+        dt_ns=0.005,
+    )
+    results["partial_dressed_triple"] = pulse.simulate(
+        partial_triple,
+        initial_state=[0, 0.5, 0.5j, -0.5, 0.5, 0, 0, 0],
+        dt_ns=0.005,
+    )
+    results.update(transition_results)
     return {
         "systems": {
             "bare": bare.as_dict(),
             "dressed": dressed.as_dict(),
             "dressed_complete": dressed_complete.as_dict(),
+            "mixed_layout": mixed_layout.as_dict(),
+            **{name: system.as_dict() for name, system in transition_systems.items()},
         },
         "cases": {
             name: {"qudits": list(result.qudits), "options": option_case(result)}

@@ -1451,6 +1451,7 @@ impl Sampler {
 /// model, and an unspecified initial state uses its thermal populations.
 /// Typed targets also supply scalar T1 and Ramsey T2*, measured exchange
 /// couplings and static ZZ terms when the corresponding options are empty.
+/// Transition-resolved decay and dephasing use local collapse operators.
 /// Targets loaded from compiler-only JSON supply two levels and zero thermal
 /// population when the document has no quantum-system model data.
 #[doc = include_str!("../python_links/simulate.md")]
