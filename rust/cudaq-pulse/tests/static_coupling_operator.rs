@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
@@ -32,6 +32,20 @@ struct ControlledCases {
     levels: [i64; 2],
     initial: Vec<[f64; 2]>,
     cases: std::collections::BTreeMap<String, Vec<[f64; 2]>>,
+}
+
+#[derive(Deserialize)]
+struct InferredPump {
+    definition: Value,
+    alternate: Value,
+    frequency_hz: f64,
+    followers: [(i64, i64); 2],
+    compile_shape: [[usize; 2]; 1],
+    alternate_shape: [[usize; 2]; 1],
+    initial: Vec<[f64; 2]>,
+    levels: [i64; 2],
+    end_ns: f64,
+    density: Vec<[f64; 2]>,
 }
 
 #[kernel]
@@ -73,6 +87,105 @@ fn controlled_pump() -> BuildResult<()> {
     )?;
     shift_phase(tone, 0.31)?;
     drive_coupling_with_tone(&mut pair, square(40, 0.4)?, tone)
+}
+
+#[kernel]
+fn inferred_pump() -> BuildResult<()> {
+    let a = qudit(0)?;
+    let b = qudit(1)?;
+    let mut pair = coupling_line(&[a, b])?;
+    let tone = coupling_tone(&pair)?;
+    let reused = coupling_tone(&pair)?;
+    shift_phase(reused, 0.31)?;
+    drive_coupling_with_tone(&mut pair, square(40, 0.4)?, tone)
+}
+
+#[test]
+fn inferred_pump_keeps_compiled_frequency_on_a_windowed_alternate_system()
+-> Result<(), Box<dyn std::error::Error>> {
+    let fixture: InferredPump = serde_json::from_str(include_str!(
+        "../../../tests/parity/inferred_coupling_pump.json"
+    ))?;
+    let plain = QuantumSystem::from_dict(&fixture.definition)?;
+    let exchange = plain.target()?.coupling_pump([1, 0])?;
+    assert_eq!(exchange.frequency_hz, 3.93e9);
+    assert_eq!(exchange.followers, [(0, -1), (1, 1)]);
+    let compiled_shapes = Arc::new(Mutex::new(Vec::new()));
+    let compile_observed = compiled_shapes.clone();
+    let system = plain.with_coupling_operator([0, 1], move |input| {
+        let [da, db] = input.levels;
+        let dim = da * db;
+        compile_observed.lock().unwrap().push([dim, dim]);
+        let [a, b] = input.lowering;
+        let mut matrix = rotating_matrix(a, b, dim);
+        for (value, weak) in matrix.iter_mut().zip(a) {
+            value.real += weak.real * 1e-16;
+        }
+        Ok(matrix)
+    })?;
+    let target = system.target()?;
+    let tone = target.coupling_pump([1, 0])?;
+    assert_eq!(tone.frequency_hz, fixture.frequency_hz);
+    assert_eq!(tone.followers, fixture.followers);
+    compiled_shapes.lock().unwrap().clear();
+    let program = compile(&inferred_pump(&target)?, &CompileOptions::default())?.lower(&[])?;
+    assert_eq!(*compiled_shapes.lock().unwrap(), fixture.compile_shape);
+
+    let alternate_shapes = Arc::new(Mutex::new(Vec::new()));
+    let alternate_observed = alternate_shapes.clone();
+    let alternate = QuantumSystem::from_dict(&fixture.alternate)?.with_coupling_operator(
+        [0, 1],
+        move |input| {
+            let [da, db] = input.levels;
+            let dim = da * db;
+            alternate_observed.lock().unwrap().push([dim, dim]);
+            let [a, b] = input.lowering;
+            Ok(product(&product(a, a, dim), &adjoint(b, dim), dim)
+                .into_iter()
+                .map(|z| Complex64::new(0.7 * z.real, 0.7 * z.imaginary))
+                .collect())
+        },
+    )?;
+    let initial: Vec<_> = fixture
+        .initial
+        .iter()
+        .map(|&[re, im]| Complex64::new(re, im))
+        .collect();
+    let result = simulate(
+        &program,
+        &SimOptions {
+            quantum_system: Some(&alternate),
+            program: CpuProgramOptions {
+                level_counts: &fixture.levels,
+                window_ns: Some([0.0, fixture.end_ns]),
+                ..CpuProgramOptions::default()
+            },
+            initial_state_vector: Some(&initial),
+            ..SimOptions::default()
+        },
+    )?;
+    assert_eq!(*compiled_shapes.lock().unwrap(), fixture.compile_shape);
+    assert_eq!(*alternate_shapes.lock().unwrap(), fixture.alternate_shape);
+    compare(result.density.density(), &fixture.density, 2e-6);
+
+    let diagonal = plain.with_coupling_operator([0, 1], |input| {
+        let dim = input.levels.iter().product();
+        let [a, _] = input.lowering;
+        Ok(product(&adjoint(a, dim), a, dim))
+    })?;
+    let failure = diagonal.target()?.coupling_pump([0, 1]).unwrap_err();
+    assert!(failure.to_string().contains("has no tone"));
+
+    let many = plain.with_coupling_operator([0, 1], |input| {
+        let [a, b] = input.lowering;
+        Ok(a.iter()
+            .zip(b)
+            .map(|(a, b)| Complex64::new(a.real + b.real, 0.0))
+            .collect())
+    })?;
+    let failure = many.target()?.coupling_pump([0, 1]).unwrap_err();
+    assert!(failure.to_string().contains("tone is at one frequency"));
+    Ok(())
 }
 
 #[test]

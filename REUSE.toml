@@ -50,6 +50,7 @@ path = [
   "tests/parity/fixtures/controller_unroll*.json",
   "tests/parity/fixtures/frontend_error_classes.json",
   "tests/parity/fixtures/frontend_system_file_diagnostics.json",
+  "tests/parity/inferred_coupling_pump.json",
   "tests/parity/operation_cost.json",
   "tests/parity/simulation_display.json",
   "tests/parity/specialization_warning.json",

@@ -300,7 +300,7 @@ fn matrix(values: &[sys::cqp_complex_f64]) -> sys::cqp_span_complex_f64 {
 }
 
 const MAX_MATRIX_SIZE: usize = (sys::CQP_CPU_MAX_DIMENSION as usize).pow(2);
-const MAX_PROGRAM_DIMENSION: usize = sys::CQP_CPU_PROGRAM_MAX_DIMENSION as usize;
+pub(crate) const MAX_PROGRAM_DIMENSION: usize = sys::CQP_CPU_PROGRAM_MAX_DIMENSION as usize;
 const MAX_TRAJECTORY_DIMENSION: usize = sys::CQP_CPU_TRAJECTORY_MAX_DIMENSION as usize;
 
 pub(crate) unsafe fn evolve_cpu_trajectory(

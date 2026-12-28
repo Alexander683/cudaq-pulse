@@ -100,6 +100,8 @@ pub enum BuildError {
     /// The requested named line does not reach the carrier.
     #[doc = include_str!("../python_links/BuildError/UnknownNamedLine.md")]
     UnknownNamedLine(String),
+    /// A coupling line's target has no single resolved pump tone.
+    CouplingTone(String),
     /// A classical argument has a different element count than its declaration.
     ClassicalArgumentLength {
         /// Name of the compiled function.
@@ -171,7 +173,9 @@ impl fmt::Display for BuildError {
                 f,
                 "the kernel traces more than {limit} operations. Increase max_traced_operations on #[kernel]"
             ),
-            Self::UnknownNamedLine(diagnostic) => f.write_str(diagnostic),
+            Self::UnknownNamedLine(diagnostic) | Self::CouplingTone(diagnostic) => {
+                f.write_str(diagnostic)
+            }
             Self::ClassicalArgumentLength {
                 function,
                 argument,

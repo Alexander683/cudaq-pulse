@@ -10,8 +10,10 @@ import numpy as np
 from tests.parity.make_static_coupling_operator_golden import (
     CONTROLLED_FIXTURE,
     FIXTURE,
+    INFERRED_TONE_FIXTURE,
     capture,
     capture_controlled,
+    capture_inferred_tone,
 )
 
 
@@ -37,4 +39,14 @@ def test_controlled_coupling_operator_fixture_matches_python():
         np.testing.assert_allclose(
             actual["cases"].pop(name), expected["cases"].pop(name), rtol=0.0, atol=2e-10
         )
+    assert actual == expected
+
+
+def test_inferred_coupling_pump_fixture_matches_python():
+    expected = json.loads(INFERRED_TONE_FIXTURE.read_text(encoding="utf-8"))
+    actual = json.loads(json.dumps(capture_inferred_tone()))
+    for result in (actual, expected):
+        result["definition"].pop("written_by", None)
+        result["alternate"].pop("written_by", None)
+    np.testing.assert_allclose(actual.pop("density"), expected.pop("density"), rtol=0.0, atol=2e-10)
     assert actual == expected

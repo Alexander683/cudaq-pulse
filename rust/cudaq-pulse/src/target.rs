@@ -22,6 +22,7 @@ use crate::simulation::SystemReadoutCrosstalk;
 mod drive_line_calibration;
 mod motion;
 mod named_line_diagnostics;
+mod pump;
 
 pub use motion::MoveLineConfiguration;
 
@@ -316,6 +317,7 @@ impl Target {
             || self.calibration_definitions != other.calibration_definitions
             || self.linear_drives != other.linear_drives
             || !self.rabi_responses.same_as(&other.rabi_responses)
+            || !self.has_same_coupling_operators(other)
         {
             return false;
         }

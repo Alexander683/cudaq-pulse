@@ -3,12 +3,8 @@
 
 use std::{f64::consts::TAU, fmt::Write};
 
-use super::{Complex64, MAX_PROGRAM_DIMENSION, ensemble::invalid};
-use crate::{
-    Error, Scheduled,
-    system::{CouplingOperatorInput, CustomCouplingOperator},
-    target::SimulationFrequencyFrame,
-};
+use super::{Complex64, ensemble::invalid};
+use crate::{Error, Scheduled, system::CustomCouplingOperator, target::SimulationFrequencyFrame};
 
 const RAD_PER_NS_PER_HZ: f64 = TAU * 1e-9;
 
@@ -54,36 +50,7 @@ pub(super) fn prepare(
             ))
         })?;
         let dimensions = [a, b].map(|id| levels[id as usize] as usize);
-        let [da, db] = dimensions;
-        let dim = da
-            .checked_mul(db)
-            .filter(|&dim| da >= 2 && db >= 2 && dim <= MAX_PROGRAM_DIMENSION)
-            .ok_or_else(|| {
-                invalid(format!(
-                    "invalid CPU simulation dimensions for {da} and {db} levels"
-                ))
-            })?;
-        let lowering = lowerings(da, db);
-        let where_ = format!("the operator of the coupling of qudits {a} and {b}");
-        let matrix = (operator.evaluate)(CouplingOperatorInput {
-            levels: dimensions,
-            lowering: [&lowering[0], &lowering[1]],
-        })
-        .map_err(|error| invalid(format!("{where_} failed: {error}")))?;
-        if matrix.len() != dim * dim {
-            return Err(invalid(format!(
-                "{where_} gives {} entries; at {da} and {db} levels, it needs a {dim} x {dim} matrix",
-                matrix.len(),
-            )));
-        }
-        if matrix
-            .iter()
-            .any(|z| !z.real.is_finite() || !z.imaginary.is_finite())
-        {
-            return Err(invalid(format!(
-                "{where_} gives a matrix with a non-finite entry at {da} and {db} levels"
-            )));
-        }
+        let matrix = operator.matrix(dimensions)?;
         let frequency = |carrier| {
             frequencies.get(carrier as usize).copied().ok_or_else(|| {
                 invalid(format!(
@@ -139,26 +106,6 @@ fn append_array(attribute: &mut String, values: &[f64]) {
         }
     }
     attribute.push('>');
-}
-
-fn lowerings(da: usize, db: usize) -> [Vec<Complex64>; 2] {
-    let dim = da * db;
-    let mut a = vec![Complex64::default(); dim * dim];
-    let mut b = vec![Complex64::default(); dim * dim];
-    for first in 0..da {
-        for second in 0..db {
-            let column = first * db + second;
-            if first != 0 {
-                let row = column - db;
-                a[row * dim + column].real = (first as f64).sqrt();
-            }
-            if second != 0 {
-                let row = column - 1;
-                b[row * dim + column].real = (second as f64).sqrt();
-            }
-        }
-    }
-    [a, b]
 }
 
 struct PairOperator<'a> {

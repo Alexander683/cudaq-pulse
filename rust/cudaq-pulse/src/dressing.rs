@@ -9,7 +9,7 @@ use std::{
     ops::{Index, IndexMut},
 };
 
-use crate::formatting::PythonFloat;
+use crate::{formatting::PythonFloat, simulation::Complex64};
 
 #[path = "dressing_layout.rs"]
 mod layout;
@@ -252,6 +252,58 @@ impl Eigensystem {
         order.sort_by(|&a, &b| self.values[a].total_cmp(&self.values[b]));
         order
     }
+}
+
+pub(super) fn complex_spectral_norm(
+    values: &[Complex64],
+    rows: usize,
+    columns: usize,
+) -> Result<f64, SpectrumError> {
+    if rows.min(columns) == 1 {
+        return Ok(float_sum(
+            values
+                .iter()
+                .map(|z| z.real * z.real + z.imaginary * z.imaginary),
+        )
+        .sqrt());
+    }
+    // The smaller Gram matrix has the same nonzero singular values
+    // squared. Its real representation repeats the Hermitian eigenvalues.
+    let n = rows.min(columns);
+    let width = rows.max(columns);
+    let at = |r, c| {
+        if rows <= columns {
+            values[r * columns + c]
+        } else {
+            values[c * columns + r]
+        }
+    };
+    let mut gram = Matrix::zeros(2 * n)?;
+    for r in 0..n {
+        for c in r..n {
+            let mut real = FloatSum::default();
+            let mut imaginary = FloatSum::default();
+            for i in 0..width {
+                let (a, b) = (at(r, i), at(c, i));
+                real.add(a.real * b.real + a.imaginary * b.imaginary);
+                imaginary.add(a.imaginary * b.real - a.real * b.imaginary);
+            }
+            let (re, im) = (real.result(), imaginary.result());
+            for base in [0, n] {
+                gram[(base + r, base + c)] = re;
+                gram[(base + c, base + r)] = re;
+            }
+            gram[(r, n + c)] = -im;
+            gram[(n + c, r)] = -im;
+            gram[(c, n + r)] = im;
+            gram[(n + r, c)] = im;
+        }
+    }
+    Ok(jacobi(gram)?
+        .values
+        .into_iter()
+        .fold(0.0_f64, f64::max)
+        .sqrt())
 }
 
 /// Coordinates for the squared Euclidean distances between levels in one

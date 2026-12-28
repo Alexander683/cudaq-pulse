@@ -4,6 +4,7 @@
 """Record Python's custom coupling callback matrices and CPU results."""
 
 import json
+import re
 from pathlib import Path
 
 import cudaq_pulse as pulse
@@ -15,6 +16,7 @@ from tests.physics._sim import PASSES
 
 FIXTURE = Path(__file__).with_name("static_coupling_operator.json")
 CONTROLLED_FIXTURE = Path(__file__).with_name("controlled_coupling_operator.json")
+INFERRED_TONE_FIXTURE = Path(__file__).with_name("inferred_coupling_pump.json")
 
 
 @pulse.kernel
@@ -132,8 +134,72 @@ def capture_controlled():
     }
 
 
+def capture_inferred_tone():
+    compiled_shapes, alternate_shapes = [], []
+
+    def compiled_operator(a, b):
+        compiled_shapes.append(a.shape)
+        # A weak part turns at a different frequency. Its weight is below
+        # the operator's decomposition cutoff.
+        return (0.4 + 0.7j) * (a @ a @ b.conj().T) + 1e-16 * a
+
+    def alternate_operator(a, b):
+        alternate_shapes.append(a.shape)
+        return 0.7 * (a @ a @ b.conj().T)
+
+    frequencies = [4e9, 7.93e9]
+    qudits = {
+        index: PhysicalQudit(index, frequency, 0.0, 0.0, anharmonicity_hz=None)
+        for index, frequency in enumerate(frequencies)
+    }
+    control = Table((-1.0, 0.0, 1.0), (-15e6, 0.0, 15e6))
+    plain = pulse.quantum_system(
+        name="inferred_pump",
+        qudits=qudits,
+        couplings=[Coupling((0, 1), 0.0, control=control)],
+        model=OscillatorModel(levels={0: 3, 1: 2}),
+    )
+    changed = plain.replace(qudits={**qudits, 1: qudits[1].replace(frequency_hz=7.91e9)})
+    system = plain.replace(couplings=[plain.couplings[0].replace(operator=compiled_operator)])
+    alternate = changed.replace(
+        couplings=[changed.couplings[0].replace(operator=alternate_operator)]
+    )
+    program = pulse.compile(driven_pump, quantum_system=system, passes=PASSES).lower(*system.qudits)
+    mlir = program.mlir()
+    tone = re.search(r"pulse.tone (%\w+), %\w+ \{pulse.coupling_tone = array<i64: ([^>]+)>", mlir)
+    assert tone is not None
+    setting = re.search(rf"{tone[1]} = arith.constant ([\deE.+-]+)", mlir)
+    assert setting is not None
+    followers = [int(value) for value in tone[2].split(",")]
+    levels = [4, 2]
+    initial = np.eye(np.prod(levels), dtype=np.complex128)[2]
+    end_ns = 9.5
+    result = pulse.simulate(
+        program,
+        levels=dict(enumerate(levels)),
+        initial_state=initial,
+        quantum_system=alternate,
+        t_end=end_ns * pulse.ns,
+    )
+    return {
+        "definition": plain.as_dict(),
+        "alternate": changed.as_dict(),
+        "frequency_hz": float(setting[1]),
+        "followers": [followers[:2], followers[2:]],
+        "compile_shape": sorted(set(compiled_shapes)),
+        "alternate_shape": sorted(set(alternate_shapes)),
+        "initial": complex_data(initial),
+        "levels": levels,
+        "end_ns": end_ns,
+        "density": complex_data(result.density_matrix),
+    }
+
+
 if __name__ == "__main__":
     FIXTURE.write_text(json.dumps(capture(), indent=2, sort_keys=True) + "\n", encoding="utf-8")
     CONTROLLED_FIXTURE.write_text(
         json.dumps(capture_controlled(), indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
+    INFERRED_TONE_FIXTURE.write_text(
+        json.dumps(capture_inferred_tone(), indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
