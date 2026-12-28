@@ -9,9 +9,11 @@ import type { RecipeFile, RecipeSummary } from "../components/sweeps/sweepData";
 import CarrierGraph from "../components/topology/CarrierGraph";
 import { parseVisualChannels, type HardwareId } from "../components/topology/workspaceHardware";
 import {
-  calibrationForCarrier, calibrationSourcePath, collectDefinitionCalls, parseCalibrationProfile,
+  calibrationForCarrier, calibrationSourcePath, collectDefinitionCalls, parseCalibrationProfile, qubitNumericFields,
   type CalibrationProfile, type DefinitionCall, type GateCalibration, type MlirDefinition,
 } from "./calibrationData";
+import QubitValueChart from "./calibration/QubitValueChart";
+import ShaBadge from "./calibration/ShaBadge";
 import { rpc } from "./rpc";
 import type { Workspace } from "./Workspace";
 
@@ -191,6 +193,11 @@ export default function CalibrationDatabase({ workspace, showExperimentPicker = 
     return { ids: [...new Set(physical.length ? physical : bound)].sort((left, right) => left - right),
       fromCalls: !physical.length && Boolean(bound.length) };
   }, [profile, calls]);
+  const qubitFields = useMemo(() => {
+    if (!loaded?.file || !profile || !ids.length || fromCalls) return [];
+    try { return qubitNumericFields(JSON.parse(loaded.file.text), ids); }
+    catch { return []; }
+  }, [loaded, profile, ids, fromCalls]);
   const [selected, peer] = selection.filter(id => ids.includes(id));
   const visibleSelection = [selected, peer].filter((id): id is number => id !== undefined);
   const carrierCounts = useMemo(() => {
@@ -291,20 +298,25 @@ export default function CalibrationDatabase({ workspace, showExperimentPicker = 
         {loaded?.file && profile && <>
           <dl className={`grid min-w-0 gap-2 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] ${quiet}`}>
             <div><dt>Source</dt><dd className="break-all font-mono text-[var(--text)]">{loaded.file.path}</dd></div>
-            <div><dt>File revision</dt><dd className="break-all font-mono text-[var(--text)]">{loaded.file.revision}</dd></div>
+            <div><dt>File revision</dt><dd><ShaBadge value={loaded.file.revision} /></dd></div>
           </dl>
           {profile.warnings.map(warning => <p key={warning} role="alert" className="text-xs text-amber-400">{warning}</p>)}
           <div className="grid min-w-0 gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)]">
-            {ids.length > 0 ? <CarrierGraph key={loaded.file.revision} carriers={graphCarriers}
-              couplings={graphCouplings} sites={profile.topology.sites}
-              selected={visibleSelection} countByCarrier={carrierCounts} regionLabel="Calibration carrier graph"
-              title={fromCalls ? "Carriers in recipe calls" : "Physical carriers"}
-              onSelect={value => {
-                setSelection(value.filter((id): id is number => typeof id === "number"));
-                setEntry(undefined);
-                setCurveStatus("");
-              }} />
-              : <p className={quiet}>No physical carriers are declared in this source.</p>}
+            <div className="min-w-0 space-y-3">
+              {ids.length > 0 ? <CarrierGraph key={loaded.file.revision} carriers={graphCarriers}
+                couplings={graphCouplings} sites={profile.topology.sites}
+                selected={visibleSelection} countByCarrier={carrierCounts} regionLabel="Calibration carrier graph"
+                title={fromCalls ? "Carriers in recipe calls" : "Physical carriers"}
+                onSelect={value => {
+                  setSelection(value.filter((id): id is number => typeof id === "number"));
+                  setEntry(undefined);
+                  setCurveStatus("");
+                }} />
+                : <p className={quiet}>No physical carriers are declared in this source.</p>}
+              {qubitFields.length > 0 && <QubitValueChart key={`values:${loaded.file.revision}`} fields={qubitFields} ids={ids}
+                selected={peer === undefined ? selected : undefined}
+                onSelect={id => { setSelection([id]); setEntry(undefined); setCurveStatus(""); }} />}
+            </div>
             <div className="min-w-0 space-y-3">
               <p className="text-xs font-semibold" aria-live="polite">{peer !== undefined && selected !== undefined ? `Coupling ${carrierLabel(selected)}–${carrierLabel(peer)}`
                 : selected === undefined ? "All carriers" : `Carrier ${selected}`}</p>

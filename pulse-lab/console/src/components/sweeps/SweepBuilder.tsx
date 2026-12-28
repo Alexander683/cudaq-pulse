@@ -1,11 +1,21 @@
-import { useState, type ReactNode } from "react";
+import { useId, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import LearnButton from "../common/LearnButton";
 import Panel from "../common/Panel";
+import ScrubNumber, { formatScrub } from "../../design/ScrubNumber";
+import { recordChange } from "../../design/history";
+import AxisRuler from "./AxisRuler";
 import { activeRun, type AxisKind, type AxisValue, type Execution, type Recipe, type RecipeFile, type Spacing, type SweepAxis, type SweepRun } from "./sweepData";
 import type { SweepDraft, AxisDraft } from "./sweepDrafts";
+import "./sweeps.css";
 
 type SweepAction = "validate" | "save" | "compile" | "run";
+type AxisField = "name" | "label" | "unit" | "type" | "spacing" | "start" | "stop" | "count" | "values";
+
+const fieldNames: Record<AxisField, string> = {
+  name: "parameter name", label: "display label", unit: "unit", type: "type", spacing: "spacing",
+  start: "start", stop: "stop", count: "points", values: "points",
+};
 
 interface SweepBuilderProps {
   record: RecipeFile;
@@ -30,8 +40,25 @@ interface SweepBuilderProps {
 
 const control = "w-full min-w-0 rounded-md border border-[var(--border)] bg-[var(--panel)] px-2 py-1";
 const field = "grid min-w-0 gap-1";
-const button = "rounded-md border border-[var(--border)] px-2 py-1 text-[var(--muted)] hover:text-[var(--text)] disabled:opacity-50";
+const button = "pl-button";
 const decimal = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i;
+
+function scrubStep(axis: AxisDraft) {
+  if (axis.type === "integer") return 1;
+  const span = Math.abs(Number(axis.stop) - Number(axis.start));
+  if (!Number.isFinite(span) || span === 0) return 0.01;
+  return Math.max(1e-6, 10 ** Math.floor(Math.log10(span)) / 100);
+}
+
+function rulerRange(axis: AxisDraft) {
+  if (axis.spacing === "values" || axis.type === "string" || axis.type === "boolean") return null;
+  if (!decimal.test(axis.start.trim()) || !decimal.test(axis.stop.trim())) return null;
+  const start = Number(axis.start), stop = Number(axis.stop);
+  if (!Number.isFinite(start) || !Number.isFinite(stop)) return null;
+  if (axis.spacing === "log" && (start <= 0 || stop <= 0)) return null;
+  const count = decimal.test(axis.count.trim()) ? Number(axis.count) : NaN;
+  return { start, stop, count: Number.isInteger(count) && count > 0 ? count : null };
+}
 
 function axisDraft(axis: SweepAxis, id: number): AxisDraft {
   return {
@@ -116,6 +143,7 @@ const SweepBuilder = ({
   const conflicted = Boolean(draftAxes && draft?.revision !== record.revision);
   const [editAxis, setEditAxis] = useState(Boolean(draftAxes));
   const [localError, setLocalError] = useState<string | null>(null);
+  const fieldId = useId();
   const points = pointCount(axes);
   const running = activeRun(run);
   const hardware = recipe.backend?.startsWith("hardware:");
@@ -123,9 +151,16 @@ const SweepBuilder = ({
   const completed = run?.completed_points ?? 0;
   const percent = run?.point_count ? Math.round(100 * completed / run.point_count) : 0;
 
-  function update(index: number, fields: Partial<AxisDraft>) {
+  function commit(label: string, next: AxisDraft[], mergeKey?: string) {
     setLocalError(null);
-    onChange(axes.map((axis, position) => position === index ? { ...axis, ...fields } : axis));
+    recordChange(label, axes, next, value => onChange(value), mergeKey);
+  }
+
+  function update(index: number, fields: Partial<AxisDraft>, changed: AxisField) {
+    const axis = axes[index];
+    commit(`edit ${axis.label || axis.name} ${fieldNames[changed]}`,
+      axes.map((item, position) => position === index ? { ...item, ...fields } : item),
+      `sweep:${record.path}:${axis.id}:${changed}`);
   }
 
   function changeType(index: number, type: AxisKind) {
@@ -138,7 +173,7 @@ const SweepBuilder = ({
     } else if (type === "integer" && axis.spacing === "log") {
       typeFields.spacing = "linear";
     }
-    update(index, typeFields);
+    update(index, typeFields, "type");
   }
 
   function addAxis() {
@@ -146,13 +181,12 @@ const SweepBuilder = ({
     let ordinal = axes.length + 1;
     while (names.has("parameter_" + ordinal)) ordinal += 1;
     const id = Math.max(-1, ...axes.map(axis => axis.id)) + 1;
-    setLocalError(null);
-    onChange([...axes, axisDraft({ name: "parameter_" + ordinal, start: 0, stop: 1, count: 2 }, id)]);
+    commit("add sweep axis", [...axes, axisDraft({ name: "parameter_" + ordinal, start: 0, stop: 1, count: 2 }, id)]);
   }
 
   function removeAxis(id: number) {
-    setLocalError(null);
-    onChange(axes.filter(axis => axis.id !== id));
+    const axis = axes.find(item => item.id === id);
+    commit(`remove ${axis?.label || axis?.name || "sweep"} axis`, axes.filter(item => item.id !== id));
   }
 
   function action(next: SweepAction) {
@@ -165,8 +199,8 @@ const SweepBuilder = ({
     }
   }
 
-  const displayOrder = axes.map((_, index) => index);
-  if (displayOrder.length > 1) [displayOrder[0], displayOrder[1]] = [displayOrder[1], displayOrder[0]];
+  const locked = busy || running || conflicted;
+  const runLabel = hardware ? "Review hardware run" : executionOnly ? "Run experiment" : "Run sweep";
 
   return (
     <Panel title={executionOnly ? "Execute experiment" : "Sweep Builder"} actions={executionOnly
@@ -178,7 +212,7 @@ const SweepBuilder = ({
         {compileOnly && <p className="text-[var(--muted)]">Compile this motion capture to inspect its schedule.</p>}
         {executionOnly && !compileOnly && <p className="text-[var(--muted)]">Run uses the saved recipe.{draft && " Your unsaved sweep draft is kept in Calibration."}</p>}
         {conflicted && (
-          <div className="space-y-2 rounded-md border border-amber-500/50 p-3">
+          <div className="sweep-review space-y-2">
             <p role="alert">The saved recipe changed. Review the saved axes and choose how to continue with your draft.</p>
             <details>
               <summary className="cursor-pointer">Review saved axes</summary>
@@ -191,22 +225,24 @@ const SweepBuilder = ({
             }}>Keep draft axes</button>
           </div>
         )}
-        {!executionOnly && displayOrder.map(index => {
-          const axis = axes[index];
+        {!executionOnly && axes.map((axis, index) => {
           const name = axis.label || axis.name || "Sweep parameter";
+          const step = scrubStep(axis);
+          const integer = axis.type === "integer";
+          const range = rulerRange(axis);
           return (
-            <fieldset key={axis.id} disabled={busy || running || conflicted} className="min-w-0 rounded-md border border-[var(--border)] p-3">
+            <fieldset key={axis.id} disabled={locked} className="sweep-axis min-w-0">
               <legend className="max-w-full break-words px-1 font-semibold">{name}{axis.unit ? ` (${axis.unit})` : ""}</legend>
               {editAxis && (
                 <div className="sweep-fields mb-3 gap-3">
                   <label className={field + " col-span-full"}>Parameter name
-                    <input className={control} value={axis.name} onChange={event => update(index, { name: event.target.value })} />
+                    <input className={control} value={axis.name} onChange={event => update(index, { name: event.target.value }, "name")} />
                   </label>
                   <label className={field}>Display label
-                    <input className={control} value={axis.label} onChange={event => update(index, { label: event.target.value })} />
+                    <input className={control} value={axis.label} onChange={event => update(index, { label: event.target.value }, "label")} />
                   </label>
                   <label className={field}>Unit
-                    <input className={control} value={axis.unit} onChange={event => update(index, { unit: event.target.value })} />
+                    <input className={control} value={axis.unit} onChange={event => update(index, { unit: event.target.value }, "unit")} />
                   </label>
                   <label className={field}>Parameter type
                     <select className={control} value={axis.type} onChange={event => changeType(index, event.target.value as AxisKind)}>
@@ -214,7 +250,7 @@ const SweepBuilder = ({
                     </select>
                   </label>
                   <label className={field}>Spacing
-                    <select className={control} value={axis.spacing} onChange={event => update(index, { spacing: event.target.value as Spacing })}>
+                    <select className={control} value={axis.spacing} onChange={event => update(index, { spacing: event.target.value as Spacing }, "spacing")}>
                       <option value="linear" disabled={axis.type === "string" || axis.type === "boolean"}>Linear</option>
                       <option value="log" disabled={axis.type !== "float"}>Logarithmic</option>
                       <option value="values">Explicit</option>
@@ -224,22 +260,34 @@ const SweepBuilder = ({
               )}
               {axis.spacing === "values" ? (
                 <label className={field}>Points (JSON array)
-                  <textarea className={control + " font-mono"} rows={2} value={axis.values} onChange={event => update(index, { values: event.target.value })} />
+                  <textarea className={control + " font-mono"} rows={2} value={axis.values} onChange={event => update(index, { values: event.target.value }, "values")} />
                 </label>
               ) : (
-                <div className="sweep-fields gap-3">
-                  <label className={field}>Start
-                    <input inputMode={axis.type === "integer" ? "numeric" : "decimal"} className={control + " font-mono"} value={axis.start}
-                      onChange={event => update(index, { start: event.target.value })} />
-                  </label>
-                  <label className={field}>Stop
-                    <input inputMode={axis.type === "integer" ? "numeric" : "decimal"} className={control + " font-mono"} value={axis.stop}
-                      onChange={event => update(index, { stop: event.target.value })} />
-                  </label>
-                  <label className={field + " col-span-full"}>Points
-                    <input inputMode="numeric" className={control + " max-w-[5rem] font-mono"}
-                      value={axis.count} onChange={event => update(index, { count: event.target.value })} />
-                  </label>
+                <div className="space-y-2">
+                  <div className="sweep-fields gap-3">
+                    <div className={field}>
+                      <label htmlFor={`${fieldId}-${axis.id}-start`}>Start</label>
+                      <ScrubNumber id={`${fieldId}-${axis.id}-start`} value={axis.start} step={step} integer={integer}
+                        unit={axis.unit || undefined} disabled={locked} inputMode={integer ? "numeric" : "decimal"}
+                        onValueChange={text => update(index, { start: text }, "start")} />
+                    </div>
+                    <div className={field}>
+                      <label htmlFor={`${fieldId}-${axis.id}-stop`}>Stop</label>
+                      <ScrubNumber id={`${fieldId}-${axis.id}-stop`} value={axis.stop} step={step} integer={integer}
+                        unit={axis.unit || undefined} disabled={locked} inputMode={integer ? "numeric" : "decimal"}
+                        onValueChange={text => update(index, { stop: text }, "stop")} />
+                    </div>
+                    <div className={field + " col-span-full"}>
+                      <label htmlFor={`${fieldId}-${axis.id}-count`}>Points</label>
+                      <ScrubNumber id={`${fieldId}-${axis.id}-count`} value={axis.count} step={1} min={1} integer disabled={locked}
+                        className="max-w-[7rem]" onValueChange={text => update(index, { count: text }, "count")} />
+                    </div>
+                  </div>
+                  {range && <AxisRuler name={name} unit={axis.unit} start={range.start} stop={range.stop} count={range.count}
+                    log={axis.spacing === "log"} integer={integer} step={step} disabled={locked}
+                    onChange={(changed, value) => update(index, {
+                      [changed]: axis.spacing === "log" ? String(Number(value.toPrecision(4))) : formatScrub(value, step, integer),
+                    }, changed)} />}
                 </div>
               )}
               {editAxis && <button type="button" className={button + " mt-2"} onClick={() => removeAxis(axis.id)}>Remove axis</button>}
@@ -250,14 +298,14 @@ const SweepBuilder = ({
           <button type="button" className={button} aria-expanded={editAxis} onClick={() => setEditAxis(!editAxis)}>{editAxis ? "Done editing axes" : "Edit axes"}</button>
           {editAxis && <button type="button" className={button} disabled={busy || running || conflicted || axes.length >= 12} onClick={addAxis}>Add axis</button>}
         </div>}
-        <div className="space-y-2 rounded-md border border-[var(--border)] p-3 text-[var(--muted)]">
+        <div className="sweep-summary space-y-2">
           <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1"><span>Total points</span><span className="min-w-0 break-words font-mono text-[var(--text)]">{points?.toLocaleString() ?? "—"}</span></div>
           <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1"><span>Backend</span><span className="min-w-0 break-words text-[var(--text)]">{recipe.backend ?? "simulator"}</span></div>
           <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1"><span>Shots per point</span><span className="min-w-0 break-words font-mono text-[var(--text)]">{recipe.shots ?? 1}</span></div>
           {run && (
             <div className="mt-2 space-y-2 border-t border-[var(--border)] pt-2">
               <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1"><span>{run.status}</span><span className="min-w-0 break-words font-mono text-[var(--text)]">{completed} / {run.point_count} ({percent}%)</span></div>
-              <progress aria-label="Sweep progress" max={Math.max(1, run.point_count)} value={completed} className="block h-2 w-full accent-[var(--accent)]" />
+              <progress aria-label="Sweep progress" max={Math.max(1, run.point_count)} value={completed} className="block w-full" />
               {executionOnly && run.error && !localError && !error && (
                 <p role="alert" className="break-words text-[var(--danger)]">{run.error}</p>
               )}
@@ -267,7 +315,7 @@ const SweepBuilder = ({
           )}
         </div>
         {hardwareReview && (
-          <div className="space-y-2 rounded-md border border-amber-500/50 p-3" role="group" aria-label="Review hardware run">
+          <div className="sweep-review space-y-2" role="group" aria-label="Review hardware run">
             <p className="font-semibold">Review hardware run</p>
             <p className="break-words text-[var(--muted)]">{hardwareReview.backend} · {hardwareReview.target}</p>
             <p>{hardwareReview.point_count} points × {hardwareReview.shots} shots</p>
@@ -282,23 +330,25 @@ const SweepBuilder = ({
             </details>}
             <div className="flex flex-wrap gap-2">
               <button type="button" className={button} onClick={onDismissHardware}>Cancel</button>
-              <button type="button" className="rounded-md bg-amber-500 px-2 py-1 font-bold text-black disabled:opacity-50" disabled={busy}
+              <button type="button" className="pl-button sweep-confirm" disabled={busy}
                 onClick={onConfirmHardware}>Confirm hardware run</button>
             </div>
           </div>
         )}
         {running ? (
-          <button type="button" onClick={onCancel} disabled={busy} className="w-full rounded-md bg-red-600 px-3 py-2 font-bold text-white disabled:opacity-50">Cancel run</button>
+          <button type="button" onClick={onCancel} disabled={busy} className="pl-button sweep-cancel" data-command="cancel-run">Cancel run</button>
         ) : (
           <button type="button" onClick={() => action("run")} disabled={compileOnly || busy || Boolean(draftAxes) || Boolean(hardwareReview)}
-            className="w-full rounded-md bg-[var(--accent)] px-3 py-2 font-bold text-black transition-all hover:brightness-110 disabled:opacity-50">
-            {hardware ? "Review hardware run" : executionOnly ? "Run experiment" : "Run sweep"}
+            className="pl-button pl-button--primary sweep-run" data-command="run" data-command-label={runLabel}>
+            {runLabel}
           </button>
         )}
         <div className="flex flex-wrap items-center gap-2">
-          <button type="button" className={button} disabled={busy || conflicted} onClick={() => action("validate")}>Validate</button>
-          {!executionOnly && <button type="button" className={button} disabled={busy || !draftAxes || conflicted} onClick={() => action("save")}>Save recipe</button>}
-          <button type="button" className={button} disabled={busy || Boolean(draftAxes) || running} onClick={() => action("compile")}>Compile</button>
+          <button type="button" className={button} disabled={busy || conflicted} onClick={() => action("validate")} data-command="validate">Validate</button>
+          {!executionOnly && <button type="button" className={button} disabled={busy || !draftAxes || conflicted} onClick={() => action("save")}
+            data-command="save-recipe">Save recipe</button>}
+          <button type="button" className={button} disabled={busy || Boolean(draftAxes) || running} onClick={() => action("compile")}
+            data-command="compile-recipe" data-command-label="Compile recipe">Compile</button>
           {draftAxes && <>
             <span className="text-[var(--muted)]">Unsaved sweep draft</span>
             <button type="button" className={button} disabled={busy} onClick={() => {

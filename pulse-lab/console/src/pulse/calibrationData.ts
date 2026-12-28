@@ -156,6 +156,56 @@ export function collectDefinitionCalls(program: unknown): DefinitionCall[] {
   return found;
 }
 
+export interface QubitField {
+  field: string;
+  label: string;
+  unit: string;
+  values: Map<number, number>;
+}
+
+const unitSuffixes: Array<[RegExp, string]> = [
+  [/_ghz$/, "GHz"], [/_mhz$/, "MHz"], [/_hz$/, "Hz"], [/_ns$/, "ns"], [/_us$/, "µs"], [/_ms$/, "ms"], [/_rad$/, "rad"], [/_db$/, "dB"],
+];
+const targetIndexFields = new Set(["layout", "carrier_ids", "clock_ratio"]);
+
+function describeField(path: string) {
+  const suffix = unitSuffixes.find(([pattern]) => pattern.test(path));
+  const base = suffix ? path.replace(suffix[0], "") : path;
+  return { label: base.replace(/[._]+/g, " ").trim(), unit: suffix?.[1] ?? "" };
+}
+
+/** Numeric per-qubit fields from a system file (qudits[]) or a target file (arrays indexed by carrier id). */
+export function qubitNumericFields(value: unknown, ids: number[]): QubitField[] {
+  const document = record(value);
+  const fields = new Map<string, Map<number, number>>();
+  const add = (path: string, id: number, number: unknown) => {
+    if (typeof number !== "number" || !Number.isFinite(number) || !ids.includes(id)) return;
+    const values = fields.get(path) ?? new Map<number, number>();
+    values.set(id, number);
+    fields.set(path, values);
+  };
+  if (Array.isArray(document.qudits)) {
+    for (const item of rows(document.qudits)) {
+      const qudit = record(item);
+      const id = carrier(qudit.index);
+      if (id === undefined) continue;
+      for (const [key, field] of Object.entries(qudit)) {
+        if (key === "index") continue;
+        if (typeof field === "number") add(key, id, field);
+        else for (const [inner, nested] of Object.entries(record(field))) add(`${key}.${inner}`, id, nested);
+      }
+    }
+  } else if (ids.length) {
+    const highest = Math.max(...ids);
+    for (const [key, field] of Object.entries(document)) {
+      if (targetIndexFields.has(key) || !Array.isArray(field) || field.length <= highest) continue;
+      if (!field.every(item => typeof item === "number" || item === null)) continue;
+      for (const id of ids) add(key, id, field[id]);
+    }
+  }
+  return [...fields].map(([field, values]) => ({ field, values, ...describeField(field) }));
+}
+
 export function calibrationForCarrier(profile: CalibrationProfile, selected: number | undefined, calls: DefinitionCall[], partner?: number) {
   const matches = (bound: number[]) => (selected === undefined || bound.includes(selected))
     && (partner === undefined || bound.includes(partner));

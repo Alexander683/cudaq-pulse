@@ -15,7 +15,12 @@ export default function CalibrationWorkspace({ workspace, toolchain, recipeRevis
 
   return (
     <div className="min-w-0 space-y-5">
-      <h1 className="text-lg font-black tracking-tight">Calibration</h1>
+      <header className="pl-page-head">
+        <div className="min-w-0">
+          <h1 className="pl-page-head__title">Calibration</h1>
+          <p className="pl-page-head__lede">Sweep a parameter, fit the response, and promote the result as a new calibration revision.</p>
+        </div>
+      </header>
       <SweepsTab embedded toolchain={toolchain} recipeRevision={recipeRevision}
         onCalibrationChange={() => setArchiveVersion(version => version + 1)} beforeBuilder={picker => <>
         {picker && <div className="max-w-md">{picker}</div>}

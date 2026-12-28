@@ -2,21 +2,8 @@ import { useState, useRef, useEffect, useMemo, useCallback, type ReactNode } fro
 import Panel from "../common/Panel";
 import LearnButton from "../common/LearnButton";
 import { formatValue, type AxisValue, type HeatmapData } from "./sweepData";
-
-const COLORMAPS = {
-  Blue: [[15, 26, 43], [22, 45, 70], [31, 68, 100], [43, 91, 127], [59, 115, 151],
-    [83, 139, 174], [112, 164, 194], [147, 189, 213], [184, 214, 230], [222, 237, 246]],
-  Gray: [[21, 21, 21], [43, 43, 43], [66, 66, 66], [90, 90, 90], [115, 115, 115],
-    [140, 140, 140], [166, 166, 166], [193, 193, 193], [220, 220, 220], [248, 248, 248]],
-} as const;
-
-type Colormap = keyof typeof COLORMAPS;
-
-function colorBand(colormap: Colormap, fraction: number) {
-  const colors = COLORMAPS[colormap];
-  const band = Math.min(colors.length - 1, Math.max(0, Math.floor(fraction * colors.length)));
-  return colors[band];
-}
+import { COLORMAP_NAMES, colorScale, splitAxisLabel, themeColor, useThemeVersion, type Colormap } from "./colormaps";
+import "./sweeps.css";
 
 /**
  * Canvas-based heatmap renderer for 2D sweep data.
@@ -31,6 +18,7 @@ interface HeatmapProps {
   onTranspose: () => void;
   sliceKey: string;
   controls: ReactNode;
+  valueLabel?: string;
 }
 
 type Cell = { row: number; column: number };
@@ -67,12 +55,29 @@ function labelWidth(labels: string[], limit: number) {
   return Math.min(limit, labels.reduce((width, label) => Math.max(width, 6 * label.length + 4), 20));
 }
 
-const Heatmap = ({ heatmapData, selectedIndex, onSelect, transposed, onTranspose, sliceKey, controls }: HeatmapProps) => {
+function prepareCanvas(canvas: HTMLCanvasElement) {
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return null;
+  const dpr = window.devicePixelRatio || 1;
+  const rect = canvas.getBoundingClientRect();
+  canvas.width = rect.width * dpr;
+  canvas.height = rect.height * dpr;
+  ctx.scale(dpr, dpr);
+  return { ctx, width: rect.width, height: rect.height };
+}
+
+const toggle = "pl-button pl-button--sm sweep-toggle";
+
+const Heatmap = ({ heatmapData, selectedIndex, onSelect, transposed, onTranspose, sliceKey, controls, valueLabel }: HeatmapProps) => {
   const values = useMemo(() => heatmapData.data.flat().filter(Number.isFinite).sort((a, b) => a - b), [heatmapData]);
-  const fullMin = Math.min(0, values[0] ?? 0);
-  const fullMax = Math.max(1, values[values.length - 1] ?? 1);
+  const dataMin = values[0] ?? 0;
+  const dataMax = values[values.length - 1] ?? 1;
+  const fullMin = dataMin === dataMax ? dataMin - 0.5 : dataMin;
+  const fullMax = dataMin === dataMax ? dataMax + 0.5 : dataMax;
   const contrastStep = (fullMax - fullMin) / 200;
-  const [colormap, setColormap] = useState<Colormap>("Blue");
+  const signed = Boolean(valueLabel?.startsWith("Δ")) || (dataMin < 0 && dataMax > 0);
+  const [chosenColormap, setColormap] = useState<Colormap>();
+  const colormap = chosenColormap ?? (signed ? "Diverging" : "Viridis");
   const [contrastMin, setContrastMin] = useState(fullMin);
   const [contrastMax, setContrastMax] = useState(fullMax);
   const [showCrosshair, setShowCrosshair] = useState(true);
@@ -82,10 +87,12 @@ const Heatmap = ({ heatmapData, selectedIndex, onSelect, transposed, onTranspose
   const [regionMode, setRegionMode] = useState(false);
   const [region, setRegion] = useState<Region>();
   const [hover, setHover] = useState<Cell>();
+  const [pointer, setPointer] = useState<{ x: number; y: number }>();
   const gesture = useRef<{ pointer: number; start: Cell; moved: boolean }>();
   const suppressClick = useRef(false);
   const [plotSize, setPlotSize] = useState({ width: 0, height: 0 });
-  
+  const theme = useThemeVersion();
+
   const mainCanvasRef = useRef<HTMLCanvasElement>(null);
   const xSliceCanvasRef = useRef<HTMLCanvasElement>(null);
   const ySliceCanvasRef = useRef<HTMLCanvasElement>(null);
@@ -102,8 +109,22 @@ const Heatmap = ({ heatmapData, selectedIndex, onSelect, transposed, onTranspose
     return () => observer.disconnect();
   }, []);
 
-  const { data, pointIndices, xName, yName, xLabel, yLabel, xValues, yValues } = heatmapData;
+  // The parent supplies projected columns and rows. Draw the Y axis upward.
+  const { data, pointIndices, xName, yName, xLabel, yLabel, xValues, yValues } = useMemo(() => {
+    const rowOrder = heatmapData.yValues.map((_, index) => index).reverse();
+    if (heatmapData.yValues.every(value => typeof value === "number")) {
+      rowOrder.sort((left, right) => Number(heatmapData.yValues[right]) - Number(heatmapData.yValues[left]));
+    }
+    return {
+      ...heatmapData,
+      data: rowOrder.map(index => heatmapData.data[index]),
+      pointIndices: rowOrder.map(index => heatmapData.pointIndices[index]),
+      yValues: rowOrder.map(index => heatmapData.yValues[index]),
+    };
+  }, [heatmapData]);
 
+  const xAxis = splitAxisLabel(xLabel);
+  const yAxis = splitAxisLabel(yLabel);
   const xLabels = useMemo(() => axisTickLabels(xValues), [xValues]);
   const yLabels = useMemo(() => axisTickLabels(yValues), [yValues]);
   const xTickWidth = Math.min(plotSize.width, labelWidth(xLabels, 88));
@@ -136,6 +157,7 @@ const Heatmap = ({ heatmapData, selectedIndex, onSelect, transposed, onTranspose
   useEffect(() => { setRegion(undefined); setHover(undefined); }, [rows, cols, xName, yName, sliceKey]);
 
   const contrastWidth = Math.max(Number.EPSILON, contrastMax - contrastMin);
+  const scale = useMemo(() => colorScale(colormap, contrastMin, contrastMax), [colormap, contrastMin, contrastMax]);
 
   useEffect(() => {
     setContrastMin(current => Math.min(fullMax - contrastStep, Math.max(fullMin, current)));
@@ -151,41 +173,28 @@ const Heatmap = ({ heatmapData, selectedIndex, onSelect, transposed, onTranspose
     setCrosshairY((row + 0.5) / rows);
   }, [selectedIndex, pointIndices, rows, cols]);
 
-  // Get color for value
   const getColor = useCallback((value: number): string => {
-    const [r, g, b] = colorBand(colormap, (value - contrastMin) / contrastWidth);
+    const [r, g, b] = scale(value);
     return `rgb(${r}, ${g}, ${b})`;
-  }, [colormap, contrastMin, contrastWidth]);
+  }, [scale]);
 
   // Draw main heatmap
   useEffect(() => {
     const canvas = mainCanvasRef.current;
     if (!canvas) return;
-    
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
-    
-    const dpr = window.devicePixelRatio || 1;
-    const rect = canvas.getBoundingClientRect();
-    canvas.width = rect.width * dpr;
-    canvas.height = rect.height * dpr;
-    ctx.scale(dpr, dpr);
-    
-    const width = rect.width;
-    const height = rect.height;
-    
+    const prepared = prepareCanvas(canvas);
+    if (!prepared) return;
+    const { ctx, width, height } = prepared;
     const cellW = width / cols;
     const cellH = height / rows;
-    
-    // Draw cells
+
     if (interpolate) {
-      // Smooth rendering using image data
       const imageData = ctx.createImageData(cols, rows);
       for (let r = 0; r < rows; r++) {
         for (let c = 0; c < cols; c++) {
           const value = data[r][c];
           if (!Number.isFinite(value)) continue;
-          const [red, green, blue] = colorBand(colormap, (value - contrastMin) / contrastWidth);
+          const [red, green, blue] = scale(value);
           const idx = (r * cols + c) * 4;
           imageData.data[idx] = red;
           imageData.data[idx + 1] = green;
@@ -193,8 +202,6 @@ const Heatmap = ({ heatmapData, selectedIndex, onSelect, transposed, onTranspose
           imageData.data[idx + 3] = 255;
         }
       }
-      
-      // Create temporary canvas for scaling
       const tempCanvas = document.createElement("canvas");
       tempCanvas.width = cols;
       tempCanvas.height = rows;
@@ -206,7 +213,6 @@ const Heatmap = ({ heatmapData, selectedIndex, onSelect, transposed, onTranspose
         ctx.drawImage(tempCanvas, 0, 0, width, height);
       }
     } else {
-      // Discrete cells
       for (let r = 0; r < rows; r++) {
         for (let c = 0; c < cols; c++) {
           if (!Number.isFinite(data[r][c])) continue;
@@ -221,67 +227,52 @@ const Heatmap = ({ heatmapData, selectedIndex, onSelect, transposed, onTranspose
       const x = area.firstColumn * cellW, y = area.firstRow * cellH;
       const w = (area.lastColumn + 1 - area.firstColumn) * cellW;
       const h = (area.lastRow + 1 - area.firstRow) * cellH;
-      ctx.fillStyle = "rgba(255, 255, 255, 0.12)";
+      const accent = themeColor("--pl-accent", "#76b900");
+      ctx.globalAlpha = 0.16;
+      ctx.fillStyle = accent;
       ctx.fillRect(x, y, w, h);
-      ctx.strokeStyle = "white";
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = accent;
       ctx.lineWidth = 2;
       ctx.strokeRect(x + 1, y + 1, Math.max(0, w - 2), Math.max(0, h - 2));
     }
-    
-    // Draw crosshair
+
     if (showCrosshair) {
-      ctx.strokeStyle = "rgba(255, 255, 255, 0.8)";
+      ctx.strokeStyle = themeColor("--pl-fg", "#e8ecef");
+      ctx.globalAlpha = 0.75;
       ctx.lineWidth = 1;
       ctx.setLineDash([4, 4]);
-      
       const crossX = crosshairX * width;
       const crossY = crosshairY * height;
-      
       ctx.beginPath();
       ctx.moveTo(crossX, 0);
       ctx.lineTo(crossX, height);
       ctx.stroke();
-      
       ctx.beginPath();
       ctx.moveTo(0, crossY);
       ctx.lineTo(width, crossY);
       ctx.stroke();
-      
       ctx.setLineDash([]);
+      ctx.globalAlpha = 1;
     }
-  }, [data, rows, cols, colormap, contrastMin, contrastMax, showCrosshair, crosshairX, crosshairY, interpolate, getColor, plotSize, contrastWidth, region]);
+  }, [data, rows, cols, scale, showCrosshair, crosshairX, crosshairY, interpolate, getColor, plotSize, region, theme]);
 
   // Draw X slice (horizontal cut)
   useEffect(() => {
     if (!showCrosshair) return;
-    
     const canvas = xSliceCanvasRef.current;
     if (!canvas) return;
-    
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
-    
-    const dpr = window.devicePixelRatio || 1;
-    const rect = canvas.getBoundingClientRect();
-    canvas.width = rect.width * dpr;
-    canvas.height = rect.height * dpr;
-    ctx.scale(dpr, dpr);
-    
-    const width = rect.width;
-    const height = rect.height;
+    const prepared = prepareCanvas(canvas);
+    if (!prepared) return;
+    const { ctx, width, height } = prepared;
     const padding = { top: 5, bottom: 5, left: 5, right: 5 };
     const plotW = width - padding.left - padding.right;
     const plotH = height - padding.top - padding.bottom;
-    
-    // Background
-    ctx.fillStyle = "rgba(0, 0, 0, 0.3)";
+    ctx.fillStyle = themeColor("--pl-surface-2", "#1a1e22");
     ctx.fillRect(0, 0, width, height);
-    
-    // Get row data at crosshair Y position
+
     const rowData = data[crosshairRow];
-    
-    // Draw line
-    ctx.strokeStyle = "#60a5fa";
+    ctx.strokeStyle = themeColor("--pl-sig-probe", "#5ec9f3");
     ctx.lineWidth = 1.5;
     ctx.beginPath();
     let nextSegment = true;
@@ -290,47 +281,31 @@ const Heatmap = ({ heatmapData, selectedIndex, onSelect, transposed, onTranspose
         nextSegment = true;
         return;
       }
-      const x = padding.left + (i / Math.max(1, cols - 1)) * plotW;
+      const x = padding.left + ((i + 0.5) / cols) * plotW;
       const y = padding.top + (1 - (val - contrastMin) / contrastWidth) * plotH;
       if (nextSegment) ctx.moveTo(x, y);
       else ctx.lineTo(x, y);
       nextSegment = false;
     });
     ctx.stroke();
-
-  }, [data, crosshairRow, cols, contrastMin, contrastMax, showCrosshair, plotSize, contrastWidth]);
+  }, [data, crosshairRow, cols, contrastMin, contrastMax, showCrosshair, plotSize, contrastWidth, theme]);
 
   // Draw Y slice (vertical cut)
   useEffect(() => {
     if (!showCrosshair) return;
-    
     const canvas = ySliceCanvasRef.current;
     if (!canvas) return;
-    
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
-    
-    const dpr = window.devicePixelRatio || 1;
-    const rect = canvas.getBoundingClientRect();
-    canvas.width = rect.width * dpr;
-    canvas.height = rect.height * dpr;
-    ctx.scale(dpr, dpr);
-    
-    const width = rect.width;
-    const height = rect.height;
+    const prepared = prepareCanvas(canvas);
+    if (!prepared) return;
+    const { ctx, width, height } = prepared;
     const padding = { top: 5, bottom: 5, left: 5, right: 5 };
     const plotW = width - padding.left - padding.right;
     const plotH = height - padding.top - padding.bottom;
-    
-    // Background
-    ctx.fillStyle = "rgba(0, 0, 0, 0.3)";
+    ctx.fillStyle = themeColor("--pl-surface-2", "#1a1e22");
     ctx.fillRect(0, 0, width, height);
-    
-    // Get column data at crosshair X position
+
     const colData = data.map(row => row[crosshairColumn]);
-    
-    // Draw line (rotated 90 degrees)
-    ctx.strokeStyle = "#22c55e";
+    ctx.strokeStyle = themeColor("--pl-sig-drive", "#a6e35f");
     ctx.lineWidth = 1.5;
     ctx.beginPath();
     let nextSegment = true;
@@ -340,41 +315,31 @@ const Heatmap = ({ heatmapData, selectedIndex, onSelect, transposed, onTranspose
         return;
       }
       const x = padding.left + ((val - contrastMin) / contrastWidth) * plotW;
-      const y = padding.top + (i / Math.max(1, rows - 1)) * plotH;
+      const y = padding.top + ((i + 0.5) / rows) * plotH;
       if (nextSegment) ctx.moveTo(x, y);
       else ctx.lineTo(x, y);
       nextSegment = false;
     });
     ctx.stroke();
-
-  }, [data, crosshairColumn, rows, contrastMin, contrastMax, showCrosshair, plotSize, contrastWidth]);
+  }, [data, crosshairColumn, rows, contrastMin, contrastMax, showCrosshair, plotSize, contrastWidth, theme]);
 
   // Draw colorbar
   useEffect(() => {
     const canvas = colorbarCanvasRef.current;
     if (!canvas) return;
-    
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
-    
-    const dpr = window.devicePixelRatio || 1;
-    const rect = canvas.getBoundingClientRect();
-    canvas.width = rect.width * dpr;
-    canvas.height = rect.height * dpr;
-    ctx.scale(dpr, dpr);
-    
-    const width = rect.width;
-    const height = rect.height;
-    
-    const bands = COLORMAPS[colormap].length;
-    for (let band = 0; band < bands; band++) {
-      const [r, g, b] = COLORMAPS[colormap][bands - 1 - band];
-      const top = Math.round(band * height / bands);
-      const bottom = Math.round((band + 1) * height / bands);
-      ctx.fillStyle = `rgb(${r}, ${g}, ${b})`;
-      ctx.fillRect(0, top, width, bottom - top);
+    const prepared = prepareCanvas(canvas);
+    if (!prepared) return;
+    const { ctx, width, height } = prepared;
+    const steps = Math.max(2, Math.ceil(height));
+    for (let step = 0; step < steps; step++) {
+      ctx.fillStyle = getColor(contrastMax - (step / (steps - 1)) * (contrastMax - contrastMin));
+      ctx.fillRect(0, step * height / steps, width, height / steps + 1);
     }
-  }, [colormap, plotSize]);
+  }, [getColor, contrastMin, contrastMax, plotSize]);
+
+  const colorbarTicks = [0, 0.25, 0.5, 0.75, 1].map(fraction => ({
+    fraction, value: contrastMax - fraction * (contrastMax - contrastMin),
+  }));
 
   const cellAt = (event: React.MouseEvent<HTMLCanvasElement>): Cell => {
     const rect = event.currentTarget.getBoundingClientRect();
@@ -407,13 +372,13 @@ const Heatmap = ({ heatmapData, selectedIndex, onSelect, transposed, onTranspose
     const next = { row: Math.max(0, Math.min(rows - 1, previous.row + delta[0])),
       column: Math.max(0, Math.min(cols - 1, previous.column + delta[1])) };
     setHover(undefined);
+    setPointer(undefined);
     if (event.shiftKey || regionMode) {
       setRegion({ start: region?.start ?? previous, end: next });
       crosshair(next);
     } else choose(next);
   };
 
-  // Auto-range contrast
   const autoContrast = () => {
     const p5 = values[Math.floor(values.length * 0.05)];
     const p95 = values[Math.floor(values.length * 0.95)];
@@ -426,11 +391,13 @@ const Heatmap = ({ heatmapData, selectedIndex, onSelect, transposed, onTranspose
     }
   };
 
+  const withUnit = (value: AxisValue | number | undefined, unit: string) => `${formatValue(value, 4)}${unit ? " " + unit : ""}`;
+  const hoverValue = hover && data[hover.row]?.[hover.column];
+
   return (
     <Panel title="2D Heatmap" actions={<LearnButton topic="parameter_sweep" />}>
       <div className="space-y-3 text-xs">
         {controls}
-        {/* Controls row */}
         <div className="flex flex-wrap items-center gap-2">
           <select
             aria-label="Colormap"
@@ -438,45 +405,27 @@ const Heatmap = ({ heatmapData, selectedIndex, onSelect, transposed, onTranspose
             onChange={(e) => setColormap(e.target.value as Colormap)}
             className="min-w-0 max-w-full rounded border border-[var(--border)] bg-[var(--panel)] px-2 py-1"
           >
-            {Object.keys(COLORMAPS).map(cm => (
+            {COLORMAP_NAMES.map(cm => (
               <option key={cm} value={cm}>{cm}</option>
             ))}
           </select>
-          
-          <button
-            type="button"
-            aria-pressed={transposed}
-            onClick={onTranspose}
-            className={`px-2 py-1 rounded border ${transposed ? "border-[var(--accent)] text-[var(--accent)]" : "border-[var(--border)] text-[var(--muted)]"}`}
-          >
+          <button type="button" aria-pressed={transposed} onClick={onTranspose} className={toggle}>
             Transpose
           </button>
-          
-          <button
-            aria-pressed={showCrosshair}
-            onClick={() => setShowCrosshair(!showCrosshair)}
-            className={`px-2 py-1 rounded border ${showCrosshair ? "border-[var(--accent)] text-[var(--accent)]" : "border-[var(--border)] text-[var(--muted)]"}`}
-          >
+          <button type="button" aria-pressed={showCrosshair} onClick={() => setShowCrosshair(!showCrosshair)} className={toggle}>
             Cross-sections
           </button>
-          
-          <button
-            aria-pressed={interpolate}
-            onClick={() => setInterpolate(!interpolate)}
-            className={`px-2 py-1 rounded border ${interpolate ? "border-[var(--accent)] text-[var(--accent)]" : "border-[var(--border)] text-[var(--muted)]"}`}
-          >
+          <button type="button" aria-pressed={interpolate} onClick={() => setInterpolate(!interpolate)} className={toggle}>
             Smooth
           </button>
-          <button type="button" aria-pressed={regionMode} onClick={() => setRegionMode(current => !current)}
-            className={`px-2 py-1 rounded border ${regionMode ? "border-[var(--accent)] text-[var(--accent)]" : "border-[var(--border)]"}`}>
+          <button type="button" aria-pressed={regionMode} onClick={() => setRegionMode(current => !current)} className={toggle}>
             Inspect region
           </button>
         </div>
 
         <div className="space-y-1">
-          <p className="break-words text-[0.6875rem] text-[var(--muted)]">Y: {yLabel}</p>
+          <p className="break-words text-[0.6875rem] text-[var(--muted)]">Y: {yLabel} <span aria-hidden="true">↑</span></p>
           <div className="flex items-start">
-            {/* Y slice (left) - hidden on small screens */}
             {showCrosshair && (
               <div className="mr-2 hidden w-8 shrink-0 sm:block md:w-12">
                 <canvas
@@ -498,52 +447,65 @@ const Heatmap = ({ heatmapData, selectedIndex, onSelect, transposed, onTranspose
               </div>
             </div>
 
-            {/* Main heatmap */}
             <div className="flex-1 min-w-0">
-              <canvas
-                ref={mainCanvasRef}
-                aria-label="2D sweep heatmap"
-                role="img"
-                tabIndex={0}
-                aria-description="Arrow keys move the crosshair. Shift plus arrow keys select a region."
-                className="block w-full rounded border border-[var(--border)] cursor-crosshair h-[220px] md:h-[260px]"
-                style={{ touchAction: regionMode ? "none" : "pan-y" }}
-                onKeyDown={keyboard}
-                onClick={event => {
-                  if (suppressClick.current) { suppressClick.current = false; return; }
-                  const cell = cellAt(event);
-                  if (regionMode) { setRegion({ start: cell, end: cell }); crosshair(cell); }
-                  else choose(cell);
-                }}
-                onPointerDown={event => {
-                  if (event.button !== 0) return;
-                  suppressClick.current = false;
-                  const start = cellAt(event);
-                  gesture.current = { pointer: event.pointerId, start, moved: false };
-                  event.currentTarget.setPointerCapture(event.pointerId);
-                  if (regionMode) setRegion({ start, end: start });
-                }}
-                onPointerMove={event => {
-                  const cell = cellAt(event);
-                  setHover(previous => previous?.row === cell.row && previous.column === cell.column ? previous : cell);
-                  const active = gesture.current;
-                  if (active?.pointer !== event.pointerId) return;
-                  active.moved ||= cell.row !== active.start.row || cell.column !== active.start.column;
-                  if (regionMode) setRegion({ start: active.start, end: cell });
-                  else crosshair(cell);
-                }}
-                onPointerUp={event => {
-                  const active = gesture.current;
-                  gesture.current = undefined;
-                  if (active?.pointer !== event.pointerId || !active.moved) return;
-                  const cell = cellAt(event);
-                  suppressClick.current = true;
-                  if (regionMode) setRegion({ start: active.start, end: cell });
-                  else choose(cell);
-                }}
-                onPointerCancel={() => { gesture.current = undefined; }}
-                onPointerLeave={() => setHover(undefined)}
-              />
+              <div className="relative">
+                <canvas
+                  ref={mainCanvasRef}
+                  aria-label="2D sweep heatmap"
+                  role="img"
+                  tabIndex={0}
+                  aria-description="Arrow keys move the crosshair. Shift plus arrow keys select a region."
+                  className="block w-full rounded border border-[var(--border)] cursor-crosshair h-[220px] md:h-[260px]"
+                  style={{ touchAction: regionMode ? "none" : "pan-y" }}
+                  onKeyDown={keyboard}
+                  onClick={event => {
+                    if (suppressClick.current) { suppressClick.current = false; return; }
+                    const cell = cellAt(event);
+                    if (regionMode) { setRegion({ start: cell, end: cell }); crosshair(cell); }
+                    else choose(cell);
+                  }}
+                  onPointerDown={event => {
+                    if (event.button !== 0) return;
+                    suppressClick.current = false;
+                    const start = cellAt(event);
+                    gesture.current = { pointer: event.pointerId, start, moved: false };
+                    event.currentTarget.setPointerCapture(event.pointerId);
+                    if (regionMode) setRegion({ start, end: start });
+                  }}
+                  onPointerMove={event => {
+                    const cell = cellAt(event);
+                    const rect = event.currentTarget.getBoundingClientRect();
+                    setPointer({ x: event.clientX - rect.left, y: event.clientY - rect.top });
+                    setHover(previous => previous?.row === cell.row && previous.column === cell.column ? previous : cell);
+                    const active = gesture.current;
+                    if (active?.pointer !== event.pointerId) return;
+                    active.moved ||= cell.row !== active.start.row || cell.column !== active.start.column;
+                    if (regionMode) setRegion({ start: active.start, end: cell });
+                    else crosshair(cell);
+                  }}
+                  onPointerUp={event => {
+                    const active = gesture.current;
+                    gesture.current = undefined;
+                    if (active?.pointer !== event.pointerId || !active.moved) return;
+                    const cell = cellAt(event);
+                    suppressClick.current = true;
+                    if (regionMode) setRegion({ start: active.start, end: cell });
+                    else choose(cell);
+                  }}
+                  onPointerCancel={() => { gesture.current = undefined; }}
+                  onPointerLeave={() => { setHover(undefined); setPointer(undefined); }}
+                />
+                {hover && pointer && (
+                  <div aria-hidden="true" className="heatmap-tooltip" style={{
+                    left: Math.min(pointer.x + 14, Math.max(0, plotSize.width - 180)),
+                    top: pointer.y > 72 ? pointer.y - 66 : pointer.y + 16,
+                  }}>
+                    <div><span>{xAxis.name || "X"}</span>{withUnit(xValues[hover.column], xAxis.unit)}</div>
+                    <div><span>{yAxis.name || "Y"}</span>{withUnit(yValues[hover.row], yAxis.unit)}</div>
+                    <div><span>{valueLabel || "Value"}</span><strong>{formatValue(hoverValue)}</strong></div>
+                  </div>
+                )}
+              </div>
               <div className="relative mx-px h-5 font-mono text-[0.625rem] text-[var(--muted)]" aria-label={`${xLabel} ticks`}>
                 {xTicks.map(tick => {
                   const center = tick.position * plotSize.width;
@@ -554,7 +516,6 @@ const Heatmap = ({ heatmapData, selectedIndex, onSelect, transposed, onTranspose
                   </div>;
                 })}
               </div>
-              {/* X slice (bottom) */}
               {showCrosshair && (
                 <canvas
                   ref={xSliceCanvasRef}
@@ -562,40 +523,35 @@ const Heatmap = ({ heatmapData, selectedIndex, onSelect, transposed, onTranspose
                   className="block w-full rounded border border-[var(--border)] h-[40px] sm:h-[50px]"
                 />
               )}
-              <p className="mt-1 break-words text-center text-[0.6875rem] text-[var(--muted)]">X: {xLabel}</p>
+              <p className="mt-1 break-words text-center text-[0.6875rem] text-[var(--muted)]">X: {xLabel} <span aria-hidden="true">→</span></p>
             </div>
 
-            <div className="ml-2 flex max-w-[25%] shrink-0 flex-col items-center">
+            <div className="heatmap-colorbar ml-2 shrink-0">
               <canvas
                 ref={colorbarCanvasRef}
                 aria-label="Color scale"
-                className="w-4 rounded border border-[var(--border)] h-[220px] md:h-[260px]"
+                className="w-3.5 rounded-sm border border-[var(--border)] h-[220px] md:h-[260px]"
               />
-              <div className="max-w-full break-words text-center text-[0.5625rem] text-[var(--muted)] mt-1">
-                {contrastMax.toFixed(2)}
+              <div className="relative h-[220px] md:h-[260px]" aria-hidden="true">
+                {colorbarTicks.map(tick => (
+                  <span key={tick.fraction} className="heatmap-colorbar__tick" style={{ top: `${tick.fraction * 100}%` }}>
+                    {formatValue(tick.value, 3)}
+                  </span>
+                ))}
               </div>
-              <div className="max-w-full break-words text-center text-[0.5625rem] text-[var(--muted)]">
-                {contrastMin.toFixed(2)}
-              </div>
+              <p className="heatmap-colorbar__title" title={valueLabel || "Value"}>{valueLabel || "Value"}</p>
             </div>
           </div>
         </div>
 
-        {/* Contrast controls */}
         <div className="rounded-md border border-[var(--border)] p-2 space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-1">
             <span className="text-[var(--muted)]">Contrast</span>
             <div className="flex gap-1">
-              <button
-                onClick={autoContrast}
-                className="px-2 py-0.5 rounded text-[10px] border border-[var(--border)] text-[var(--muted)] hover:text-[var(--text)]"
-              >
+              <button type="button" onClick={autoContrast} className="pl-button pl-button--sm">
                 Auto
               </button>
-              <button
-                onClick={() => { setContrastMin(fullMin); setContrastMax(fullMax); }}
-                className="px-2 py-0.5 rounded text-[10px] border border-[var(--border)] text-[var(--muted)] hover:text-[var(--text)]"
-              >
+              <button type="button" onClick={() => { setContrastMin(fullMin); setContrastMax(fullMax); }} className="pl-button pl-button--sm">
                 Full
               </button>
             </div>
@@ -612,7 +568,7 @@ const Heatmap = ({ heatmapData, selectedIndex, onSelect, transposed, onTranspose
               onChange={(e) => setContrastMin(Math.min(contrastMax - contrastStep, Number(e.target.value)))}
               className="h-1 min-w-0 flex-1 accent-[var(--accent)]"
             />
-            <span className="min-w-[4ch] text-right font-mono">{contrastMin.toFixed(2)}</span>
+            <span className="min-w-[6ch] text-right font-mono">{formatValue(contrastMin, 4)}</span>
           </div>
           <div className="flex items-center gap-2">
             <span className="text-[var(--muted)] w-8">Max</span>
@@ -626,7 +582,7 @@ const Heatmap = ({ heatmapData, selectedIndex, onSelect, transposed, onTranspose
               onChange={(e) => setContrastMax(Math.max(contrastMin + contrastStep, Number(e.target.value)))}
               className="h-1 min-w-0 flex-1 accent-[var(--accent)]"
             />
-            <span className="min-w-[4ch] text-right font-mono">{contrastMax.toFixed(2)}</span>
+            <span className="min-w-[6ch] text-right font-mono">{formatValue(contrastMax, 4)}</span>
           </div>
         </div>
 
@@ -642,9 +598,9 @@ const Heatmap = ({ heatmapData, selectedIndex, onSelect, transposed, onTranspose
           {summary.count > 0 && <span className="text-[var(--muted)]">
             Mean {formatValue(summary.mean)} · Min {formatValue(summary.minimum)} · Max {formatValue(summary.maximum)}
           </span>}
-          {summary.peak !== null && <button type="button" className="rounded border border-[var(--border)] px-2 py-1"
+          {summary.peak !== null && <button type="button" className="pl-button pl-button--sm"
             onClick={() => { if (summary.peak !== null) onSelect(summary.peak); }}>Open peak point</button>}
-          <button type="button" className="rounded border border-[var(--border)] px-2 py-1" onClick={() => setRegion(undefined)}>Clear region</button>
+          <button type="button" className="pl-button pl-button--sm" onClick={() => setRegion(undefined)}>Clear region</button>
         </div>}
       </div>
     </Panel>

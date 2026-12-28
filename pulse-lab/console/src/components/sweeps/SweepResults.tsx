@@ -1,14 +1,15 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { useEffect, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
-import { CartesianGrid, Line, LineChart, ReferenceDot, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { CartesianGrid, Line, LineChart, ReferenceDot, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis, type TooltipProps } from "recharts";
 import { rpc, scopedUrl } from "../../pulse/rpc";
 import { browserRuntime } from "../../pulse/runtimeMode";
 import Panel from "../common/Panel";
 import RecordedMeasurements from "../controller/RecordedMeasurements";
 import Heatmap from "./Heatmap";
+import "./sweeps.css";
 import {
   axisLabel, axisValues, buildHeatmap, displayPoint, formatValue, getMetrics, matchingPoints, metricValues, sweepAxes,
   type Calibration, type Comparison, type Coordinates, type Fit, type SweepAxis, type SweepPoint, type SweepRun,
@@ -16,7 +17,22 @@ import {
 
 const input = "w-full min-w-0 max-w-full rounded border border-[var(--border)] bg-[var(--panel)] px-2 py-1";
 const filterField = "grid min-w-0 max-w-full gap-1 break-words";
-const chartTick = { fill: "var(--muted)", fontSize: "0.625rem" };
+const chartTick = { fill: "var(--pl-fg-muted)", fontSize: "0.625rem" };
+const chartLabel = { fill: "var(--pl-fg-subtle)", fontSize: "0.625rem" };
+const sampleDot = { r: 2.5, fill: "var(--pl-sig-probe)", stroke: "var(--pl-sig-probe)", strokeWidth: 1 };
+const activeDot = { r: 4, fill: "var(--pl-sig-probe)", stroke: "var(--pl-surface-1)", strokeWidth: 1.5 };
+
+function chartTooltip(xName: string, series: Record<string, string>) {
+  return function ChartTooltip({ active, payload }: TooltipProps<number, string>) {
+    if (!active || !payload?.length) return null;
+    return <dl className="sweep-chart-tooltip">
+      <dt>{xName}</dt><dd>{formatValue(payload[0].payload?.x)}</dd>
+      {payload.map(item => <Fragment key={String(item.dataKey)}>
+        <dt>{series[String(item.dataKey)] ?? item.name}</dt><dd>{formatValue(item.value)}</dd>
+      </Fragment>)}
+    </dl>;
+  };
+}
 const button = "rounded border border-[var(--border)] px-2 py-1 hover:border-[var(--accent)] disabled:opacity-50";
 const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
 
@@ -130,10 +146,29 @@ function LineResults({ run, points, values, metric, selectedIndex, onSelect }: {
     if (sample) onSelect(sample.index);
   }
 
+  const xName = axisLabel(axis);
+  const renderDot = ({ cx, cy, payload }: { cx?: number; cy?: number; payload?: typeof plotted[number] }) => {
+    if (!payload || payload.value === null || typeof cx !== "number" || typeof cy !== "number") return <g key={payload?.index} />;
+    const { index, coordinate, value } = payload;
+    const pressed = index === selectedIndex;
+    function choose() {
+      setHoverTooltip(false);
+      onSelect(index);
+    }
+    return <circle key={index} cx={cx} cy={cy} r={pressed ? 4.5 : 3}
+      className={`sweep-line-dot ${pressed ? "is-selected" : ""}`} role="button" tabIndex={0} aria-pressed={pressed}
+      aria-label={`Select point ${index + 1}: ${xName} ${formatValue(coordinate)}, ${metric} ${formatValue(value)}`}
+      onClick={event => { event.stopPropagation(); choose(); }}
+      onKeyDown={event => {
+        if (event.key !== "Enter" && event.key !== " ") return;
+        event.preventDefault();
+        choose();
+      }} />;
+  };
   return (
     <div className="min-w-0">
       <figure className="min-w-0" aria-label={metric + " line sweep"}>
-        <div className="h-60 min-w-0 cursor-crosshair rounded focus-visible:outline focus-visible:outline-1 focus-visible:outline-[var(--accent)]"
+        <div className="h-60 min-w-0 cursor-crosshair rounded focus-visible:outline focus-visible:outline-1 focus-visible:outline-[var(--pl-accent)]"
           role="group" aria-label="Sweep plot" tabIndex={0}
           aria-description="Left and right arrow keys step through sweep points. Home and End select the first and last point."
           onPointerMove={event => { if (event.pointerType !== "touch") setHoverTooltip(true); }}
@@ -147,26 +182,26 @@ function LineResults({ run, points, values, metric, selectedIndex, onSelect }: {
             select(destination);
           }}>
           <ResponsiveContainer width="100%" height="100%" minWidth={0}>
-            <LineChart data={plotted} margin={{ top: 12, left: 0, right: 16, bottom: 4 }}
+            <LineChart data={plotted} margin={{ top: 12, left: 6, right: 16, bottom: 16 }} className="sweep-line-chart"
               onClick={state => select(state.activeTooltipIndex ?? -1)}>
-              <CartesianGrid stroke="var(--border)" strokeDasharray="3 3" />
+              <CartesianGrid stroke="var(--pl-grid-line)" />
               <XAxis dataKey="x" type={numeric ? "number" : "category"} domain={numeric ? ["dataMin", "dataMax"] : undefined}
-                tick={chartTick} minTickGap={12} tickFormatter={value => {
+                tick={chartTick} stroke="var(--pl-line-strong)" minTickGap={12} tickFormatter={value => {
                   const label = formatValue(value);
                   return label.length > 14 ? label.slice(0, 13) + "…" : label;
-                }} />
-              <YAxis width={68} tick={chartTick} tickFormatter={value => formatValue(value, 4)} />
-              <Tooltip active={hoverTooltip ? undefined : false} cursor={hoverTooltip ? undefined : false}
-                formatter={(value) => [formatValue(value), metric]} contentStyle={{ background: "var(--panel)", border: "1px solid var(--border)" }} />
-              <Line type="linear" dataKey="value" stroke="var(--accent)" isAnimationActive={false}
-                dot={{ r: 2 }} activeDot={hoverTooltip} />
-              {selected && <ReferenceLine x={selected.x} stroke="var(--accent-2)" strokeDasharray="3 3" />}
+                }} label={{ value: xName, position: "insideBottom", offset: -10, ...chartLabel }} />
+              <YAxis width={68} tick={chartTick} stroke="var(--pl-line-strong)" tickFormatter={value => formatValue(value, 4)}
+                label={{ value: metric, angle: -90, position: "insideLeft", offset: 0, style: { textAnchor: "middle" }, ...chartLabel }} />
+              <Tooltip active={hoverTooltip ? undefined : false} cursor={hoverTooltip ? { stroke: "var(--pl-line-strong)" } : false}
+                content={chartTooltip(xName, { value: metric })} />
+              <Line type="linear" dataKey="value" stroke="var(--pl-accent)" strokeWidth={1.5} isAnimationActive={false}
+                dot={renderDot} activeDot={hoverTooltip ? { ...activeDot, pointerEvents: "none" } : false} />
+              {selected && <ReferenceLine x={selected.x} stroke="var(--pl-sig-probe)" strokeDasharray="3 3" />}
               {selected && selected.value !== null && <ReferenceDot x={selected.x} y={selected.value} r={5}
-                fill="var(--panel)" stroke="var(--accent-2)" strokeWidth={2} ifOverflow="visible" />}
+                fill="none" stroke="var(--pl-sig-probe)" strokeWidth={1} ifOverflow="visible" pointerEvents="none" />}
             </LineChart>
           </ResponsiveContainer>
         </div>
-        <figcaption className="break-words text-center text-[0.6875rem] text-[var(--muted)]">{axisLabel(axis)}</figcaption>
       </figure>
       <div className="mt-2 flex min-w-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--border)] pt-2">
         <div role="status" className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 break-words">
@@ -213,6 +248,8 @@ function AnalysisPanel({ run, metric, point, slices, defaultAxis, onCalibrationC
     run: run.id, point: String(calibration.analysis.point_index), revision: calibration.id,
     ...(run.recipe_path ? { recipe: run.recipe_path } : {}),
   });
+  const fitAxis = axes.find(item => item.name === axis);
+  const fitAxisLabel = fitAxis ? axisLabel(fitAxis) : fit?.unit ? `${axis} (${fit.unit})` : axis;
 
   async function work(action: () => Promise<void>) {
     setBusy(true);
@@ -264,18 +301,28 @@ function AnalysisPanel({ run, metric, point, slices, defaultAxis, onCalibrationC
               }}>Inspect recorded peak</Link>}
             </div>
             {fit.samples && (
-              <div className="h-52 min-w-0" aria-label="Rabi model and observed samples">
-                <ResponsiveContainer width="100%" height="100%" minWidth={0}>
-                  <LineChart data={fit.samples} margin={{ top: 14, left: 0, right: 12, bottom: 0 }}>
-                    <CartesianGrid stroke="var(--border)" strokeDasharray="3 3" />
-                    <XAxis type="number" dataKey="x" domain={["dataMin", "dataMax"]} tick={chartTick} minTickGap={12} />
-                    <YAxis width={68} tick={chartTick} tickFormatter={value => formatValue(value, 4)} />
-                    <Tooltip contentStyle={{ background: "var(--panel)", border: "1px solid var(--border)" }} />
-                    <Line dataKey="observed" stroke="var(--accent)" isAnimationActive={false} dot />
-                    <Line dataKey="fitted" stroke="var(--accent-2)" isAnimationActive={false} dot={false} />
-                  </LineChart>
-                </ResponsiveContainer>
-              </div>
+              <figure className="min-w-0 space-y-1">
+                <div className="h-56 min-w-0" aria-label="Rabi model and observed samples">
+                  <ResponsiveContainer width="100%" height="100%" minWidth={0}>
+                    <LineChart data={fit.samples} margin={{ top: 14, left: 6, right: 12, bottom: 16 }}>
+                      <CartesianGrid stroke="var(--pl-grid-line)" />
+                      <XAxis type="number" dataKey="x" domain={["dataMin", "dataMax"]} tick={chartTick} stroke="var(--pl-line-strong)"
+                        minTickGap={12} tickFormatter={value => formatValue(value, 4)}
+                        label={{ value: fitAxisLabel, position: "insideBottom", offset: -10, ...chartLabel }} />
+                      <YAxis width={68} tick={chartTick} stroke="var(--pl-line-strong)" tickFormatter={value => formatValue(value, 4)}
+                        label={{ value: metric, angle: -90, position: "insideLeft", offset: 0, style: { textAnchor: "middle" }, ...chartLabel }} />
+                      <Tooltip content={chartTooltip(fitAxisLabel, { observed: "Observed " + metric, fitted: "Fitted model" })}
+                        cursor={{ stroke: "var(--pl-line-strong)" }} />
+                      <Line dataKey="fitted" name="Fitted model" stroke="var(--pl-accent)" strokeWidth={2} isAnimationActive={false} dot={false} />
+                      <Line dataKey="observed" name="Observed" stroke="none" isAnimationActive={false} dot={sampleDot} activeDot={activeDot} />
+                    </LineChart>
+                  </ResponsiveContainer>
+                </div>
+                <figcaption className="flex flex-wrap justify-center gap-3 text-[0.6875rem] text-[var(--muted)]">
+                  <span><span aria-hidden="true" style={{ color: "var(--pl-sig-probe)" }}>●</span> Observed {metric}</span>
+                  <span><span aria-hidden="true" style={{ color: "var(--pl-accent)" }}>━</span> Fitted model</span>
+                </figcaption>
+              </figure>
             )}
             {typeof fit.value === "number" && (
               <div className="flex flex-wrap items-end gap-2">
@@ -458,7 +505,7 @@ function SweepResults({ run, runs, experimentMode, initialPoint, onCalibrationCh
     <div className="min-w-0 space-y-4">
       {heatmap ? (
         <Heatmap key={metricLabel} heatmapData={heatmap} selectedIndex={selectedPoint?.index ?? null} onSelect={setSelectedIndex}
-          transposed={transposed} onTranspose={() => setTransposed(value => !value)} sliceKey={sliceKey} controls={controls} />
+          transposed={transposed} onTranspose={() => setTransposed(value => !value)} sliceKey={sliceKey} controls={controls} valueLabel={metricLabel} />
       ) : (
         <Panel title={experimentMode ? "Experiment Results" : "Sweep Results"}>
           <div className="space-y-3 text-xs">{controls}{result}</div>
