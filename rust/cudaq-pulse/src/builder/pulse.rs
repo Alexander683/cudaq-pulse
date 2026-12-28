@@ -1670,7 +1670,10 @@ impl KernelBuilder<'_> {
         let result = self.reserve(1)?;
         let (value, mask) = match duration {
             Duration::Cycles(cycles) => (cycles, 0),
-            Duration::Expression(expr) => (self.numeric(&expr, NumericType::I64)?, 1 << 2),
+            Duration::Expression(expr) => {
+                self.uses_float_duration |= expr.uses_float_parameter();
+                (self.numeric(&expr, NumericType::I64)?, 1 << 2)
+            }
             Duration::Time(_) => unreachable!("resolved duration"),
         };
         self.op(packed::write_wait, &[input, result, value], mask)?;
@@ -1694,6 +1697,7 @@ impl KernelBuilder<'_> {
         let input = self.line_state(key)?.id;
         let result = self.reserve(1)?;
         let runtime = duration.contains_runtime_choice();
+        self.uses_float_duration |= duration.uses_float_parameter();
         let rounded = (duration + 0.5).cast(NumericType::I64);
         let length = self.numeric(&rounded, NumericType::I64)?;
         let runtime_site = if runtime {
@@ -1969,6 +1973,7 @@ impl KernelBuilder<'_> {
         let (duration_operand, known_duration, duration_mask) = match duration {
             Duration::Cycles(cycles) => (cycles, Some(cycles), 0),
             Duration::Expression(expression) => {
+                self.uses_float_duration |= expression.uses_float_parameter();
                 (self.numeric(&expression, NumericType::I64)?, None, 1 << 1)
             }
             Duration::Time(_) => unreachable!("resolved duration"),

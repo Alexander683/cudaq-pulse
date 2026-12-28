@@ -486,6 +486,7 @@ pub struct KernelBuilder<'a> {
     expectation_count: usize,
     has_definition_calls: bool,
     has_rolled_classical_calls: bool,
+    uses_float_duration: bool,
     qudits: BTreeMap<(usize, i64), Qudit>,
     lines: Vec<LineState>,
     highest_line_carrier: i64,
@@ -544,6 +545,7 @@ impl<'a> KernelBuilder<'a> {
             expectation_count: 0,
             has_definition_calls: false,
             has_rolled_classical_calls: false,
+            uses_float_duration: false,
             qudits: BTreeMap::new(),
             lines: Vec::new(),
             highest_line_carrier: i64::MIN,
@@ -1146,6 +1148,7 @@ pub struct Kernel<'a> {
     pub(crate) op_count: usize,
     pub(crate) has_definition_calls: bool,
     pub(crate) has_rolled_classical_calls: bool,
+    pub(crate) uses_float_duration: bool,
     pub(crate) has_selects: bool,
     pub(crate) max_duration_cycles: Option<i64>,
 }
@@ -1256,6 +1259,7 @@ impl<'a> Kernel<'a> {
             op_count: builder.op_count,
             has_definition_calls: builder.has_definition_calls,
             has_rolled_classical_calls: builder.has_rolled_classical_calls,
+            uses_float_duration: builder.uses_float_duration,
             has_selects,
             max_duration_cycles: builder.cycle_limit.map(|limit| limit.max_cycles),
         })

@@ -325,6 +325,7 @@ fn compile_and_lower_reuses_a_concrete_schedule() {
 
     let first = compiled.lower(&[Argument::Float(0.125)]).unwrap();
     assert!(first.carriers().is_empty());
+    assert!(!first.rescheduled());
     let repeated = compiled.lower(&[Argument::Float(0.125)]).unwrap();
     let other = compiled.lower(&[Argument::Float(0.25)]).unwrap();
     assert_eq!(

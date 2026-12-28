@@ -19,7 +19,9 @@ Compile and Inspect a Program
 .. lang-only:: rust
 
    Define a ``#[kernel]`` function and call it with a ``Target``. Compile the
-   returned kernel, then call ``lower`` with concrete arguments to get a schedule. The
+   returned kernel, then call ``lower`` with concrete arguments to get a schedule.
+   Call ``schedule()`` to inspect the timed events and index into large loops
+   without expanding them into a list. The
    :download:`complete Rust example <../rust/user_guide/compilation.rs>` uses
    the :download:`transmon target <../rust/targets/transmon_surface17.json>`.
 

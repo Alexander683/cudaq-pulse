@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use cudaq_pulse::{
-    BuildResult, CompileOptions, LoadOptions, LoopMode, Target,
+    Argument, BuildResult, CompileOptions, LoadOptions, LoopMode, Param, Target,
     backends::{Backend, BackendError, FlatProgram},
     compile,
     compiler::ShotTimingOptions,
@@ -135,6 +135,34 @@ fn windows_keep_the_original_schedule_and_include_the_shot_gap() {
     let difference = split.shot_duration(&options).unwrap().as_nanoseconds()
         - full.shot_duration(&options).unwrap().as_nanoseconds();
     assert_eq!(difference, expected.gap_ns);
+}
+
+#[test]
+fn a_float_wait_refuses_automatic_program_splitting() {
+    #[kernel]
+    fn variable_rounds() -> BuildResult<()> {
+        let q = qudit(0)?;
+        let gap = Param::<f64>::new(0, "gap");
+        let mut line = drive_line(&q)?;
+        let wave = square(8, 0.1)?;
+        repeat(0..6, LoopMode::Recorded, {
+            drive(&mut line, wave)?;
+            variable_wait(&mut line, gap.expr(), 8, Some(16))?;
+        })
+    }
+
+    let target = target_with_budget(4, 3, &["play", "wait", "sync"]);
+    let kernel = variable_rounds(&target).unwrap();
+    let compiled = compile(&kernel, &CompileOptions::default()).unwrap();
+    let result = compiled.lower(&[Argument::Float(8.0)]);
+    let error = match result {
+        Err(error) => error.to_string(),
+        Ok(_) => panic!("a float wait unexpectedly allowed a program split"),
+    };
+    assert!(
+        error.contains("a wait's length is a float value"),
+        "{error}"
+    );
 }
 
 #[test]

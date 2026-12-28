@@ -442,6 +442,9 @@ fn find_programs(
     if !compact.calls.is_empty() {
         return Err(refusal("it calls classical functions"));
     }
+    if scheduled.rescheduled() {
+        return Err(refusal("a wait's length is a float value"));
+    }
     if !scheduled.timing()?.breaks.is_empty() {
         return Err(refusal("a wait's length is a runtime value"));
     }
