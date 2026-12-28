@@ -711,7 +711,11 @@ impl Scheduled {
     /// Read the scheduled pulses, waits, tone changes, and acquisition windows.
     #[doc = include_str!("python_links/compiler/Scheduled/detail.md")]
     pub fn detail(&self) -> Result<crate::Detail, Error> {
-        self.detail_with_acquisition_timing(self.module.detail()?, self.detectors.as_deref())
+        // The flat writer and the detailed walk use the same target tables.
+        // The typed walk also covers probe windows and multi-controller programs.
+        let options = crate::export::ExportOptions::new(self.quantum_system_name(), self.target());
+        let detail = self.module.detail()?.with_native_frequencies(&options);
+        self.detail_with_acquisition_timing(detail, self.detectors.as_deref())
     }
 
     /// Read one controller's detail in its own clock cycles. Event and line

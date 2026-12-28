@@ -9,7 +9,7 @@ use serde::Deserialize;
 use super::{Buffer, Module, TableStrings, check_status};
 use crate::{
     Error,
-    export::{Expression, Scalar, Waveform},
+    export::{ExportOptions, Expression, Scalar, Waveform},
 };
 
 /// An owned snapshot of controller events and acquisitions in a scheduled program.
@@ -34,8 +34,8 @@ pub struct Detail {
 
 impl Detail {
     /// Lines served by this detail's controller, with their global indices and
-    /// native frequencies when present in the controller export. A whole-program
-    /// detail enumerates every acquired line.
+    /// shot-start frequencies when known. A whole-program detail enumerates
+    /// every acquired line.
     pub fn controller_lines(&self) -> impl Iterator<Item = (usize, &DetailLine, Option<f64>)> {
         self.lines.iter().enumerate().filter_map(|(index, line)| {
             let frequency = match &self.selected_lines {
@@ -64,6 +64,30 @@ impl Detail {
     /// Read a value used by a tone change, branch condition or another expression.
     pub fn expression(&self, index: usize) -> Option<&DetailExpression> {
         self.expressions.get(index)
+    }
+
+    pub(crate) fn with_native_frequencies(mut self, options: &ExportOptions<'_>) -> Self {
+        self.selected_lines = Some(Arc::new(
+            self.lines
+                .iter()
+                .enumerate()
+                .map(|(index, line)| {
+                    let frequencies = if line.role == "drive" {
+                        options.drive_frequencies_hz
+                    } else {
+                        options.readout_frequencies_hz
+                    };
+                    let frequency = line
+                        .qudit
+                        .and_then(|qudit| usize::try_from(qudit).ok())
+                        .and_then(|qudit| frequencies.get(qudit))
+                        .copied()
+                        .filter(|frequency| frequency.is_finite());
+                    (index, frequency)
+                })
+                .collect(),
+        ));
+        self
     }
 
     pub(crate) fn select_controller(mut self, bytes: &[u8]) -> Result<Self, Error> {
