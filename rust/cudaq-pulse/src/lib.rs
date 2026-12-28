@@ -351,8 +351,8 @@ pub use compiler::{
     IdleColour, IdleFill, IdleOutcome, IdleReplacement, IdleReplacementDisplay,
     IdleReplacementError, IdleWindow, IdleWindowStatus, IdleWindows, Pass, Schedule,
     ScheduleEvents, Scheduled, ScheduledLine, ScheduledLineComponent, ShotReset, ShotTiming,
-    ShotTimingOptions, StaggeredIdleFill, StaggeredIdleReplacement, compile, compile_for_idle,
-    load, load_with_classical,
+    ShotTimingOptions, StaggeredIdleFill, StaggeredIdleReplacement, WaitRequirements, compile,
+    compile_for_idle, load, load_with_classical,
 };
 pub use gates::{DragCalibration, DriveCalibration, Gate, GateCalibration, ReadoutCalibration};
 pub use simulation::{

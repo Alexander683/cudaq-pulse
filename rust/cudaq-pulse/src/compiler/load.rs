@@ -539,6 +539,22 @@ impl std::fmt::Display for GenericSchedule<'_> {
 }
 
 impl GenericSchedule<'_> {
+    fn source(&self) -> &Module {
+        if let Some(kernel) = self.program.generic_compiled_state() {
+            &kernel.source
+        } else if let Some(loaded) = &self.program.loaded
+            && !loaded.bindings.arguments.is_empty()
+        {
+            loaded
+                .bindings
+                .symbolic
+                .as_deref()
+                .unwrap_or(&loaded.parsed)
+        } else {
+            &self.program.module
+        }
+    }
+
     /// Names of the values accepted by [`Self::bind`], in argument order.
     /// Values folded by the assembly loader are available through
     /// [`Scheduled::rebind`] instead.
@@ -563,20 +579,21 @@ impl GenericSchedule<'_> {
 
     /// Print the Pulse IR with the numeric arguments still symbolic.
     pub fn mlir(&self) -> Result<String, Error> {
+        self.source().print(IrLevel::Pulse)
+    }
+
+    /// Whether the generic source can be scheduled before binding. A compiled
+    /// source is checked on a copy so future bindings retain their own timing.
+    pub fn scheduled(&self) -> Result<bool, Error> {
         if let Some(kernel) = self.program.generic_compiled_state() {
-            kernel.source.print(IrLevel::Pulse)
-        } else if let Some(loaded) = &self.program.loaded
-            && !loaded.bindings.arguments.is_empty()
-        {
-            loaded
-                .bindings
-                .symbolic
-                .as_ref()
-                .unwrap_or(&loaded.parsed)
-                .print(IrLevel::Pulse)
-        } else {
-            self.program.mlir(IrLevel::Pulse)
+            return Ok(kernel.schedule_symbolic_source()?.is_some());
         }
+        Ok(self.source().scheduled_duration_cycles()?.is_some())
+    }
+
+    /// The timing checks shared by calls bound from this source.
+    pub fn waits(&self) -> Option<super::WaitRequirements> {
+        self.program.waits()
     }
 
     /// Bind one value per parameter. Runtime qudit placements and loaded

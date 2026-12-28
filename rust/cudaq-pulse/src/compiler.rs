@@ -509,6 +509,15 @@ struct SpecializationCache {
     evictions: usize,
 }
 
+/// Durations and waveform widths checked when binding floating-point kernel arguments.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct WaitRequirements {
+    /// One or more waits or pulses use a float argument to compute their duration.
+    pub durations: bool,
+    /// One or more waveform sigmas depend on a float argument.
+    pub sigmas: bool,
+}
+
 /// An owned native module with concrete arguments and scheduling applied.
 #[derive(Clone, Debug)]
 #[doc = include_str!("python_links/compiler/Scheduled.md")]
@@ -655,6 +664,23 @@ impl Scheduled {
     #[doc = include_str!("python_links/compiler/Scheduled/rescheduled.md")]
     pub fn rescheduled(&self) -> bool {
         self.target.properties.uses_float_duration
+    }
+
+    /// Whether the generic source can be scheduled before binding the call.
+    pub fn scheduled(&self) -> Result<bool, Error> {
+        self.generic().scheduled()
+    }
+
+    /// The timing checks that depend on float arguments in the recorded kernel.
+    /// A concrete call keeps the checks of its generic source.
+    pub fn waits(&self) -> Option<WaitRequirements> {
+        let properties = self.target.properties;
+        (properties.uses_float_duration || properties.uses_float_sigma).then_some(
+            WaitRequirements {
+                durations: properties.uses_float_duration,
+                sigmas: properties.uses_float_sigma,
+            },
+        )
     }
 
     pub(crate) fn with_simulation_target(&self, target: &Target) -> Result<Self, Error> {
@@ -1089,7 +1115,7 @@ impl Scheduled {
     /// Return the longest run time in cycles, or `None` for an unbounded wait.
     #[doc = include_str!("python_links/Scheduled/latest_end_cycles.md")]
     pub fn latest_end_cycles(&self) -> Result<Option<i64>, Error> {
-        self.timing()?.latest_end_cycles(self.duration_cycles()?)
+        self.timing()?.latest_end_cycles(self)
     }
 
     /// Read the schedule segments opened by variable and blocking waits.
@@ -1192,6 +1218,7 @@ struct ScheduleTarget {
 struct ScheduleProperties {
     timings: CompileTimings,
     uses_float_duration: bool,
+    uses_float_sigma: bool,
     reused_trace_for_line_delays: bool,
 }
 
@@ -1670,6 +1697,7 @@ fn compile_recorded(
                 schedule: scheduling,
             },
             uses_float_duration: kernel.uses_float_duration,
+            uses_float_sigma: kernel.uses_float_sigma,
             reused_trace_for_line_delays: kernel.reused_trace_for_line_delays,
         },
         idle.map(idle::IdleRecording::into_sites),

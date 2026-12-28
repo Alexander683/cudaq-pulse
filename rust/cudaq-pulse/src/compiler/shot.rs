@@ -254,7 +254,7 @@ impl Scheduled {
             (None, Some(_)) => program_gaps(Some(self.program_starts()), scheduled_end, shots)?,
             (starts, _) => program_gaps(starts, scheduled_end, shots)?,
         };
-        let Some(latest) = timing.latest_end_cycles(scheduled_end)? else {
+        let Some(latest) = timing.latest_end_from_scheduled_cycles(scheduled_end)? else {
             let point = timing
                 .breaks
                 .iter()

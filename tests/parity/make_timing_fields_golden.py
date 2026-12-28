@@ -65,6 +65,13 @@ def fixed_loop(a):
         drive(da, square(40, 0.1))
 
 
+@pulse.kernel
+def trailing_answer(a):
+    ra = get_readout_line(a)
+    outcome = readout(ra, square(40, 0.05))
+    next_wait.submit([outcome]).result()
+
+
 def timing_fields(program):
     timing = program.timing
     breaks = []
@@ -101,6 +108,7 @@ def fixture():
         ("unbounded wait", unbounded_wait, (b,)),
         ("blocking answer", blocking_answer, (a, b)),
         ("fixed loop", fixed_loop, (a,)),
+        ("trailing answer", trailing_answer, (a,)),
     ):
         program = pulse.compile(
             kernel, control_system=control, unroll_threshold=0, quantum_system=system
@@ -108,7 +116,11 @@ def fixture():
         mlir = program.mlir()
         # A report from these bytes keeps the callable names recorded in MLIR.
         program.classical = ()
-        fixtures[name] = {"mlir": mlir, "timing": timing_fields(program)}
+        fixtures[name] = {
+            "mlir": mlir,
+            "timing": timing_fields(program),
+            "latest_end_cycles": program.timing.latest_end_cycles,
+        }
     return fixtures
 
 
