@@ -455,6 +455,12 @@ CQP_API cqp_status cqp_module_duration_cycles(cqp_module module, int64_t *out);
  * program cycles. String offsets point at NUL-terminated UTF-8 strings. */
 CQP_API cqp_status cqp_module_events(cqp_module module, int64_t inline_limit,
                                      cqp_event_table *out);
+/* Count root event rows without allocating a table. Each timed row in a
+ * loop counts once per trip, with saturation at SIZE_MAX. For retained
+ * calls, sets *available to zero and leaves *out at zero. Otherwise
+ * sets *available to one. */
+CQP_API cqp_status cqp_module_root_event_count(cqp_module module, size_t *out,
+                                               uint8_t *available);
 /* Read allocation-order drive, readout, and coupling lines, including unused
  * lines. */
 CQP_API cqp_status cqp_module_lines(cqp_module module,

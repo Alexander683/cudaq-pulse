@@ -47,6 +47,41 @@ impl ScheduleOptions<'_> {
             ..Self::default()
         }
     }
+
+    fn with_native<T>(
+        &self,
+        call: impl FnOnce(&sys::cqp_schedule_options) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let allocated;
+        let policy = match self.policy {
+            "asap" => c"asap",
+            "alap" => c"alap",
+            "rcp" => c"rcp",
+            "alap_rcp" => c"alap_rcp",
+            name => {
+                allocated = c_string(name, "schedule policy")?;
+                &allocated
+            }
+        };
+        call(&sys::cqp_schedule_options {
+            size: mem::size_of::<sys::cqp_schedule_options>(),
+            policy: policy.as_ptr(),
+            max_drives: self.max_drives,
+            max_readouts: self.max_readouts,
+            readout_latency: self.readout_latency,
+            switch_penalty: self.switch_penalty,
+        })
+    }
+}
+
+fn check_schedule_status(status: sys::cqp_status) -> Result<(), Error> {
+    check_status(status).map_err(|error| match error {
+        Error::Native(error) => match error.scheduling_error_code() {
+            Some(code) => Error::Compilation { error, code },
+            None => Error::Native(error),
+        },
+        error => error,
+    })
 }
 
 /// The line on which a branch waits for a readout result.
@@ -321,62 +356,33 @@ impl Module {
 
     /// Schedule this module in place with the selected native policy.
     pub fn schedule(&self, options: &ScheduleOptions<'_>) -> Result<(), Error> {
-        self.schedule_native(options, false).map(|_| ())
+        options.with_native(|options| {
+            // SAFETY: The module, options, and policy are live for this call.
+            check_schedule_status(unsafe { sys::cqp_module_schedule(self.raw.as_ptr(), options) })
+        })
     }
 
-    pub(crate) fn schedule_with_placed(
-        &self,
-        options: &ScheduleOptions<'_>,
-    ) -> Result<Option<Self>, Error> {
-        self.schedule_native(options, true)
-    }
-
-    fn schedule_native(
-        &self,
+    pub(crate) fn schedule_owned(
+        self,
         options: &ScheduleOptions<'_>,
         keep_placed: bool,
-    ) -> Result<Option<Self>, Error> {
-        let allocated;
-        let policy = match options.policy {
-            "asap" => c"asap",
-            "alap" => c"alap",
-            "rcp" => c"rcp",
-            "alap_rcp" => c"alap_rcp",
-            name => {
-                allocated = c_string(name, "schedule policy")?;
-                &allocated
-            }
-        };
-        let raw_options = sys::cqp_schedule_options {
-            size: mem::size_of::<sys::cqp_schedule_options>(),
-            policy: policy.as_ptr(),
-            max_drives: options.max_drives,
-            max_readouts: options.max_readouts,
-            readout_latency: options.readout_latency,
-            switch_penalty: options.switch_penalty,
-        };
-        let mut placed = ptr::null_mut();
-        // SAFETY: The module, options and C string remain live for the call.
-        // The optional output slot receives an independently owned snapshot.
-        let status = unsafe {
-            if keep_placed {
-                sys::cqp_module_schedule_with_placed(self.raw.as_ptr(), &raw_options, &mut placed)
+    ) -> Result<(Self, Option<Self>), Error> {
+        options.with_native(|options| {
+            let mut raw = mem::ManuallyDrop::new(self).raw.as_ptr();
+            let mut placed = ptr::null_mut();
+            let snapshot = if keep_placed {
+                ptr::from_mut(&mut placed)
             } else {
-                sys::cqp_module_schedule(self.raw.as_ptr(), &raw_options)
-            }
-        };
-        check_status(status).map_err(|error| match error {
-            Error::Native(error) => match error.scheduling_error_code() {
-                Some(code) => Error::Compilation { error, code },
-                None => Error::Native(error),
-            },
-            error => error,
-        })?;
-        if placed.is_null() {
-            Ok(None)
-        } else {
-            Self::from_raw(placed, "retain placed calibration calls").map(Some)
-        }
+                ptr::null_mut()
+            };
+            // SAFETY: The module is exclusively owned and the options and
+            // policy are live. Native code releases the module on failure.
+            check_schedule_status(unsafe {
+                sys::cqp_module_schedule_owned(&mut raw, options, snapshot)
+            })?;
+            let placed = ptr::NonNull::new(placed).map(|raw| Self { raw });
+            Ok((Self::from_raw(raw, "schedule owned module")?, placed))
+        })
     }
 
     pub(crate) fn swap_placed(
@@ -547,6 +553,21 @@ impl Module {
         Self::from_raw(out, "place module qudits")
     }
 
+    pub(crate) fn place_qudits_owned(
+        self,
+        carriers: &[i64],
+        drive_frequencies_hz: &[f64],
+        readout_frequencies_hz: &[f64],
+    ) -> Result<Self, Error> {
+        let placement = qudit_placement(carriers, drive_frequencies_hz, readout_frequencies_hz);
+        let mut module = mem::ManuallyDrop::new(self).raw.as_ptr();
+        // SAFETY: The handle is exclusively owned and the placement borrows
+        // live inputs. The native call returns ownership on success and frees
+        // the handle on failure.
+        check_status(unsafe { sys::cqp_module_place_qudits_owned(&mut module, &placement) })?;
+        Self::from_raw(module, "place owned module qudits")
+    }
+
     /// Bind runtime qudit slots and numeric arguments on a copy.
     /// Frequency tables are indexed by physical carrier ID. Missing readout
     /// entries use the corresponding drive frequency.
@@ -595,6 +616,19 @@ impl Module {
         let storage = Buffer(table.storage);
         check_status(status)?;
         copy_event_table(&table, &storage)
+    }
+
+    pub(crate) fn root_operation_count(&self) -> Result<usize, Error> {
+        let mut count = 0;
+        let mut available = 0;
+        // SAFETY: The module is live and both output pointers are writable.
+        check_status(unsafe {
+            sys::cqp_module_root_event_count(self.raw.as_ptr(), &mut count, &mut available)
+        })?;
+        if available == 0 {
+            return Ok(self.events(-1)?.root_operation_count());
+        }
+        Ok(count)
     }
 }
 

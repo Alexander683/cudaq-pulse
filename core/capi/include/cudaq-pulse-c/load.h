@@ -145,6 +145,14 @@ CQP_API cqp_status cqp_module_read(const void *data, size_t byte_count,
                                    const cqp_read_options *options,
                                    cqp_module *out);
 
+/* Read verified MLIR and load the selected function in one owned module.
+ * read_options may be NULL. load_options and out are required. Release the
+ * result with cqp_module_free. */
+CQP_API cqp_status cqp_module_read_entry(const void *data, size_t byte_count,
+                                         const cqp_read_options *read_options,
+                                         const cqp_load_options *load_options,
+                                         cqp_module *out);
+
 /* Copy the definitions for a packed module's named calls. The scheduler
  * resolves them after the pre-schedule passes. The packed entry is main. */
 CQP_API cqp_status cqp_module_resolve_definitions(

@@ -6,14 +6,18 @@
 
 #include "ContextDialects.h"
 #include "InPlacePool.h"
+#include "Schedule.h"
 #include "cudaq-pulse/Dialect/Pulse/CouplingLines.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/Support/ThreadPool.h"
 #include "mlir/AsmParser/AsmParser.h"
+#include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Rewrite/FrozenRewritePatternSet.h"
 
+#include <algorithm>
 #include <charconv>
 #include <cstdint>
 #include <cstdlib>
@@ -127,10 +131,49 @@ private:
 /// texts set_attributes() parsed in it.
 class ContextStore {
 public:
-  /// (policy, rcp's four resource limits or zeros, whether the classical
-  /// calls are checked, whether the frame-changes pass runs).
-  using Options =
-      std::tuple<std::string, int64_t, int64_t, int64_t, int64_t, bool, bool>;
+  using Options = SchedulePipelineOptions;
+
+  /// The parsed definition and a few immutable callees in the same context.
+  /// A callee is determined by the drive and readout lines the caller passes.
+  class LoadedDefinition {
+  public:
+    explicit LoadedDefinition(mlir::OwningOpRef<mlir::ModuleOp> module)
+        : module(std::move(module)) {}
+
+    mlir::ModuleOp get() const { return module.get(); }
+
+    mlir::OwningOpRef<mlir::func::FuncOp>
+    cloneCallee(llvm::StringRef lines) const {
+      std::lock_guard<std::mutex> guard(mutex);
+      for (const auto &[key, callee] : callees)
+        if (lines == key)
+          return mlir::OwningOpRef<mlir::func::FuncOp>(callee.get().clone());
+      return {};
+    }
+
+    void keepCallee(llvm::StringRef lines, mlir::func::FuncOp callee) const {
+      mlir::OwningOpRef<mlir::func::FuncOp> evicted;
+      std::lock_guard<std::mutex> guard(mutex);
+      if (std::any_of(callees.begin(), callees.end(),
+                      [&](const auto &entry) { return lines == entry.first; }))
+        return;
+      if (callees.size() == kMaxCallees) {
+        evicted = std::move(callees.front().second);
+        callees.erase(callees.begin());
+      }
+      callees.emplace_back(
+          lines.str(), mlir::OwningOpRef<mlir::func::FuncOp>(callee.clone()));
+    }
+
+  private:
+    static constexpr size_t kMaxCallees = 4;
+    const mlir::OwningOpRef<mlir::ModuleOp> module;
+    mutable std::mutex mutex;
+    mutable std::vector<
+        std::pair<std::string, mlir::OwningOpRef<mlir::func::FuncOp>>>
+        callees;
+  };
+  using ParsedDefinition = std::shared_ptr<const LoadedDefinition>;
 
   /// `pool` is the pool `context` runs its passes on (CompileThreads).
   explicit ContextStore(
@@ -315,6 +358,51 @@ public:
     return attr;
   }
 
+  /// Retain small parsed definitions in their load context. Exact source and
+  /// name determine both the IR and its recorded diagnostic locations.
+  static ParsedDefinition parsedDefinition(
+      mlir::MLIRContext *context, llvm::StringRef name, llvm::StringRef text,
+      llvm::function_ref<mlir::OwningOpRef<mlir::ModuleOp>()> parse) {
+    auto matches = [&](const DefinitionEntry &entry) {
+      return name == entry.name && text == entry.text;
+    };
+    if (text.size() <= kMaxDefinitionBytes) {
+      std::lock_guard<std::mutex> guard(lock());
+      auto found = contexts().find(context);
+      if (found != contexts().end() && found->second->definitions) {
+        const auto &entries = *found->second->definitions;
+        auto entry = std::find_if(entries.begin(), entries.end(), matches);
+        if (entry != entries.end())
+          return entry->module;
+      }
+    }
+    auto module = parse();
+    if (!module)
+      return {};
+    auto made = std::make_shared<const LoadedDefinition>(std::move(module));
+    if (text.size() > kMaxDefinitionBytes)
+      return made;
+    ParsedDefinition evicted;
+    {
+      std::lock_guard<std::mutex> guard(lock());
+      auto found = contexts().find(context);
+      if (found == contexts().end())
+        return made;
+      auto &entries = found->second->definitions;
+      if (!entries)
+        entries = std::make_unique<std::vector<DefinitionEntry>>();
+      auto entry = std::find_if(entries->begin(), entries->end(), matches);
+      if (entry != entries->end())
+        return entry->module;
+      if (entries->size() == kMaxDefinitions) {
+        evicted = std::move(entries->front().module);
+        entries->erase(entries->begin());
+      }
+      entries->push_back({name.str(), text.str(), made});
+    }
+    return made;
+  }
+
   /// The lock is held across fork, so that a child inherits it unlocked.
   /// The child runs every context's passes on a pool of its own, of the
   /// same kind: the parent's threads are not in it.
@@ -342,6 +430,13 @@ private:
   std::unique_ptr<AttrNames> attrNames;
   static constexpr size_t kMaxTexts = 64;
   std::unordered_map<std::string, mlir::Attribute> texts;
+  struct DefinitionEntry {
+    std::string name, text;
+    ParsedDefinition module;
+  };
+  static constexpr size_t kMaxDefinitions = 8;
+  static constexpr size_t kMaxDefinitionBytes = 16 * 1024;
+  std::unique_ptr<std::vector<DefinitionEntry>> definitions;
   // Frozen pattern sets by key (canonicalPatternsFor, foldBinding).
   static constexpr size_t kMaxPatternSets = 64;
   std::unordered_map<std::string,

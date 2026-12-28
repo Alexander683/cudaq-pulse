@@ -92,6 +92,13 @@ CQP_API cqp_status cqp_module_schedule(cqp_module module,
  * for same-timing definition swaps. The caller owns a non-NULL snapshot. */
 CQP_API cqp_status cqp_module_schedule_with_placed(
     cqp_module module, const cqp_schedule_options *options, cqp_module *placed);
+/* Schedule an exclusively owned module. On success *module retains ownership
+ * of the scheduled module. On failure it is freed and *module is NULL.
+ * If placed is provided, it must be a separate slot. The caller owns any
+ * non-NULL placed snapshot. */
+CQP_API cqp_status cqp_module_schedule_owned(
+    cqp_module *module, const cqp_schedule_options *options,
+    cqp_module *placed);
 
 typedef enum {
   CQP_RESULT_WAIT_DRIVE = 0,
@@ -143,6 +150,12 @@ CQP_API cqp_status cqp_module_insert_idle_fills(cqp_module module,
 CQP_API cqp_status cqp_module_serialize(cqp_module module, cqp_buffer *out);
 CQP_API cqp_status cqp_module_bind(cqp_module module, const double *values,
                                    size_t count, cqp_module *out);
+/* Bind floating-point arguments in a copy of an unscheduled packed module
+ * with its runtime qudits already placed. Fold and schedule the bound copy
+ * as a single pipeline. The caller owns the returned module. */
+CQP_API cqp_status cqp_module_bind_and_schedule(
+    cqp_module module, cqp_span_f64 values, const cqp_schedule_options *options,
+    cqp_module *out);
 /* Bind and fold a copy before scheduling its now-concrete durations. */
 CQP_API cqp_status cqp_module_specialize(cqp_module module, cqp_span_f64 floats,
                                          cqp_span_i64 integers,
@@ -161,6 +174,12 @@ typedef struct {
 CQP_API cqp_status cqp_module_place_qudits(cqp_module module,
                                            const cqp_qudit_placement *placement,
                                            cqp_module *out);
+
+/* Place runtime qudits in an exclusively owned module, retaining its numeric
+ * arguments. A successful call leaves the placed module in *module. On
+ * failure the input module is freed and *module is NULL. */
+CQP_API cqp_status cqp_module_place_qudits_owned(
+    cqp_module *module, const cqp_qudit_placement *placement);
 
 /* Bind runtime qudits and numeric arguments on a copy before scheduling.
  * The input module and all spans are borrowed for the call. */
