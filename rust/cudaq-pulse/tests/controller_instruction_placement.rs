@@ -375,3 +375,82 @@ fn explicit_shared_outputs_share_shapes_and_tone_capacity_like_python() {
         assert_eq!(report.violations, expected);
     }
 }
+
+#[kernel]
+fn feedline_tones(sequential: bool) -> BuildResult<()> {
+    let mut first = readout_line(&qudit(0)?)?;
+    let mut second = readout_line(&qudit(1)?)?;
+    let mut third = readout_line(&qudit(2)?)?;
+    let mut fourth = readout_line(&qudit(3)?)?;
+    readout(&mut first, square(40, 0.05)?)?;
+    if sequential {
+        sync(&mut first, &mut second, &mut third, &mut fourth)?;
+    }
+    let signal = probe(&mut second, square(40, 0.05)?)?;
+    acquire(
+        signal,
+        square(16, 1.0)?,
+        8,
+        &[[0.0, 0.0, 0.002], [1.0, 0.0, 0.0]],
+    )?;
+    if sequential {
+        sync(&mut first, &mut second, &mut third, &mut fourth)?;
+    }
+    readout(&mut third, square(40, 0.05)?)?;
+    if sequential {
+        sync(&mut first, &mut second, &mut third, &mut fourth)?;
+    }
+    readout(&mut fourth, square(40, 0.05)?)?;
+    Ok(())
+}
+
+#[test]
+fn explicit_feedline_checks_active_tones_like_python() {
+    let fixtures: Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/controller_instruction_placement.json"
+    ))
+    .unwrap();
+    let group = &fixtures["shared_output_active_tones"];
+    let target = QuantumSystem::from_dict(&group["system"])
+        .unwrap()
+        .target()
+        .unwrap();
+    for (name, case) in group["cases"].as_object().unwrap() {
+        let sequential = case["sequential"].as_bool().unwrap();
+        let placed = compile(
+            &feedline_tones(&target, sequential).unwrap(),
+            &CompileOptions {
+                schedule: Schedule::Asap,
+                passes: &[],
+                ..CompileOptions::default()
+            },
+        )
+        .unwrap()
+        .lower(&[])
+        .unwrap();
+        let mut alternate = group["system"].clone();
+        alternate["control_system"]["controllers"][0] = case["controller"].clone();
+        let alternate = QuantumSystem::from_dict(&alternate).unwrap();
+        let configuration = alternate
+            .control_configuration()
+            .unwrap()
+            .controllers()
+            .next()
+            .unwrap();
+        let limits = ControllerLimits {
+            shared_output_lines: Some(configuration),
+            ..ControllerLimits::default()
+        };
+        let expected: Vec<String> = serde_json::from_value(case["violations"].clone()).unwrap();
+        let report = placed.check_limits(&limits).unwrap();
+        assert_eq!(report.violation_count, expected.len() as u64, "{name}");
+        assert_eq!(report.violations, expected, "{name}");
+        assert!(report.unresolved.is_empty(), "{name}");
+        assert!(!report.needs_summary, "{name}");
+        assert_eq!(
+            check(&placed, Some(&limits)).unwrap().violations,
+            expected,
+            "{name}"
+        );
+    }
+}
