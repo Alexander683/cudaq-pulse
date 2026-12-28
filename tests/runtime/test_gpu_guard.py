@@ -21,6 +21,12 @@ compiler_only = pytest.mark.skipif(
 )
 
 
+@pytest.fixture(scope="module")
+def frontend_diagnostics():
+    fixture = Path(__file__).parents[1] / "parity/fixtures/frontend_diagnostics.json"
+    return json.loads(fixture.read_bytes())
+
+
 @pytest.fixture(autouse=True)
 def _fresh_guard(monkeypatch):
     monkeypatch.delenv("CUDM_RUNTIME_LIB", raising=False)
@@ -35,9 +41,8 @@ def test_error_classes_are_distinct():
 
 
 @compiler_only
-def test_compiler_only_build_reports_missing_gpu_support():
-    fixture = Path(__file__).parents[1] / "parity/fixtures/frontend_diagnostics.json"
-    expected = json.loads(fixture.read_bytes())["gpu_support_not_built"]
+def test_compiler_only_build_reports_missing_gpu_support(frontend_diagnostics):
+    expected = frontend_diagnostics["gpu_support_not_built"]
     with pytest.raises(gpu.GpuSupportNotBuiltError) as caught:
         gpu.require_gpu_runtime()
     assert type(caught.value).__name__ == expected["kind"]
@@ -68,6 +73,15 @@ def test_override_pointing_nowhere_is_a_load_error(monkeypatch, tmp_path):
     monkeypatch.setenv("CUDM_RUNTIME_LIB", str(tmp_path / "missing.so"))
     with pytest.raises(gpu.GpuRuntimeLoadError, match="not a file"):
         gpu.require_gpu_runtime()
+
+
+def test_invalid_runtime_override_display_matches_oracle(monkeypatch, frontend_diagnostics):
+    for case in frontend_diagnostics["gpu_runtime_invalid_overrides"]:
+        monkeypatch.setenv("CUDM_RUNTIME_LIB", case["path"])
+        with pytest.raises(gpu.GpuRuntimeLoadError) as caught:
+            gpu.require_gpu_runtime()
+        assert type(caught.value).__name__ == case["kind"]
+        assert str(caught.value) == case["exact_message"]
 
 
 def test_unloadable_library_is_a_load_error(monkeypatch, tmp_path):

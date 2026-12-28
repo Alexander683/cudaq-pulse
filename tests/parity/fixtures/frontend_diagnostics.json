@@ -3,6 +3,23 @@
     "kind": "GpuSupportNotBuiltError",
     "exact_message": "This cudaq-pulse build does not include GPU support, so it cannot run GPU simulations; CPU simulation (backend=\"cpu\") works without it. For GPU simulation, install a Linux wheel with GPU support via `pip install \"cudaq-pulse[cu12]\"` or `pip install \"cudaq-pulse[cu13]\"`, or rebuild from source with -DCUDAQ_PULSE_ENABLE_GPU=ON."
   },
+  "gpu_runtime_invalid_overrides": [
+    {
+      "path": "/cudaq-pulse/missing/test/runtime.so",
+      "kind": "GpuRuntimeLoadError",
+      "exact_message": "CUDM_RUNTIME_LIB is set to '/cudaq-pulse/missing/test/runtime.so', which is not a file."
+    },
+    {
+      "path": "/cudaq-pulse/missing/test/lab's runtime.so",
+      "kind": "GpuRuntimeLoadError",
+      "exact_message": "CUDM_RUNTIME_LIB is set to \"/cudaq-pulse/missing/test/lab's runtime.so\", which is not a file."
+    },
+    {
+      "path": "/",
+      "kind": "GpuRuntimeLoadError",
+      "exact_message": "CUDM_RUNTIME_LIB is set to '/', which is not a file."
+    }
+  ],
   "calibration_gamma_prior": {
     "kind": "InvalidValueError",
     "code": null,

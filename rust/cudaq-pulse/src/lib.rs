@@ -475,6 +475,13 @@ pub enum Error {
         /// Stable compilation diagnostic code.
         code: ErrorCode,
     },
+    /// An absolute path selected by `CUDM_RUNTIME_LIB` could not load because it was not a file.
+    GpuRuntimeOverrideNotFile {
+        /// Runtime path supplied through the environment.
+        path: String,
+        /// Native loader diagnostic.
+        error: NativeError,
+    },
     /// Limit violations reported while checking a scheduled program.
     ControllerLimit {
         /// Diagnostics for the controller limits that were exceeded.
@@ -608,6 +615,11 @@ impl fmt::Display for Error {
                 }
             }
             Self::Native(error) | Self::Compilation { error, .. } => error.fmt(f),
+            Self::GpuRuntimeOverrideNotFile { path, .. } => write!(
+                f,
+                "CUDM_RUNTIME_LIB is set to {}, which is not a file.",
+                formatting::PythonString(path)
+            ),
             Self::NotFound(message) | Self::IndexOutOfRange(message) => f.write_str(message),
             Self::ControllerLimit { violations } => f.write_str(&violations.join("\n")),
             Self::SummarizedControllerLimit {
@@ -690,7 +702,9 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Native(error) | Self::Compilation { error, .. } => Some(error),
+            Self::Native(error)
+            | Self::Compilation { error, .. }
+            | Self::GpuRuntimeOverrideNotFile { error, .. } => Some(error),
             _ => None,
         }
     }
@@ -715,7 +729,7 @@ impl Error {
     /// Return the frontend diagnostic category.
     pub const fn kind(&self) -> ErrorKind {
         match self {
-            Self::Native(error) => error.kind(),
+            Self::Native(error) | Self::GpuRuntimeOverrideNotFile { error, .. } => error.kind(),
             Self::NotFound(_) => ErrorKind::NotFound,
             Self::InvalidRebindType(_) => ErrorKind::InvalidType,
             Self::IndexOutOfRange(_) => ErrorKind::IndexOutOfRange,
@@ -755,7 +769,9 @@ impl Error {
     #[doc = include_str!("python_links/Error/error_code.md")]
     pub fn error_code(&self) -> Option<ErrorCode> {
         match self {
-            Self::Native(error) => error.error_code(),
+            Self::Native(error) | Self::GpuRuntimeOverrideNotFile { error, .. } => {
+                error.error_code()
+            }
             Self::Compilation { code, .. } | Self::BackendResultTiming { code, .. } => Some(*code),
             Self::ControllerLimit { .. } | Self::SummarizedControllerLimit { .. } => {
                 Some(ErrorCode::ControllerLimit)

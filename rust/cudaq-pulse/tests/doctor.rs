@@ -87,6 +87,29 @@ fn compiler_only_doctor_reports_unconfigured_gpu_and_process_system() {
 }
 
 #[test]
+fn doctor_reports_invalid_gpu_runtime_overrides_like_python() {
+    let oracle: Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/fixtures/frontend_diagnostics.json"
+    ))
+    .unwrap();
+    for case in oracle["gpu_runtime_invalid_overrides"].as_array().unwrap() {
+        let output = Command::new(env!("CARGO_BIN_EXE_cudaq-pulse-doctor"))
+            .arg("--json")
+            .env("CUDM_RUNTIME_LIB", case["path"].as_str().unwrap())
+            .env_remove("CUDAQ_PULSE_CUDA")
+            .env_remove("CUDAQ_PULSE_QUANTUM_SYSTEM")
+            .output()
+            .unwrap();
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(output.status.code(), Some(1), "{report}");
+        assert_eq!(report["gpu_simulation"]["checked"], true, "{report}");
+        assert_eq!(report["gpu_simulation"]["ok"], false, "{report}");
+        assert_eq!(report["gpu_simulation"]["available"], false, "{report}");
+        assert_eq!(report["gpu_simulation"]["message"], case["exact_message"]);
+    }
+}
+
+#[test]
 fn doctor_reads_system_files_and_reports_missing_paths() {
     let file = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/parity/systems/surface17-inline.json");
