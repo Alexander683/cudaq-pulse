@@ -127,7 +127,7 @@ def shared_gap_cases(system):
                 "busy_neighbour": busy,
                 "competing_fill": competing,
                 "windows": [
-                    [window.qudit, window.start, window.end, window.filled]
+                    [window.qudit, window.start, window.end, window.filled, window.result]
                     for window in program.idle_windows
                 ],
                 "pulses": drive_times(program),

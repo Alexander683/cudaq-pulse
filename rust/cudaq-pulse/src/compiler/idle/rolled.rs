@@ -317,6 +317,7 @@ pub(super) fn report<'a>(
                 before,
                 fill_name: None,
                 rounds,
+                refusal: None,
             });
         }
     }

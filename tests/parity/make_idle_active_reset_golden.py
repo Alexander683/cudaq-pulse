@@ -36,7 +36,7 @@ def host(a, b, span: int, sync_readout_inside: bool):
 
 
 @pulse.kernel
-def reset(a, _window):
+def active_reset(a, _window):
     d, r = get_drive_line(a), get_readout_line(a)
     sync(d, r)
     outcome = readout(r, square(200, 0.05))
@@ -104,7 +104,9 @@ def fixture():
         model=OscillatorModel(levels={0: 2, 1: 2}),
     )
     compiled = pulse.compile(host, quantum_system=system, schedule="asap")
-    rule = pulse.IdleReplacement(reset, threshold=100, align="start", qudits=[system.qudits[0]])
+    rule = pulse.IdleReplacement(
+        active_reset, threshold=100, align="start", qudits=[system.qudits[0]]
+    )
     replacing = compiled.replace_idle(rule)
     program, reading = _lower_with_diagnostic(replacing, system.qudits, 2000, False, NotPlainError)
     (filled_window,) = program.idle_windows

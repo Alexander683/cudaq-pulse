@@ -74,7 +74,7 @@ def snapshot(scheduled, *, coupled):
     walk = module.coupled_controller_program if coupled else module.controller_program
     lines, events, _ = walk(_PARAMETERS, _AMPLITUDES, segments=False)
     return {
-        "windows": [[row.start, row.end, row.filled] for row in scheduled.idle_windows],
+        "windows": [[row.start, row.end, row.filled, row.result] for row in scheduled.idle_windows],
         "drives": sorted(
             [
                 row["start_cycles"],

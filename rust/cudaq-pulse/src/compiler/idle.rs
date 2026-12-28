@@ -571,6 +571,23 @@ pub struct IdleWindow {
     /// Rust kernel selected to fill the interval, if it was recorded.
     pub fill_name: Option<&'static str>,
     rounds: usize,
+    refusal: Option<WindowRefusal>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum WindowRefusal {
+    ReadoutDuration(i64),
+    HeldReadout,
+    BusyLine {
+        start: i64,
+        end: i64,
+        coupling_pair: Option<[i64; 2]>,
+    },
+    LineSync {
+        cycle: i64,
+        coupling_pair: Option<[i64; 2]>,
+    },
+    CompetingWindow(IdleInterval),
 }
 
 impl IdleWindow {
@@ -587,6 +604,9 @@ impl IdleWindow {
     }
 
     /// Report the fill kernel or the reason the window was left alone.
+    ///
+    /// A missing readout line and rejections while placing an otherwise
+    /// feasible readout fill use Rust's general readout refusal descriptions.
     pub fn result(&self) -> String {
         let fill = self.fill_name.unwrap_or("idle fill");
         match self.status {
@@ -608,24 +628,76 @@ impl IdleWindow {
                 "left alone: {fill}() plays no pulse in a window of {} cycles",
                 self.cycles()
             ),
-            IdleWindowStatus::ReadoutDoesNotFit => {
-                format!("left alone: {fill}() does not fit its readout inside the window")
-            }
-            IdleWindowStatus::ReadoutUnavailable => {
-                format!(
+            IdleWindowStatus::ReadoutDoesNotFit => match self.refusal {
+                Some(WindowRefusal::ReadoutDuration(cycles)) => {
+                    let extra = cycles - self.cycles();
+                    format!(
+                        "left alone: {fill}() takes {cycles} cycles here, {extra} more than the window"
+                    )
+                }
+                _ => format!("left alone: {fill}() does not fit its readout inside the window"),
+            },
+            IdleWindowStatus::ReadoutUnavailable => match self.refusal {
+                Some(WindowRefusal::HeldReadout) => format!(
+                    "left alone: {fill}() uses the qudit's readout line, which is not free when the \
+                     window begins (a sync of the kernel holds it, the qudit's own readout, or the \
+                     time the controller takes to act on one)"
+                ),
+                _ => format!(
                     "left alone: {fill}() uses a readout line that is unavailable in the window"
-                )
-            }
+                ),
+            },
             IdleWindowStatus::ResetRefused => format!(
                 "left alone: {fill}() would change authored timing or violate a controller limit"
             ),
-            IdleWindowStatus::OtherCarrierBusy(carrier) => {
-                format!("left alone: {fill}() uses qudit {carrier}, which is busy in the window")
-            }
-            IdleWindowStatus::ConflictingFill(carrier) => format!(
-                "left alone: {fill}() shares qudit {carrier}'s drive line with another fill"
-            ),
+            IdleWindowStatus::OtherCarrierBusy(carrier) => match self.refusal {
+                Some(WindowRefusal::BusyLine {
+                    start,
+                    end,
+                    coupling_pair,
+                }) => {
+                    let line = fill_line_name(carrier, coupling_pair);
+                    format!(
+                        "left alone: {fill}() drives {line}, and qudit {carrier} is busy from {start} to {end}"
+                    )
+                }
+                Some(WindowRefusal::LineSync {
+                    cycle,
+                    coupling_pair,
+                }) => {
+                    let line = fill_line_name(carrier, coupling_pair);
+                    format!(
+                        "left alone: {fill}() drives {line}, and a sync of qudit {carrier}'s drive line meets at {cycle}"
+                    )
+                }
+                _ => format!(
+                    "left alone: {fill}() uses qudit {carrier}, which is busy in the window"
+                ),
+            },
+            IdleWindowStatus::ConflictingFill(carrier) => match self.refusal {
+                Some(WindowRefusal::CompetingWindow(other)) if self.interval.qudit == carrier => {
+                    format!(
+                        "left alone: the fill of qudit {}'s window from {} to {} drives this qudit's drive line",
+                        other.qudit, other.start_cycles, other.end_cycles,
+                    )
+                }
+                Some(WindowRefusal::CompetingWindow(other)) => format!(
+                    "left alone: {fill}() drives qudit {carrier}'s drive line, which the fill of \
+                     qudit {}'s window from {} to {} drives too",
+                    other.qudit, other.start_cycles, other.end_cycles,
+                ),
+                _ => format!(
+                    "left alone: {fill}() shares qudit {carrier}'s drive line with another fill"
+                ),
+            },
         }
+    }
+}
+
+fn fill_line_name(carrier: i64, coupling_pair: Option<[i64; 2]>) -> String {
+    match coupling_pair {
+        Some([first, second]) => format!("the coupling line of qudits {first} and {second}"),
+        None => format!("qudit {carrier}'s drive line"),
     }
 }
 
@@ -785,7 +857,7 @@ struct RecordedFill {
     sites: usize,
     pulses: usize,
     readout: bool,
-    coupling: bool,
+    coupling_pair: Option<[i64; 2]>,
     other_qudits: BTreeSet<i64>,
     readout_qudits: BTreeSet<i64>,
 }
@@ -925,6 +997,7 @@ impl Scheduled {
         let mut windows = Vec::new();
         let mut recorded = Vec::new();
         let mut claims = BTreeMap::<i64, Vec<(usize, IdleInterval)>>::new();
+        let mut all_idle_intervals = None;
         for span in intervals.iter().copied().filter(|span| {
             drive_carriers.contains(&span.qudit)
                 && qudits.is_none_or(|carriers| carriers.contains(&span.qudit))
@@ -965,57 +1038,88 @@ impl Scheduled {
                     .and_then(|timed| timed.get(&end))
                     .or_else(|| operation_starts.get(&(span.qudit, end)))
                     .map(|&index| &authored.sites[index]);
-                let (mut status, mut placement, fill_name) = match fill {
-                    _ if leading && !rule.leading => (IdleWindowStatus::Leading, None, None),
-                    _ if trailing && !rule.trailing => (IdleWindowStatus::Trailing, None, None),
-                    None => (IdleWindowStatus::NoFill, None, None),
-                    Some(fill) => {
-                        let fetches = self.readout_fetch_check(
-                            &authored,
-                            interval,
-                            &syncs,
-                            boundary,
-                            end == duration,
-                        );
-                        record(target, interval, rule.align, fill, fetches)?
-                    }
+                let status = if leading && !rule.leading {
+                    IdleWindowStatus::Leading
+                } else if trailing && !rule.trailing {
+                    IdleWindowStatus::Trailing
+                } else {
+                    IdleWindowStatus::NoFill
                 };
-                if let Some(fill) = &placement {
-                    if fill.readout_qudits.iter().any(|&qudit| {
+                let mut window = IdleWindow {
+                    interval,
+                    status,
+                    fill_start_cycles: None,
+                    colour: None,
+                    before: boundary.map(|site| self.idle_boundary(site)),
+                    fill_name: None,
+                    rounds: 1,
+                    refusal: None,
+                };
+                let placement = if status == IdleWindowStatus::NoFill
+                    && let Some(fill) = fill
+                {
+                    let fetches = self.readout_fetch_check(
+                        &authored,
+                        interval,
+                        &syncs,
+                        boundary,
+                        end == duration,
+                    );
+                    record(target, &mut window, rule.align, fill, fetches)?
+                } else {
+                    None
+                };
+                if let Some(fill) = placement {
+                    if let Some(qudit) = fill.readout_qudits.iter().copied().find(|&qudit| {
                         !readout_available(
                             &authored,
                             IdleInterval { qudit, ..interval },
                             &readout_syncs,
                         )
                     }) {
-                        status = IdleWindowStatus::ReadoutUnavailable;
-                        placement = None;
-                    } else if let Err(busy) = claim_fill_lines(
+                        window.status = IdleWindowStatus::ReadoutUnavailable;
+                        if qudit == interval.qudit && readout_syncs.contains_key(&qudit) {
+                            window.refusal = Some(WindowRefusal::HeldReadout);
+                        }
+                    } else if let Err(carrier) = claim_fill_lines(
                         windows.len(),
                         interval,
-                        fill,
+                        &fill,
                         &intervals,
                         &syncs,
                         &drive_carriers,
                         &mut claims,
                     ) {
-                        status = IdleWindowStatus::OtherCarrierBusy(busy);
-                        placement = None;
+                        window.status = IdleWindowStatus::OtherCarrierBusy(carrier);
+                        if fill.coupling_pair.is_some() || drive_carriers.contains(&carrier) {
+                            // A short free gap on the other line can precede its busy
+                            // span even when that gap could never be filled.
+                            if all_idle_intervals.is_none() {
+                                all_idle_intervals = Some(replacement_idle_intervals(
+                                    &authored,
+                                    0,
+                                    target.carrier_ids(),
+                                    &coupling_members,
+                                )?);
+                            }
+                            window.refusal = drive_refusal(
+                                all_idle_intervals.as_deref().unwrap_or_default(),
+                                &syncs,
+                                IdleInterval {
+                                    qudit: carrier,
+                                    ..interval
+                                },
+                                fill.coupling_pair,
+                            );
+                        }
+                    } else {
+                        window.status = IdleWindowStatus::Filled;
+                        window.fill_start_cycles = Some(fill.start_cycles);
+                        window.colour = colour;
+                        recorded.push((windows.len(), fill));
                     }
                 }
-                let before = boundary.map(|site| self.idle_boundary(site));
-                windows.push(IdleWindow {
-                    interval,
-                    status,
-                    fill_start_cycles: placement.as_ref().map(|fill| fill.start_cycles),
-                    colour: placement.as_ref().and(colour),
-                    before,
-                    fill_name,
-                    rounds: 1,
-                });
-                if let Some(fill) = placement {
-                    recorded.push((windows.len() - 1, fill));
-                }
+                windows.push(window);
             }
         }
         reject_shared_fills(claims, &mut windows);
@@ -1144,7 +1248,7 @@ impl Scheduled {
         let replaced = schedule.module.site_tree()?;
         let added_sites = fills.iter().map(|fill| fill.sites).sum();
         let added_pulses = fills.iter().map(|fill| fill.pulses).sum();
-        let coupling = fills.iter().any(|fill| fill.coupling);
+        let coupling = fills.iter().any(|fill| fill.coupling_pair.is_some());
         if schedule.duration_cycles()? != duration
             || !authored_stays(authored, &replaced, added_sites, coupling)
             || !pulses_stay(&self.detail()?, &schedule.detail()?, added_pulses, coupling)
@@ -1181,7 +1285,7 @@ fn claim_fill_lines(
 ) -> Result<(), i64> {
     let mut companions = Vec::with_capacity(fill.other_qudits.len());
     for &qudit in &fill.other_qudits {
-        if !fill.coupling && !drive_carriers.contains(&qudit) {
+        if fill.coupling_pair.is_none() && !drive_carriers.contains(&qudit) {
             return Err(qudit);
         }
         let start = available
@@ -1232,9 +1336,9 @@ fn reject_shared_fills(
             {
                 let first_borrows = windows[first].interval.qudit != qudit;
                 let second_borrows = windows[second].interval.qudit != qudit;
-                for index in [
-                    second_borrows.then_some(first),
-                    first_borrows.then_some(second),
+                for (index, competing) in [
+                    second_borrows.then_some((first, second)),
+                    first_borrows.then_some((second, first)),
                 ]
                 .into_iter()
                 .flatten()
@@ -1242,6 +1346,8 @@ fn reject_shared_fills(
                     windows[index].status = IdleWindowStatus::ConflictingFill(qudit);
                     windows[index].fill_start_cycles = None;
                     windows[index].colour = None;
+                    windows[index].refusal =
+                        Some(WindowRefusal::CompetingWindow(windows[competing].interval));
                 }
             }
         }
@@ -1249,6 +1355,46 @@ fn reject_shared_fills(
 }
 
 type LineSyncs = BTreeMap<i64, BTreeMap<i64, usize>>;
+
+fn drive_refusal(
+    available: &[IdleInterval],
+    syncs: &LineSyncs,
+    window: IdleInterval,
+    coupling_pair: Option<[i64; 2]>,
+) -> Option<WindowRefusal> {
+    let start = available.partition_point(|span| {
+        (span.qudit, span.end_cycles) <= (window.qudit, window.start_cycles)
+    });
+    let mut free_until = window.start_cycles;
+    for span in available[start..]
+        .iter()
+        .take_while(|span| span.qudit == window.qudit && span.start_cycles < window.end_cycles)
+    {
+        if span.start_cycles > free_until {
+            return Some(WindowRefusal::BusyLine {
+                start: free_until,
+                end: span.start_cycles,
+                coupling_pair,
+            });
+        }
+        free_until = span.end_cycles;
+    }
+    if free_until < window.end_cycles {
+        return Some(WindowRefusal::BusyLine {
+            start: free_until,
+            end: window.end_cycles,
+            coupling_pair,
+        });
+    }
+    syncs
+        .get(&window.qudit)?
+        .range((Excluded(window.start_cycles), Excluded(window.end_cycles)))
+        .next()
+        .map(|(&cycle, _)| WindowRefusal::LineSync {
+            cycle,
+            coupling_pair,
+        })
+}
 
 fn line_syncs(tree: &SiteTree, role: SiteLineRole) -> IdleResult<LineSyncs> {
     let mut by_carrier = LineSyncs::new();
@@ -1360,11 +1506,12 @@ fn disjoint_rules<'rules, 'fill>(
 
 fn record(
     target: &Target,
-    interval: IdleInterval,
+    window: &mut IdleWindow,
     align: IdleAlign,
     fill: Fill<'_>,
     fetches: Option<ReadoutFetchCheck<'_>>,
-) -> IdleResult<(IdleWindowStatus, Option<RecordedFill>, Option<&'static str>)> {
+) -> IdleResult<Option<RecordedFill>> {
+    let interval = window.interval;
     let carrier = interval.qudit;
     if carrier < 0 || target.carrier_ids().binary_search(&carrier).is_err() {
         return Err(BuildError::InvalidInput("qudit index is not a physical carrier").into());
@@ -1379,7 +1526,7 @@ fn record(
             "an idle fill must use its supplied target",
         ));
     }
-    let fill_name = Some(kernel.source_name);
+    window.fill_name = Some(kernel.source_name);
     // Keep the donor's internal symbol independent of the factory's function name.
     kernel.name = Ok(c"idle_fill".to_owned());
     let options = CompileOptions {
@@ -1416,7 +1563,9 @@ fn record(
     };
     if fill_duration > length {
         if reads_out {
-            return Ok((IdleWindowStatus::ReadoutDoesNotFit, None, fill_name));
+            window.status = IdleWindowStatus::ReadoutDoesNotFit;
+            window.refusal = Some(WindowRefusal::ReadoutDuration(fill_duration));
+            return Ok(None);
         }
         return Err(IdleReplacementError::InvalidFill(
             "the fill is longer than its idle interval",
@@ -1512,7 +1661,8 @@ fn record(
         ));
     }
     if drives + readouts == 0 {
-        return Ok((IdleWindowStatus::EmptyFill, None, fill_name));
+        window.status = IdleWindowStatus::EmptyFill;
+        return Ok(None);
     }
     // The anchor times the window even if the fill uses only other lines.
     // A coupling carrier still needs a free window without contributing a
@@ -1538,22 +1688,18 @@ fn record(
         .iter()
         .filter(|site| !matches!(site.operation.as_str(), "wait" | "pulse.wait"))
         .count();
-    Ok((
-        IdleWindowStatus::Filled,
-        Some(RecordedFill {
-            bytes: donor.serialize()?,
-            qudit: carrier,
-            start_cycles: interval.start_cycles + extra,
-            end_cycles: interval.end_cycles,
-            sites,
-            pulses: drives + readouts,
-            readout: reads_out,
-            coupling: coupling_pair.is_some(),
-            other_qudits: carriers,
-            readout_qudits,
-        }),
-        fill_name,
-    ))
+    Ok(Some(RecordedFill {
+        bytes: donor.serialize()?,
+        qudit: carrier,
+        start_cycles: interval.start_cycles + extra,
+        end_cycles: interval.end_cycles,
+        sites,
+        pulses: drives + readouts,
+        readout: reads_out,
+        coupling_pair,
+        other_qudits: carriers,
+        readout_qudits,
+    }))
 }
 
 fn common_fill_grid(

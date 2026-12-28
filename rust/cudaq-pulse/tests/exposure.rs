@@ -202,6 +202,7 @@ fn cat_pump_idle_fills_match_python_including_tones_and_conflicts() {
                     window.interval.start_cycles,
                     window.interval.end_cycles,
                     window.status == IdleWindowStatus::Filled,
+                    window.result(),
                 )
             })
             .collect();
@@ -353,7 +354,8 @@ fn coupling_idle_fill_ignores_an_unused_drive_grid_but_checks_occupancy() {
             json!([[
                 window.interval.start_cycles,
                 window.interval.end_cycles,
-                window.status == IdleWindowStatus::Filled
+                window.status == IdleWindowStatus::Filled,
+                window.result(),
             ]]),
             reference["windows"],
             "{name}"
@@ -486,6 +488,7 @@ struct ActiveResetWindow {
     start_cycles: i64,
     end_cycles: i64,
     filled: bool,
+    result: String,
 }
 
 impl ActiveResetWindow {
@@ -494,6 +497,7 @@ impl ActiveResetWindow {
         assert_eq!(window.interval.start_cycles, self.start_cycles);
         assert_eq!(window.interval.end_cycles, self.end_cycles);
         assert_eq!(window.status == IdleWindowStatus::Filled, self.filled);
+        assert_eq!(window.result(), self.result);
     }
 }
 
@@ -841,7 +845,7 @@ struct IdleRuleBatch {
 struct SharedGapCase {
     busy_neighbour: bool,
     competing_fill: bool,
-    windows: Vec<(i64, i64, i64, bool)>,
+    windows: Vec<(i64, i64, i64, bool, String)>,
     pulses: Vec<(i64, i64, i64)>,
     duration_cycles: i64,
 }
@@ -1055,6 +1059,7 @@ fn idle_fill_on_a_second_drive_matches_python_and_preserves_busy_lines() {
                     window.interval.start_cycles,
                     window.interval.end_cycles,
                     window.status == IdleWindowStatus::Filled,
+                    window.result(),
                 )
             })
             .collect();

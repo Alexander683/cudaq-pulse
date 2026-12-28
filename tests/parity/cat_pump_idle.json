@@ -4,7 +4,8 @@
       [
         0,
         64,
-        true
+        true,
+        "filled by pump_on()"
       ]
     ],
     "drives": [
@@ -36,7 +37,8 @@
       [
         0,
         64,
-        false
+        false,
+        "left alone: pump_on() drives the coupling line of qudits 0 and 1, and qudit 1 is busy from 0 to 32"
       ]
     ],
     "drives": [
@@ -61,7 +63,8 @@
       [
         32,
         96,
-        true
+        true,
+        "filled by pump_on()"
       ]
     ],
     "drives": [
@@ -107,7 +110,8 @@
       [
         0,
         64,
-        true
+        true,
+        "filled by pump_on()"
       ]
     ],
     "drives": [
@@ -140,7 +144,8 @@
         [
           0,
           64,
-          true
+          true,
+          "filled by short_pump()"
         ]
       ],
       "drives": [
@@ -165,7 +170,8 @@
         [
           0,
           64,
-          false
+          false,
+          "left alone: short_pump() drives the coupling line of qudits 0 and 1, and qudit 1 is busy from 0 to 32"
         ]
       ],
       "drives": [
