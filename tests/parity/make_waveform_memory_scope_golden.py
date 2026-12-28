@@ -52,6 +52,8 @@ def fixture():
         ],
     }
     system = pulse.QuantumSystem.from_dict(source)
+    lowered = pulse.compile(two_shapes, quantum_system=system).lower(*system.qudits)
+    assert list(pulse.controller.check(lowered)) == []
     options = {
         "default scope": {"waveform_memory_samples": 16.0},
         "per-line shortage": {"waveform_memory": "per_line", "waveform_memory_samples": 15},
@@ -62,12 +64,14 @@ def fixture():
     cases = {}
     for name, raw in options.items():
         control = pulse.Controller(**raw)
+        violations = compile_violations(two_shapes, system, control, system.qudits)
+        assert list(pulse.controller.check(lowered, limits=control)) == violations, name
         cases[name] = {
             "input": raw,
             "scope": str(control.waveform_memory),
             "samples": control.waveform_memory_samples,
             "serialized_scope": control.as_dict().get("waveform_memory"),
-            "violations": compile_violations(two_shapes, system, control, system.qudits),
+            "violations": violations,
         }
     related_options = {
         "no limits": {},
