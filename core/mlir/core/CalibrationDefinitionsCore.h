@@ -24,6 +24,7 @@ struct LoadedDefinitionSignature {
   std::vector<std::vector<int64_t>> coupling;
   int64_t readouts;
   std::vector<int64_t> returned;
+  std::map<std::string, int64_t> lengthDefaults;
 };
 
 /// Resolves, in place and in `module`'s context, each pulse.call of

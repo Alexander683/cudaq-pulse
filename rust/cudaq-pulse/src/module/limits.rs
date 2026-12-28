@@ -37,6 +37,15 @@ pub struct ControllerLimits<'a> {
     pub max_frequencies_per_line: Option<i64>,
     /// Maximum scheduled pulse occurrences, counting loop repetitions, if limited.
     pub max_events: Option<i64>,
+    /// Maximum instructions held across all lines of the controller.
+    /// A supplied limit must be positive.
+    pub max_instructions: Option<u64>,
+    /// Whether the instruction budget counts a retained loop body once.
+    pub supports_loops: bool,
+    /// Maximum distinct readouts governing an operation in measured branches.
+    pub max_condition_readouts: Option<u64>,
+    /// Alternate wiring and per-line instruction capacities for this check.
+    pub instruction_lines: Option<crate::system::ControllerConfiguration<'a>>,
     /// Maximum envelope magnitude on a drive or readout line.
     pub max_amplitude: Option<f64>,
     /// Minimum recovery time between acquisition windows on the same detector.
@@ -73,6 +82,10 @@ impl Default for ControllerLimits<'_> {
             waveform_samples: None,
             max_frequencies_per_line: None,
             max_events: None,
+            max_instructions: None,
+            supports_loops: true,
+            max_condition_readouts: None,
+            instruction_lines: None,
             max_amplitude: None,
             detector_recovery_cycles: 0,
             feedback_latency_cycles: 0,
@@ -429,7 +442,27 @@ impl Module {
         &self,
         limits: &ControllerLimits<'_>,
     ) -> Result<ControllerLimitReport, Error> {
-        self.controller_check(limits, None)
+        let mut report = self.controller_check(limits, None)?;
+        if let Some(most) = limits.max_instructions
+            && let Some(message) =
+                crate::compiler::check_total_instructions(self, most, limits.supports_loops)?
+        {
+            report.violations.push(message);
+        }
+        if let Some(configuration) = limits.instruction_lines {
+            let violations = crate::compiler::check_line_instructions(
+                self,
+                configuration,
+                limits.supports_loops,
+            )?;
+            report.violations.extend(violations);
+        }
+        if let Some(most) = limits.max_condition_readouts {
+            report
+                .violations
+                .extend(self.condition_readout_violations(most)?);
+        }
+        Ok(report)
     }
 
     fn controller_check(

@@ -91,7 +91,7 @@ def timing_fields(program):
     }
 
 
-def main():
+def fixture():
     system = pulse.quantum_system("transmon_surface17", layout=[0, 1])
     control = pulse.ControlSystem(links={"fb": pulse.Link(fixed_ns=4, feedback_ns=8)})
     a, b = system.qudits[:2]
@@ -109,10 +109,10 @@ def main():
         # A report from these bytes keeps the callable names recorded in MLIR.
         program.classical = ()
         fixtures[name] = {"mlir": mlir, "timing": timing_fields(program)}
-    Path(__file__).with_name("timing_fields.json").write_text(
-        json.dumps(fixtures, indent=2) + "\n", encoding="utf-8"
-    )
+    return fixtures
 
 
 if __name__ == "__main__":
-    main()
+    Path(__file__).with_name("timing_fields.json").write_text(
+        json.dumps(fixture(), indent=2) + "\n", encoding="utf-8"
+    )
