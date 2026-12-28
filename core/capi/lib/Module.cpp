@@ -5,6 +5,7 @@
 #include "cudaq-pulse-c/export.h"
 #include "cudaq-pulse-c/schema.h"
 #include "cudaq-pulse-c/simulate.h"
+#include "cudaq-pulse-c/walk.h"
 
 #include "CheckedArithmetic.h"
 #include "Contexts.h"
@@ -1840,6 +1841,21 @@ cqp_status cqp_export_emulator(cqp_module module,
                        /*emulator=*/true);
     selectFlatController(ir, program, controller_index);
     giveBuffer(canonicalJson(emulatorArtifact(std::move(program))), result);
+  });
+}
+
+cqp_status cqp_module_controller_detail(cqp_module module,
+                                        int64_t controller_index,
+                                        cqp_buffer *out) {
+  return capi::protect([&] {
+    auto &result = require(out, "out");
+    result = {};
+    auto &handle = require(module, "module");
+    std::lock_guard guard(handle.mutex);
+    using namespace controller_export;
+    auto part = detailPartFromModule(*handle.decoded.module,
+                                     handle.decoded.runTime, controller_index);
+    giveBuffer(canonicalJson(part), result);
   });
 }
 

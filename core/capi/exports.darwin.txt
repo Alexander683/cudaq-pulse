@@ -37,6 +37,7 @@ _cqp_module_classical_declarations
 _cqp_module_classical_metadata
 _cqp_module_classical_report
 _cqp_module_controller_check
+_cqp_module_controller_detail
 _cqp_module_detail
 _cqp_module_duration_cycles
 _cqp_module_events

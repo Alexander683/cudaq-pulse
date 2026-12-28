@@ -725,10 +725,35 @@ impl Scheduled {
     /// Read the scheduled pulses, waits, tone changes, and acquisition windows.
     #[doc = include_str!("python_links/compiler/Scheduled/detail.md")]
     pub fn detail(&self) -> Result<crate::Detail, Error> {
-        let mut detail = self.module.detail()?;
+        // The flat writer and the detailed walk use the same target tables.
+        // The typed walk also covers probe windows and multi-controller programs.
+        let options = crate::export::ExportOptions::new(self.quantum_system_name(), self.target());
+        let detail = self.module.detail()?.with_native_frequencies(&options);
+        self.detail_with_acquisition_timing(detail, self.detectors.as_deref())
+    }
+
+    /// Read one controller's detail in its own clock cycles. Event and line
+    /// numbers still identify their positions in the whole program.
+    pub fn detail_for_controller(&self, controller: usize) -> Result<crate::Detail, Error> {
+        let options = crate::export::ExportOptions::new(self.quantum_system_name(), self.target());
+        let projection = self.module.controller_detail_part(controller)?;
+        let detail = self
+            .module
+            .detail()?
+            .with_native_frequencies(&options)
+            .select_controller(projection.bytes()?)?;
+        let detectors = self.target().controller_detectors(controller);
+        self.detail_with_acquisition_timing(detail, detectors.as_ref())
+    }
+
+    fn detail_with_acquisition_timing(
+        &self,
+        mut detail: crate::Detail,
+        detectors: Option<&BTreeMap<i64, i64>>,
+    ) -> Result<crate::Detail, Error> {
         for acquisition in &mut detail.acquisitions {
             let probe = &detail.pulses[acquisition.probe];
-            if let Some(detectors) = &self.detectors {
+            if let Some(detectors) = detectors {
                 acquisition.detector = probe.qudit.and_then(|qudit| detectors.get(&qudit).copied());
             }
             if let Some(start) = acquisition.window_start_cycles {
@@ -736,7 +761,7 @@ impl Scheduled {
                     Some(self.acquisition_timing.shift_window_cycle(
                         start,
                         probe.qudit,
-                        self.clock_ghz,
+                        detail.clock_ghz,
                     )?);
             }
         }
