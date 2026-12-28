@@ -597,6 +597,8 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::system::drift::RandomWalk::sigma;
     let _ = cudaq_pulse::system::drift::Telegraph::dwell_time;
     let _ = cudaq_pulse::system::drift::Telegraph::low_fraction;
+    let _ = cudaq_pulse::system::transmon::CZ_LAYERS;
+    let _ = cudaq_pulse::system::transmon::transmon_surface17_flux_cz;
     let _ = cudaq_pulse::system::transmon_lattice;
     let _ = cudaq_pulse::system::tuning::ChargeCoupledPair::a;
     let _ = cudaq_pulse::system::tuning::ChargeCoupledPair::b;

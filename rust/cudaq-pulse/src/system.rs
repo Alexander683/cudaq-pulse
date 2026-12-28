@@ -18,6 +18,7 @@ mod register;
 mod registry;
 mod spectra;
 pub(crate) mod stagger;
+pub mod transmon;
 pub mod tuning;
 
 #[path = "dressing.rs"]
