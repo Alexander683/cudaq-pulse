@@ -90,6 +90,15 @@ def constructor_fixture():
         sites=source["sites"],
         zones=source["zones"],
     )
+    from_target = pulse.QuantumSystem(
+        custom._base_target,
+        name=custom.name,
+        layout=custom.layout,
+        source=custom.source,
+        control_system=machine,
+        clock_ghz=custom.clock_ghz,
+    )
+    assert from_target.as_dict() == custom.as_dict()
     first["calibrations"] = [
         {"gate": "x", **drive},
         {"gate": "x", "transition": [1, 2], **drive_second},
