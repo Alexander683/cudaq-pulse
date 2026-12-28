@@ -294,7 +294,7 @@ def checked_lowering(system):
     return cases
 
 
-def main():
+def fixture():
     system = pulse.quantum_system("transmon_surface17")
     cases = {}
     for mode, loops in (("rolled", True), ("unrolled", False)):
@@ -347,7 +347,7 @@ def main():
         }
     processor = pulse.Processor(links=(9,))
     usage = processor.usage(has_signal)
-    data = {
+    return {
         "cases": cases,
         "standalone_without_clock": {
             "processor": processor.as_dict(),
@@ -359,9 +359,21 @@ def main():
         "mixed_report": mixed_report(system),
         "checked_lowering": checked_lowering(system),
     }
-    Path(__file__).with_name("controller_function_cost.json").write_text(
-        json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-    )
+
+
+def main():
+    import argparse
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check", action="store_true", help="verify the fixture without writing it")
+    args = parser.parse_args()
+    path = Path(__file__).with_name("controller_function_cost.json")
+    contents = json.dumps(fixture(), indent=2, sort_keys=True, allow_nan=False) + "\n"
+    if args.check:
+        if contents != path.read_text(encoding="utf-8"):
+            raise SystemExit(f"{path.name} differs from the Python controller function cost oracle")
+        return
+    path.write_text(contents, encoding="utf-8")
 
 
 if __name__ == "__main__":

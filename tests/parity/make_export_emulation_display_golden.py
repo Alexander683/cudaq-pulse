@@ -127,7 +127,7 @@ def call_trace_display():
     }
 
 
-def run():
+def fixture():
     late = CallTrace("decode", 0.0, 4.0, 3.0, False, (), ())
     ready = CallTrace("decode", 6.0, 1.0, 3.0, True, (), ())
     several = EmulationResult(calls=[[late, late], [ready]], wall_s=1.23456789e-5)
@@ -143,7 +143,7 @@ def run():
     finally:
         udp_default.close()
         udp_custom.close()
-    values = {
+    return {
         "call traces": call_trace_display(),
         "classical call timing": classical_call_timing(),
         "classical declarations": classical_declarations(),
@@ -163,10 +163,9 @@ def run():
             "configured transport": str(Transport(125.25 * ns, 64.0, 0.3 * ns)),
         },
     }
-    Path(__file__).with_name("export_emulation_display.json").write_text(
-        json.dumps(values, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-    )
 
 
 if __name__ == "__main__":
-    run()
+    Path(__file__).with_name("export_emulation_display.json").write_text(
+        json.dumps(fixture(), indent=2, sort_keys=True, allow_nan=False) + "\n", encoding="utf-8"
+    )
