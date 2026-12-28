@@ -204,6 +204,7 @@ fn parity_value_symbols() {
     let _ = cudaq_pulse::ErrorKind::ControllerLimit;
     let _ = cudaq_pulse::ErrorKind::Execution;
     let _ = cudaq_pulse::ErrorKind::IndexOutOfRange;
+    let _ = cudaq_pulse::ErrorKind::Internal;
     let _ = cudaq_pulse::ErrorKind::InvalidValue;
     let _ = cudaq_pulse::ErrorKind::NotFound;
     let _ = cudaq_pulse::ErrorKind::Timing;

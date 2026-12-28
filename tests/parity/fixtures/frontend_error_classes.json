@@ -60,7 +60,13 @@
     ]
   },
   "cudaq_pulse._errors.InternalError": {
-    "status": "pending"
+    "status": "done",
+    "rust": [
+      {
+        "path": "cudaq_pulse::ErrorKind::Internal",
+        "test": "rust/cudaq-pulse/tests/classical_list_versions.rs::external_list_versions_and_length_diagnostics_match_python"
+      }
+    ]
   },
   "cudaq_pulse._errors.InvalidTypeError": {
     "status": "done",
