@@ -13,6 +13,7 @@ from pathlib import Path
 import cudaq_pulse as pulse
 from cudaq_pulse._target import export as export_target
 from cudaq_pulse.classical import emulation, wire
+from cudaq_pulse.compiler import _dispatch_keys
 from cudaq_pulse.quantum_systems import PhysicalQudit
 
 from tests.parity.make_emulator_artifacts_golden import bounded_wait
@@ -49,10 +50,16 @@ def blocking_reply(q):
 def blocking_traces(system, controls):
     compiled = pulse.compile(blocking_reply, quantum_system=system, control_system=controls)
     program = compiled.lower(system.qudits[0])
+    channel = emulation.InProcess(
+        program.classical,
+        {"decide": lambda _: False, "decide__1": decide.implementation, "log": log.implementation},
+        {name: key for name, (key, _) in _dispatch_keys(program).items()},
+    )
     cases = []
     for fixed_ns in (0.0, 5000.0):
         result = emulation.emulate(
             program,
+            channel=channel,
             transport={
                 "gpu": emulation.Transport(fixed_ns=fixed_ns),
                 "controller": emulation.Transport(fixed_ns=120.0),

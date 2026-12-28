@@ -82,7 +82,8 @@ Installation
 
    Cargo finds the C library in ``$CUDAQ_PULSE_C_DIR/lib``. For a binary built
    by your own Cargo project, add that directory to your platform's library
-   search path in the shell where you run it.
+   search path in the shell where you run it. Set ``CUDAQ_PULSE_SYS_RPATH=1``
+   to opt in to the build script's embedded library path.
 
    .. code-block:: bash
 

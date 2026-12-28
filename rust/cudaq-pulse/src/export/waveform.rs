@@ -266,6 +266,19 @@ pub fn sample_waveform(
     rate_num: i64,
     rate_den: i64,
 ) -> Result<WaveformSamples, WaveformError> {
+    sample_waveform_at(waveform, duration_cycles, rate_num, rate_den, 0.0)
+}
+
+/// Sample a concrete waveform at a fraction of each sample period.
+/// Sample `k` is taken `(k + at) * rate_den / rate_num` cycles from the start.
+/// The offset `at` must be at least zero and strictly less than one.
+pub fn sample_waveform_at(
+    waveform: &Waveform,
+    duration_cycles: i64,
+    rate_num: i64,
+    rate_den: i64,
+    at: f64,
+) -> Result<WaveformSamples, WaveformError> {
     crate::check_abi()?;
     let mut nodes = Vec::new();
     flatten(waveform, &mut nodes)?;
@@ -304,12 +317,13 @@ pub fn sample_waveform(
     // SAFETY: The views, all borrowed arrays and C strings outlive the call.
     // `out` is a writable buffer descriptor freed by its guard.
     check_status(unsafe {
-        sys::cqp_sample_waveform(
+        sys::cqp_sample_waveform_at(
             views.as_ptr(),
             views.len(),
             duration_cycles,
             rate_num,
             rate_den,
+            at,
             &mut out.0,
         )
     })?;

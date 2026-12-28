@@ -81,6 +81,30 @@ def law_display():
     ]
 
 
+def drift_display():
+    seed = 2**128 - 1
+    interval = 2 * pulse.s
+    laws = {
+        6: {
+            "frequency_hz": OrnsteinUhlenbeck(20e3, interval),
+            "drive": {"amplitude_scale_rad_per_ns": LogWalk(0.15, interval)},
+            "readout": {
+                "linewidth_hz": RandomWalk(12.5, interval),
+                "amplifiers": {
+                    2: {
+                        "gain_db": ConstantRate(0.3, interval),
+                        "noise_temperature_k": LogWalk(0.25, interval),
+                    },
+                    0: {"noise_temperature_k": LogWalk(0.5, interval)},
+                },
+            },
+        },
+        (7, 2): {"strength_hz": ConstantRate(50.0, interval)},
+        0: {"t1_us": Telegraph(0.25, interval)},
+    }
+    return [repr(Drift({}, seed=0)), repr(Drift(laws, seed=seed))]
+
+
 def fixture():
     # Include reversals, window boundaries, and a short dwell read an hour later.
     telegraph_inputs = [
@@ -107,6 +131,7 @@ def fixture():
         ),
     ]
     return {
+        "drift_display": drift_display(),
         "law_display": law_display(),
         "parameter_defaults": parameter_defaults(),
         "telegraphs": [

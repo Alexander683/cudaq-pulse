@@ -229,3 +229,51 @@ fn timing_fields_match_python_on_the_same_schedule() {
         );
     }
 }
+
+#[test]
+fn timing_uses_the_full_program_duration_as_a_floor() -> Result<(), Box<dyn std::error::Error>> {
+    use cudaq_pulse::{
+        BuildResult, ClassicalArgument, ClassicalFunction, ClassicalType, CompileOptions, Target,
+        compile, kernel,
+    };
+    use serde_json::{Value, json};
+
+    #[kernel]
+    fn trailing_answer(answer: &ClassicalFunction) -> BuildResult<()> {
+        let carrier = qudit(0)?;
+        let mut line = readout_line(&carrier)?;
+        let outcome = readout(&mut line, square(40, 0.05)?)?;
+        let mut pending = submit_classical(answer, &[ClassicalArgument::Measurements(&[outcome])])?;
+        wait_classical(&mut pending, None)?;
+        Ok(())
+    }
+
+    let mut target: Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/targets/transmon_surface17.json"
+    ))?;
+    target["control_system"]["links"] = json!([{
+        "name": "fb", "id": 0, "fixed_ns": 4, "feedback_ns": 8, "bytes_per_ns": 0,
+        "slots": 64, "slot_bytes": 1024
+    }]);
+    let target = Target::from_json(target.to_string())?;
+    let mut answer = ClassicalFunction::new("next_wait__1", 200.0);
+    answer.args = vec![ClassicalType::Bits(1)];
+    answer.results = vec![ClassicalType::F64];
+    let program = compile(
+        &trailing_answer(&target, &answer)?,
+        &CompileOptions::default(),
+    )?
+    .lower(&[])?;
+    let fixtures: Value =
+        serde_json::from_str(include_str!("../../../tests/parity/timing_fields.json"))?;
+    let case = &fixtures["trailing answer"];
+    let timing = program.timing()?;
+    assert!(timing.exact());
+    let line_end = timing.scheduled_line_end_cycles();
+    let latest = timing.latest_end_cycles(&program)?;
+    assert_eq!(json!([line_end]), case["timing"]["ends"]);
+    assert_eq!(json!(latest), case["latest_end_cycles"]);
+    assert_eq!(latest, program.latest_end_cycles()?);
+    assert!(program.duration_cycles()? > line_end);
+    Ok(())
+}
