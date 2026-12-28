@@ -5,7 +5,8 @@ use super::DriftedSystem;
 use crate::{
     Error, Scheduled,
     simulation::{
-        CpuProgramOptions, ReadoutMode, SimOptions, SimulationResult, SystemReceiver, simulate,
+        CpuProgramOptions, Dephasing, ReadoutMode, SimOptions, SimulationResult, SystemReceiver,
+        simulate,
     },
     system::{PhysicalQudit, derive_spectrum, target::linear_drive_scale},
 };
@@ -54,11 +55,44 @@ impl DriftedSystem<'_> {
             |a, b| a.t1_us != b.t1_us,
             |qudit| decay(qudit, "T1", qudit.t1_us.as_f64()),
         )?;
-        let t2 = self.override_values(
-            base.t2_ns,
-            |a, b| a.t2_star_us != b.t2_star_us,
-            |qudit| decay(qudit, "T2*", qudit.t2_star_us.as_f64()),
-        )?;
+        let t2 = match options.dephasing {
+            Dephasing::Ramsey => self.override_values(
+                base.t2_ns,
+                |a, b| a.t2_star_us != b.t2_star_us,
+                |qudit| decay(qudit, "T2*", qudit.t2_star_us.as_f64()),
+            )?,
+            Dephasing::HahnEcho if base.t2_ns.is_empty() => {
+                let modes = if base.modes.is_empty() {
+                    schedule.simulation_carriers()?
+                } else {
+                    base.modes.to_vec()
+                };
+                if modes.iter().any(|carrier| {
+                    self.qudits
+                        .get(carrier)
+                        .zip(self.calibrated.qudits().get(carrier))
+                        .is_some_and(|(truth, calibrated)| {
+                            truth.t2_echo_us != calibrated.t2_echo_us
+                        })
+                }) {
+                    Some(self.carrier_values(|qudit| {
+                        if !modes.contains(&qudit.index) {
+                            return Ok(0.0);
+                        }
+                        if qudit.t2_echo_us.is_null() {
+                            return Err(invalid(format!(
+                                "qudit {} has no Hahn-echo T2 to dephase at",
+                                qudit.index
+                            )));
+                        }
+                        decay(qudit, "Hahn-echo T2", qudit.t2_echo_us.as_f64())
+                    })?)
+                } else {
+                    None
+                }
+            }
+            Dephasing::HahnEcho => None,
+        };
         let thermal = self.override_values(
             base.thermal_populations,
             |a, b| a.thermal_population != b.thermal_population,

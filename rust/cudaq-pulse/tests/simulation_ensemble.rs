@@ -1335,7 +1335,13 @@ fn transition_resolved_decay_matches_python() {
 
 #[test]
 fn dephasing_calibration_matches_python() {
-    use cudaq_pulse::{Dephasing, Error, system::QuantumSystem};
+    use cudaq_pulse::{
+        Dephasing, Error, S,
+        system::{
+            QuantumSystem,
+            drift::{Drift, DriftLaw, DriftParameter, QuditParameter},
+        },
+    };
 
     let fixture: TargetDynamicsFixture = serde_json::from_str(include_str!(
         "../../../tests/parity/simulation_target_dynamics.json"
@@ -1396,6 +1402,33 @@ fn dephasing_calibration_matches_python() {
         assert_eq!(result.qudits, expected.qudits, "{case}");
         check_simulation_options(&result, &expected.options);
     }
+    let calibrated = QuantumSystem::from_dict(&fixture.systems["bare"]).unwrap();
+    let drift = Drift::new(
+        [(
+            DriftParameter::Qudit(0, QuditParameter::T2EchoUs),
+            DriftLaw::ConstantRate {
+                sigma: 0.015,
+                per: S,
+            },
+        )],
+        5,
+    )
+    .unwrap();
+    let snapshot = drift
+        .at(&calibrated, &S.checked_scale(0.8).unwrap())
+        .unwrap();
+    let result = snapshot
+        .simulate(
+            &schedule("bare"),
+            &SimOptions {
+                initial_state_vector: Some(&scalar),
+                dt_ns: Some(0.02),
+                dephasing: Dephasing::HahnEcho,
+                ..SimOptions::default()
+            },
+        )
+        .unwrap();
+    check_simulation_options(&result, &fixture.cases["echo_drift"].options);
     for (system, expected) in &fixture.missing_echo {
         let error = simulate(
             &schedule(system),

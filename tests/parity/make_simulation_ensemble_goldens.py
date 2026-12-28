@@ -20,6 +20,7 @@ from cudaq_pulse.quantum_systems import (
     ResidualZZ,
     TransmonModel,
 )
+from cudaq_pulse.quantum_systems.drift import ConstantRate, Drift
 from cudaq_pulse.systems import atom_array, cat_chain
 
 GOLDEN = Path(__file__).with_name("simulation_ensemble.json")
@@ -389,10 +390,18 @@ def target_dynamics_oracle():
     readout_systems, readout_results = modeled_readout_oracle()
     qubit_state = [math.sqrt(0.4), 1j * math.sqrt(0.6)]
     pair_state = [0.5, 0.5j, -0.5, 0.5j]
+    echo_drift = Drift({0: {"t2_echo_us": ConstantRate(0.015, pulse.s)}}, seed=5)
     results = {
         "decay": pulse.simulate(single, initial_state=qubit_state, dt_ns=0.02),
         "echo_scalar": pulse.simulate(
             single, initial_state=qubit_state, dt_ns=0.02, dephasing="t2_echo"
+        ),
+        "echo_drift": pulse.simulate(
+            single,
+            quantum_system=echo_drift(bare, 0.8 * pulse.s),
+            initial_state=qubit_state,
+            dt_ns=0.02,
+            dephasing="t2_echo",
         ),
         "coupled": pulse.simulate(pair, initial_state=pair_state, dt_ns=0.02),
         "default_timestep": pulse.simulate(separated_pair, initial_state=pair_state),
