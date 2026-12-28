@@ -12,6 +12,7 @@ export interface Workspace {
   share_error?: string;
   environment: Record<string, unknown>;
   hardware_backends?: Record<string, {
+    host_environment?: string[];
     targets: string[];
     max_points: number;
     max_shots: number;

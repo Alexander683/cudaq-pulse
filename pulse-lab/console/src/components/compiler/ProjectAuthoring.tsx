@@ -165,37 +165,67 @@ function objectValue(value: unknown): Record<string, unknown> {
 
 const visualCompiler = (value: unknown) => value === "python" || value === "rust" || value === "mlir" ? value : undefined;
 
-function SimulationFields({ options, change, busy }: {
+function SimulationFields({ options, onChange, busy, sdk }: {
   options: Record<string, unknown>;
-  change: (key: string, value: unknown) => void;
+  onChange: (options: Record<string, unknown>) => void;
   busy: boolean;
+  sdk?: "python" | "rust";
 }) {
   const simulation = objectValue(options.simulation);
+  const advanced = browserRuntime || sdk !== undefined;
+  const seed = browserRuntime ? options.seed : sdk === "rust" ? options.seed ?? simulation.seed : simulation.seed;
+  const step = sdk === "rust" ? options.dt_ns ?? simulation.dt_ns : simulation.dt_ns;
+  function setSetting(key: string, value: unknown) {
+    const next = { ...options };
+    if (browserRuntime && key === "seed") {
+      if (value === undefined) delete next.seed;
+      else next.seed = value;
+    } else {
+      const settings = { ...simulation };
+      // Older Rust recipes stored the integration step and seed at the routine level.
+      if (sdk === "rust" && (key === "seed" || key === "dt_ns")) delete next[key];
+      if (value === undefined) delete settings[key];
+      else settings[key] = value;
+      if (Object.keys(settings).length) next.simulation = settings;
+      else delete next.simulation;
+    }
+    onChange(next);
+  }
   return <fieldset disabled={busy} className="min-w-0 space-y-3 rounded-md border border-[var(--border)] p-3">
-    <legend className="px-1 text-xs font-semibold">{browserRuntime ? "Browser simulation" : "CPU simulation"}</legend>
-    {browserRuntime && <div className="grid gap-3 sm:grid-cols-2">
+    <legend className="px-1 text-xs font-semibold">{browserRuntime ? "Browser simulation" : sdk ? "SDK simulation" : "CPU simulation"}</legend>
+    {advanced && <div className="grid gap-3 sm:grid-cols-2">
       <Field label="Readout branch coverage">
         <select className={control} value={simulation.branches === "sampled" ? "sampled" : "all"}
-          onChange={event => change("simulation", { ...simulation, branches: event.target.value })}>
+          onChange={event => setSetting("branches", event.target.value)}>
           <option value="all">All branches · exact probabilities</option>
           <option value="sampled">Sampled branches · from shots</option>
         </select>
       </Field>
       <Field label="Shot seed">
         <input className={control} type="number" min={0} max={Number.MAX_SAFE_INTEGER} step={1}
-          value={typeof options.seed === "number" ? options.seed : ""} placeholder="Random seed"
+          value={typeof seed === "number" ? seed : ""} placeholder="Default"
           onChange={event => {
             const input = event.target;
-            if (input.value === "") change("seed", undefined);
-            else if (input.validity.valid && Number.isSafeInteger(input.valueAsNumber)) change("seed", input.valueAsNumber);
+            if (input.value === "") setSetting("seed", undefined);
+            else if (input.validity.valid && Number.isSafeInteger(input.valueAsNumber)) setSetting("seed", input.valueAsNumber);
           }} />
       </Field>
+      {sdk && <Field label="Maximum integration step (ns)">
+        <input className={control} type="number" step="any" value={typeof step === "number" ? step : ""}
+          placeholder={sdk === "rust" ? "0.025" : "SDK default"} onChange={event => {
+            const input = event.target;
+            const value = input.valueAsNumber;
+            if (input.value === "") setSetting("dt_ns", undefined);
+            else if (Number.isFinite(value)) setSetting("dt_ns", value);
+          }} />
+      </Field>}
     </div>}
     <label className="flex items-center gap-2 text-xs text-[var(--muted)]">
       <input type="checkbox" checked={simulation.record_density_matrix === true}
-        onChange={event => change("simulation", { ...simulation, record_density_matrix: event.target.checked || undefined })} />
+        onChange={event => setSetting("record_density_matrix", event.target.checked || undefined)} />
       Record final density matrix
     </label>
+    {sdk && <p className="text-xs text-[var(--muted)]">Density capture needs a dense simulation result with at most 81 basis states.</p>}
   </fieldset>;
 }
 
@@ -413,7 +443,9 @@ export function ExperimentDialog({ sourcePath, sourceText, paths, recipes, hardw
   const adapter = kind === "visual" ? visualLanguage : kind;
   const canSetSystem = adapter !== "mlir" && (kind === "visual" || adapter === "rust" || adapter === "python");
   const canSetProfile = adapter === "mlir";
-  const canCaptureDensity = adapter === "mlir" || (!browserRuntime && (adapter === "native" || adapter === "packed"));
+  const sdkSimulation = !browserRuntime && (adapter === "rust" || adapter === "python" && options?.mode !== "protocol")
+    ? adapter : undefined;
+  const canCaptureDensity = adapter === "mlir" || (!browserRuntime && (adapter === "native" || adapter === "packed" || sdkSimulation));
   const systemFile = typeof options?.system_file === "string" ? options.system_file : "";
   const targetJSON = typeof options?.target_json === "string" ? options.target_json : "";
   const targetProfile = typeof options?.target_profile === "string" ? options.target_profile : "";
@@ -560,6 +592,13 @@ export function ExperimentDialog({ sourcePath, sourceText, paths, recipes, hardw
         dependencies: strings(dependenciesText, "Dependencies"),
       };
       if (adapter === "mlir") validateClassicalLookups(routine.options.classical_handlers);
+      if (sdkSimulation) {
+        const nestedStep = objectValue(routine.options.simulation).dt_ns;
+        const step = sdkSimulation === "rust" ? routine.options.dt_ns ?? nestedStep : nestedStep;
+        if (step != null && (typeof step !== "number" || !Number.isFinite(step) || step <= 0)) {
+          throw new Error("The maximum integration step must be finite and positive.");
+        }
+      }
       if (kind === "visual" && !visualCompiler(routine.options.language)) throw new Error("Select a Pulse graph compiler adapter.");
       if (kind === "command") routine.command = strings(commandText, "Worker command");
       else delete routine.command;
@@ -703,9 +742,10 @@ export function ExperimentDialog({ sourcePath, sourceText, paths, recipes, hardw
       {kind === "visual" && adapter === "mlir" &&
         <MeasuredDriveFields value={options?.area_drives} sourceText={source === sourcePath ? sourceText : ""}
           disabled={busy || !options} onChange={value => setOption("area_drives", value)} onPending={setCurvePending} />}
-      {canCaptureDensity && options && <SimulationFields options={options} change={setOption} busy={busy} />}
+      {canCaptureDensity && options && <SimulationFields options={options} busy={busy} sdk={sdkSimulation}
+        onChange={next => setOptionsText(JSON.stringify(next, null, 2))} />}
       {adapter === "mlir" && options && <ClassicalHandlerFields options={options} change={setOption} busy={busy} />}
-      {!browserRuntime && (adapter === "rust" || adapter === "python" && options?.mode !== "protocol") && options &&
+      {sdkSimulation && options &&
         <fieldset disabled={busy} className="min-w-0 space-y-1.5 rounded-md border border-[var(--border)] p-3">
           <legend className="px-1 text-xs font-semibold">Simulator readout</legend>
           <label className="flex items-center gap-2 text-xs">

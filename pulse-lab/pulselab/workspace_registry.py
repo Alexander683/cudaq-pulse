@@ -191,6 +191,7 @@ class WorkspaceRegistry:
                 self.services[active.id] = service
             except Exception:
                 if start:
+                    service.codex_chats.close()
                     service.runs.close()
                 raise
             return self._entry(active)
@@ -286,5 +287,6 @@ class WorkspaceRegistry:
             services = tuple(self.services.values())
             self.services.clear()
         for service in services:
+            service.codex_chats.close()
             with service.lock:
                 service.runs.close()

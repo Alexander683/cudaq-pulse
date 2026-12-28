@@ -254,3 +254,72 @@ serde_json = "1.0"
   assert(Math.abs(standalonePoint.metrics.population - standalonePopulation) < 1e-10);
   console.log("Chrome reused the same browser Rust guest to build and simulate a standalone recorder.");
 }
+
+export async function smokeRustStarters({ clickButton, evaluate, navigate, rpc, until, url }) {
+  const starters = [
+    { workspace: "transmon-rabi", routines: [["transmon-drive", 7], ["transmon-ramsey", 9]],
+      target: "surface17-d1-target", inventory: "surface17-system", carriers: 17, levels: 3 },
+    { workspace: "neutral-atoms", routines: [["rydberg-rabi", 9], ["rydberg-ramsey", 9]],
+      target: "rydberg-array16-target", inventory: "rydberg-array16-system", carriers: 16, levels: 2 },
+    { workspace: "cat-qubits", routines: [["storage-displacement", 7], ["displacement-cancellation", 9]],
+      target: "cat-chain5-target", inventory: "cat-chain5-system", carriers: 14, levels: 20 },
+  ];
+  for (const starter of starters) {
+    const route = new URL(url);
+    route.searchParams.set("workspace", starter.workspace);
+    const targetPath = `devices/${starter.target}.json`;
+    const inventoryPath = `devices/${starter.inventory}.json`;
+    for (const [index, [name, count]] of starter.routines.entries()) {
+      const path = `routines/${name}.rs`;
+      const hash = "/?" + new URLSearchParams({ source: path });
+      if (index === 0) {
+        route.hash = hash;
+        await navigate(route.href);
+      } else {
+        await evaluate(`location.hash = ${JSON.stringify(hash)}`);
+      }
+      await until(() => evaluate(`Boolean(document.querySelector('.pulse-compiler-source button[title=${JSON.stringify(path)}][aria-pressed="true"]'))`),
+        `${name} directory entry`);
+      const [source, target, inventory] = await Promise.all([path, targetPath, inventoryPath].map(path => rpc("read_file", { path })));
+      assert.equal(JSON.parse(inventory.text).qudits.length, starter.carriers);
+      await clickButton("Rust source");
+      await until(() => evaluate(`[...document.querySelectorAll('dialog[open] select')].map(field => field.value).join(',') === ${JSON.stringify(`${path},${targetPath}`)}`),
+        `${name} Rust source and target automatically selected`);
+      await clickButton("Build and import");
+      const importedPath = await until(async () => {
+        const error = await evaluate('document.querySelector("dialog[open] [role=alert]")?.textContent');
+        if (error) throw new Error(`${name}: ${error}`);
+        return evaluate("location.hash.startsWith('#/run?') && new URLSearchParams(location.hash.split('?')[1]).get('recipe')");
+      }, `${name} compiled with the browser Rust SDK`, 480_000);
+      const { recipe } = await rpc("read_recipe", { path: importedPath });
+      assert.deepEqual(recipe.routine.options.modes, [0]);
+      assert.deepEqual(recipe.routine.options.level_counts, [starter.levels]);
+      assert.deepEqual(recipe.parameters, {});
+      const bundle = await rpc("export_browser_experiment", { path: importedPath });
+      assert.equal(bundle.target, target.text);
+      assert.equal(bundle.inventory, inventory.text);
+      assert(bundle.source.includes(`Rust source SHA-256 ${sha256(source.text)}`));
+      assert(bundle.source.includes(`Rust target JSON SHA-256 ${sha256(target.text)}`));
+      const { id } = await rpc("submit", { path: importedPath, action: "run" });
+      const run = await until(async () => {
+        const run = await rpc("get_run", { id });
+        assert.notEqual(run.status, "failed", run.error);
+        return run.status === "succeeded" && run;
+      }, `${name} single-carrier sweep`, 65_000);
+      assert.equal(run.completed_points, count);
+      const values = run.results.map(point => point.metrics.population);
+      assert(Math.max(...values) - Math.min(...values) > 0.01, `${name} sweep response`);
+      const point = await rpc("get_point", { id, index: 0 });
+      assert.equal(point.populations.length, starter.levels);
+      if (name === "rydberg-rabi") {
+        assert.equal(point.display_point.detuning_hz, -3);
+        assert.equal(point.point.detuning_hz, -3_000_000);
+      }
+      for (const input of [source, target, inventory]) {
+        const snapshot = await rpc("read_snapshot_file", { id, path: input.path, source_input: true });
+        assert.equal(snapshot.text, input.text, input.path);
+      }
+    }
+    console.log(`Chrome built both stock ${starter.workspace} Rust kernels, ran their calibration sweeps on one carrier, and captured the full ${starter.carriers}-carrier device.`);
+  }
+}

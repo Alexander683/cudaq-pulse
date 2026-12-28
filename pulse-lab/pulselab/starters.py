@@ -22,6 +22,7 @@ MARKER = ".pulse-lab-starter"
 SOURCE_EXAMPLES_MARKER = ".pulse-lab-starter-sources-v1"
 DEVICE_PROFILES_MARKER = ".pulse-lab-starter-devices-v1"
 DEVICE_MODELS_MARKER = ".pulse-lab-starter-devices-v2"
+TRANSPORT_MARKER = ".pulse-lab-starter-transport-v1"
 DEVICE_PROFILE_FIELDS = ("system_file", "target_json", "target_profile", "device_profile")
 
 # Only migrate byte-for-byte originals from before the bundled device profiles.
@@ -204,12 +205,26 @@ def _install_starter_device_profiles(root: Path, bundle: Path, marker_name: str,
         pass
 
 
+def _install_transport_example(root: Path, bundle: Path) -> None:
+    marker = root / TRANSPORT_MARKER
+    if root.name != "neutral-atoms" or marker.exists() or marker.is_symlink():
+        return
+    inputs = ["routines/rydberg-array-transport.pulse.json", "devices/rydberg-array16-transport-target.json"]
+    if all(_install_example(root, bundle, path) for path in inputs):
+        _install_example(root, bundle, "experiments/rydberg-array-transport.lab.json")
+    try:
+        marker.open("xb").close()
+    except FileExistsError:
+        pass
+
+
 def install_starter_updates(root: Path, parent: Path) -> None:
     if managed_starter(root, parent) is not None:
         bundle = STARTER_ROOT / root.name
         _install_starter_device_profiles(root, bundle, DEVICE_PROFILES_MARKER, LEGACY_RECIPE_REVISIONS)
         _install_starter_sources(root, bundle)
         _install_starter_device_profiles(root, bundle, DEVICE_MODELS_MARKER, PREVIOUS_DEVICE_RECIPE_REVISIONS)
+        _install_transport_example(root, bundle)
 
 
 def starter_workspace(parent: Path, starter: Starter, environment: dict) -> Path:
@@ -242,5 +257,7 @@ def starter_workspace(parent: Path, starter: Starter, environment: dict) -> Path
         (prepared / SOURCE_EXAMPLES_MARKER).touch()
         (prepared / DEVICE_PROFILES_MARKER).touch()
         (prepared / DEVICE_MODELS_MARKER).touch()
+        if starter.id == "neutral-atoms":
+            (prepared / TRANSPORT_MARKER).touch()
         prepared.rename(destination)
     return destination

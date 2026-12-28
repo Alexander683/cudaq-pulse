@@ -16,6 +16,7 @@ interface Adapter {
   max_total_shots?: number;
   timeout_seconds?: number;
   dependencies?: string[];
+  host_environment?: string[];
 }
 
 interface AdapterProfile {
@@ -35,6 +36,7 @@ interface AdapterDraft {
   total: string;
   timeout: string;
   dependencies: string;
+  hostEnvironment: string;
 }
 
 const quiet = "text-xs text-[var(--pl-fg-muted)]";
@@ -51,6 +53,7 @@ function editor(name = "", adapter?: Adapter): AdapterDraft {
     targets: adapter?.targets.join("\n"), points: String(adapter?.max_points ?? 1),
     shots: String(adapter?.max_shots ?? 1), total: String(adapter?.max_total_shots ?? ""),
     timeout: String(adapter?.timeout_seconds ?? ""), dependencies: adapter?.dependencies?.join("\n") ?? "",
+    hostEnvironment: adapter?.host_environment?.join("\n") ?? "",
   };
 }
 
@@ -138,6 +141,7 @@ export default function HardwareAdapterPanel({ workspace, experiment, onChanged,
       ...(draft.total ? { max_total_shots: Number(draft.total) } : {}),
       ...(draft.timeout ? { timeout_seconds: Number(draft.timeout) } : {}),
       ...(draft.dependencies.trim() ? { dependencies: lines(draft.dependencies) } : {}),
+      ...(draft.hostEnvironment.trim() ? { host_environment: [...new Set(lines(draft.hostEnvironment))] } : {}),
     };
     void perform(async () => {
       const name = draft.name.trim();
@@ -184,6 +188,9 @@ export default function HardwareAdapterPanel({ workspace, experiment, onChanged,
           </div>
           <p className={quiet}>{adapter.max_points} points · {adapter.max_shots} shots per point
             {adapter.max_total_shots === undefined ? "" : ` · ${adapter.max_total_shots} total shots`}</p>
+          {!!adapter.host_environment?.length && <p className={`${quiet} break-words`}>
+            Host environment <code>{adapter.host_environment.join(", ")}</code>
+          </p>}
           <div className="flex flex-wrap gap-2">
             {supports && !selected && <button type="button" className={primary} disabled={busy}
               onClick={() => select(name)}>Use for this experiment</button>}
@@ -191,7 +198,7 @@ export default function HardwareAdapterPanel({ workspace, experiment, onChanged,
               to={`/run?${new URLSearchParams({ recipe: experiment.path })}#run`}>Open execution review</Link>}
             {source && <Link className={`${button} inline-flex items-center`}
               to={`/?${new URLSearchParams({ source })}`}>Open Python source</Link>}
-            <button type="button" className={button} disabled={busy} onClick={() => check(name)}>Check executable</button>
+            <button type="button" className={button} disabled={busy} onClick={() => check(name)}>Check adapter setup</button>
             <button type="button" className={button} disabled={busy || Boolean(draft)} onClick={() => open(name)}>Edit</button>
           </div>
           {checked?.name === name && <p role="status" className={checked.status === "missing" ? "text-xs text-[var(--pl-warning-fg)]" : quiet}>
@@ -243,6 +250,11 @@ export default function HardwareAdapterPanel({ workspace, experiment, onChanged,
           <label className={`grid gap-1 ${quiet}`}>Additional workspace files (one per line)
             <textarea rows={2} className={`${field} py-1 font-mono`} value={draft.dependencies}
               onChange={event => change("dependencies", event.target.value)} />
+          </label>
+          <label className={`grid gap-1 ${quiet}`}>Host environment variable names
+            <textarea rows={2} className={`${field} py-1 font-mono`} value={draft.hostEnvironment}
+              onChange={event => change("hostEnvironment", event.target.value)} />
+            <span>Set values in the Lab host environment. Enter one name per line. The project saves the names.</span>
           </label>
           {([{ key: "points", label: "Maximum points", max: 10_000, required: true },
             { key: "shots", label: "Maximum shots per point", max: 1_000_000, required: true },

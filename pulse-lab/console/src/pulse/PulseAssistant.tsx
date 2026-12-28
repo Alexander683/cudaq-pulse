@@ -4,6 +4,7 @@
 import { useEffect, useState, type FormEvent, type MouseEvent } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import Panel from "../components/common/Panel";
+import CodexChat from "./CodexChat";
 import { rpc } from "./rpc";
 import { browserRuntime } from "./runtimeMode";
 
@@ -47,6 +48,8 @@ export default function PulseAssistant({ defaultRecipe, requestedProposal, onApp
   const navigate = useNavigate();
   const [recipes, setRecipes] = useState<Recipe[]>([]);
   const [recipe, setRecipe] = useState(defaultRecipe ?? "");
+  const [mode, setMode] = useState<"proposal" | "codex">("proposal");
+  const [recordedRecipe, setRecordedRecipe] = useState<{ id: string; path?: string }>();
   const [prompt, setPrompt] = useState("");
   const [externalId, setExternalId] = useState("");
   const [proposal, setProposal] = useState<Proposal>();
@@ -59,6 +62,8 @@ export default function PulseAssistant({ defaultRecipe, requestedProposal, onApp
   const run = params.get("run");
   const point = params.get("point");
   const routeRecipe = params.get("recipe");
+  const chatRun = run && recordedRecipe?.id === run && recordedRecipe.path === recipe ? run : undefined;
+  const chatPoint = chatRun && point && /^\d+$/.test(point) && Number.isSafeInteger(Number(point)) ? Number(point) : undefined;
   const loadingProposal = Boolean(requestedProposal && reviewedLink !== requestedProposal);
   const isVisual = recipes.find(entry => entry.path === recipe)?.kind === "visual";
   const sweepExample = "Set detuning from -5 to 5 with 7 points";
@@ -72,6 +77,7 @@ export default function PulseAssistant({ defaultRecipe, requestedProposal, onApp
         const recorded = run ? await rpc<{ recipe_path?: string }>("get_run", { id: run }).catch(() => null) : null;
         if (active) {
           setRecipes(available);
+          setRecordedRecipe(run ? { id: run, path: recorded?.recipe_path } : undefined);
           const preferred = routeRecipe ?? recorded?.recipe_path ?? defaultRecipe;
           setRecipe(path => available.find(entry => entry.path === preferred)?.path ??
             available.find(entry => entry.path === path)?.path ?? available[0]?.path ?? "");
@@ -132,6 +138,7 @@ export default function PulseAssistant({ defaultRecipe, requestedProposal, onApp
 
   function propose(event: FormEvent) {
     event.preventDefault();
+    if (mode !== "proposal") return;
     void act(async () => {
       setProposal(undefined);
       const current = await rpc<{ revision: string }>("read_recipe", { path: recipe });
@@ -175,6 +182,10 @@ export default function PulseAssistant({ defaultRecipe, requestedProposal, onApp
 
   return (
     <div className="space-y-3">
+      {!browserRuntime && <div role="group" aria-label="Assistant mode" className="flex flex-wrap gap-2">
+        <button type="button" className="pl-button" aria-pressed={mode === "proposal"} onClick={() => setMode("proposal")}>Sweep proposal</button>
+        <button type="button" className="pl-button" aria-pressed={mode === "codex"} onClick={() => setMode("codex")}>Codex chat</button>
+      </div>}
       <Panel title="Experiment">
         <form className="space-y-2" onSubmit={propose}>
           <label className="block text-xs text-[var(--muted)]">Experiment
@@ -182,7 +193,7 @@ export default function PulseAssistant({ defaultRecipe, requestedProposal, onApp
               {recipes.map(item => <option key={item.path} value={item.path}>{item.name}</option>)}
             </select>
           </label>
-          <label className="block text-xs text-[var(--muted)]">{browserRuntime ? "Describe a change" : "Propose a sweep change"}
+          {mode === "proposal" && <><label className="block text-xs text-[var(--muted)]">{browserRuntime ? "Describe a change" : "Propose a sweep change"}
             <textarea className={input} rows={3} maxLength={4000} required value={prompt}
               onChange={event => setPrompt(event.target.value)} placeholder={browserRuntime && isVisual ? pulseExample : sweepExample} />
           </label>
@@ -194,9 +205,14 @@ export default function PulseAssistant({ defaultRecipe, requestedProposal, onApp
               {isVisual && <li>Edit a square or Gaussian pulse amplitude or duration using its operation ID. <button type="button" className="text-[var(--accent)] underline" onClick={() => setPrompt(pulseExample)}>Use pulse example</button></li>}
             </ul>
           </details>}
-          <button className={browserRuntime ? primaryButton : button} disabled={!recipe || busy || loadingProposal}>Prepare proposal</button>
+          <button className={browserRuntime ? primaryButton : button} disabled={!recipe || busy || loadingProposal}>Prepare proposal</button></>}
         </form>
       </Panel>
+      {!browserRuntime && mode === "codex" && <CodexChat key={JSON.stringify([recipe, chatRun, chatPoint])}
+        recipe={recipe} run={chatRun} point={chatPoint} onReview={id => {
+          refreshList(revision => revision + 1);
+          navigate(proposalLink(id), { replace: true });
+        }} />}
       {error && <p className="text-xs text-rose-400" role="alert">{error}</p>}
       {loadingProposal && <p role="status" className="text-xs text-[var(--muted)]">Loading proposal…</p>}
       {proposal && !loadingProposal && (

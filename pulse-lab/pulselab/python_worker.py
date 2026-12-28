@@ -24,6 +24,7 @@ from pulselab.workspace import TEXT_LIMIT
 
 
 MAX_DISPLAY_EVENTS = 20_000
+MAX_DENSITY_ARTIFACT_BYTES = 64 * 1024 * 1024
 
 
 def _contained(root, relative):
@@ -331,6 +332,23 @@ def wire_value(value):
 IQ_SAMPLE_LIMIT = 32_768
 
 
+def density_matrix_payload(result, source):
+    dimension = math.prod(result.dims)
+    if not 1 <= dimension <= 81:
+        raise ValueError("Final density capture requires a dense result with at most 81 basis states")
+    matrix = result.density_matrix
+    if matrix.shape != (dimension, dimension):
+        raise ValueError("Final density capture requires a dense result with at most 81 basis states")
+    return json.dumps({
+        "format": "cudaq-pulse.lab.density-matrix/1",
+        "dimension": dimension,
+        "source": source,
+        "row_major": [[float(value.real), float(value.imag)] for value in matrix.flat],
+        "modes_fastest_first": [{"carrier": int(carrier), "levels": int(levels)}
+                                for carrier, levels in zip(result.qudits, result.dims, strict=True)],
+    }, allow_nan=False, separators=(",", ":")).encode("utf-8")
+
+
 def write_readout_iq(simulation, measurements, artifact):
     records = simulation.records
     if len(records) * len(measurements) > IQ_SAMPLE_LIMIT:
@@ -391,6 +409,10 @@ def run(request):
 
     directory = Path(request["artifacts_dir"]).resolve()
     sim_options = dict(options.get("simulation", {}))
+    record_density = sim_options.pop("record_density_matrix", False)
+    if request["action"] == "run" and type(record_density) is not bool:
+        raise ValueError("simulation.record_density_matrix must be a Boolean")
+    sampled = sim_options.get("branches") == "sampled"
     if handlers := simulated_classical_handlers(options):
         if "handlers" in sim_options:
             raise ValueError("Use routine.options.classical_handlers for named simulation callbacks")
@@ -398,7 +420,7 @@ def run(request):
     keep_iq = request["action"] == "run" and sim_options.get("iq") is True
     if keep_iq and sim_options.get("backend", "cpu") != "cpu":
         raise ValueError("Readout IQ requires the CPU simulator")
-    if keep_iq or request.get("shots", 1) > 1:
+    if keep_iq or sampled or request.get("shots", 1) > 1:
         sim_options.setdefault("shots_count", request.get("shots", 1))
     if keep_iq:
         shots = sim_options["shots_count"]
@@ -421,6 +443,7 @@ def run(request):
         capture_sweep = eligible_device(profile)
     results = []
     warnings = []
+    remaining_density_bytes = MAX_DENSITY_ARTIFACT_BYTES
     source_hints = routine_source_hints(root, routine)
     for index, point in enumerate(request.get("points", [request["point"]])):
         keyword = dict(options.get("kwargs", {})) | point
@@ -461,6 +484,18 @@ def run(request):
                         raise ValueError(f"Observation {name!r} did not produce a finite real mean")
                     result["metrics"][name] = mean.real
             result["branch_count"] = len(simulation.branches)
+            if record_density:
+                source = ("sampled-ensemble" if sampled else "exact-ensemble"
+                          if simulation.measurements or len(simulation.branches) > 1 else "direct")
+                encoded = density_matrix_payload(simulation, source)
+                if len(encoded) > remaining_density_bytes:
+                    raise ValueError("The sweep exceeds the 64 MiB final density matrix artifact limit")
+                remaining_density_bytes -= len(encoded)
+                relative = Path(f"point-{index:05d}") / "density-matrix.json"
+                artifact = directory / relative
+                artifact.parent.mkdir(exist_ok=True)
+                artifact.write_bytes(encoded)
+                result.setdefault("artifacts", {})["density_matrix"] = relative.as_posix()
             if simulation.measurements or any(branch.calls for branch in simulation.branches):
                 result["measurements"] = [{"readout": measurement.readout, "iteration": measurement.iteration,
                                             "qudit": measurement.qudit, "start_ns": measurement.start_ns,

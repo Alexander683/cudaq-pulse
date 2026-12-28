@@ -273,6 +273,9 @@ export default function RecordedController({ run, runs, loading, selectRun, refr
   }, [controller.value]);
   const partition = recordedControllerPartition(controllerProgram);
   const requestedPartition = requestedControllerPartition(run?.recipe?.routine?.options);
+  const routine = run?.recipe?.routine;
+  const language = routine?.kind === "visual" ? routine.options?.language : routine?.kind;
+  const sdkSimulation = run?.execution?.mode === "simulator" && (language === "python" || language === "rust");
   const driveOutputs = useMemo(() => recordedSharedOutputs(controllerProgram, "drive"), [controllerProgram]);
   const readoutOutputs = useMemo(() => recordedSharedOutputs(controllerProgram, "readout"), [controllerProgram]);
   const readoutRoutes = useMemo(() => controllerReadoutRoutes(controllerProgram, schedule), [controllerProgram, schedule]);
@@ -419,7 +422,8 @@ export default function RecordedController({ run, runs, loading, selectRun, refr
             shotsDownload={run && shotsName ? artifactHref(run, shotsName, point?.index) : undefined} />}
           {run && iqName && <RecordedIqScatter key={`${run.id}:${point?.index}`} artifact={iq.value}
             loading={iq.loading} error={iq.error} download={artifactHref(run, iqName, point?.index)}
-            origin={run.recorded_iq} transfer={!browserRuntime && run.input_revision && point && run.status === "succeeded"
+            origin={run.recorded_iq} hardware={run.execution?.mode === "hardware"}
+            transfer={!browserRuntime && sdkSimulation && run.input_revision && point && run.status === "succeeded"
               ? { id: run.id, input_revision: run.input_revision, index: point.index } : undefined} />}
           {shotKey && <div className="space-y-2 text-xs">
             <button type="button" className={controlStyle} aria-expanded={shotsOpen} aria-controls="shot-counts"

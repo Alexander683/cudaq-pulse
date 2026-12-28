@@ -41,8 +41,9 @@ const catalog = [
     description: "Explore a 16-site atom chain and sweep a laser pulse on one site.", experiment: "Rydberg chain Rabi sweep · Pulse Builder",
     files: ["experiments/rydberg-chain-rabi.lab.json", "routines/rydberg-chain-rabi.pulse.json",
       "experiments/starter.lab.json", "routines/pulse.mlir", "devices/system.json",
+      "experiments/rydberg-array-transport.lab.json", "routines/rydberg-array-transport.pulse.json",
       "experiments/visual-rabi.lab.json", "routines/visual_rabi.pulse.json"], directory: "neutral-atoms/",
-    deviceFiles: ["rydberg-array16-system.json", "rydberg-array16-target.json"],
+    deviceFiles: ["rydberg-array16-system.json", "rydberg-array16-target.json", "rydberg-array16-transport-target.json"],
     sdkRoutines: ["rydberg-rabi", "rydberg-ramsey"] },
   { id: "cat-qubits", name: "Cat Qubits", root: "browser/cat-qubits", starter: "cat-qubits",
     description: "Explore a five-storage-mode register and sweep one storage oscillator.", experiment: "Cat register displacement sweep · Pulse Builder",
@@ -822,12 +823,13 @@ async function plan(
   if (!graphRoutine && !recipe.routine.entry?.trim()) fail("Choose a Pulse MLIR entry point.");
   let options = { ...recipe.routine.options };
   if (options.compile_only !== undefined) {
+    if (options.compile_only !== true) fail("Compile-only experiments must set compile_only to true.");
     const { bindings, clock_ghz: clock } = options;
-    if (options.compile_only !== true || graphRoutine || recipe.routine.entry !== "main" ||
+    if (!graphRoutine && (recipe.routine.entry !== "main" ||
         options.concrete !== true || options.place_qudits !== false || options.control_composition !== undefined ||
         recipe.axes.length || Object.keys(recipe.parameters ?? {}).length ||
         !bindings || typeof bindings !== "object" || Array.isArray(bindings) || Object.keys(bindings).length ||
-        typeof clock !== "number" || !Number.isFinite(clock) || clock <= 0) {
+        typeof clock !== "number" || !Number.isFinite(clock) || clock <= 0)) {
       fail("A motion inspection bundle needs concrete Pulse MLIR at main, a positive clock, and empty sweep bindings.");
     }
   }
@@ -1155,7 +1157,7 @@ async function submit(params: Record<string, unknown>, draft = false, reviewed?:
   const recipe = recipeFrom(saved);
   const action = draft || params.action === "compile" ? "compile" : "run";
   if (action === "run" && recipe.routine?.options?.compile_only === true) {
-    fail("This motion capture is compile-only. Use Compile to inspect its schedule.", "unsupported_action");
+    fail("This experiment is compile-only. Use Compile to inspect its schedule.", "unsupported_action");
   }
   const current = await read(recipe.routine?.source);
   let input = current;

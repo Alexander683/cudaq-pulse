@@ -23,7 +23,7 @@ from pathlib import Path
 
 from .browser_bundle import export_browser_bundle, export_browser_motion_compile, export_browser_point
 from .python_sweep import ARTIFACT as PYTHON_SWEEP_ARTIFACT, export_python_sweep
-from .toolchain import python_command, worker_environment, worker_profile
+from .toolchain import adapter_host_environment, python_command, worker_environment, worker_profile
 from .workspace import (
     CAPTURE_LIMIT,
     PROJECT_FILE,
@@ -168,6 +168,8 @@ class RunManager:
             directory.mkdir()
             try:
                 plan = self.workspace.snapshot(recipe_path, directory / "input", expected_revision, source_draft=source_draft)
+                if action == "run" and plan["recipe"]["routine"].get("options", {}).get("compile_only") is True:
+                    raise WorkspaceError("This experiment is compile-only. Use Compile to inspect its schedule.", "unsupported_action")
                 if action == "run" and plan["execution"]["mode"] == "hardware":
                     if hardware_preflight is None:
                         raise WorkspaceError("Confirm a hardware preflight before submitting this run.", "hardware_confirmation_required")
@@ -654,6 +656,7 @@ class RunManager:
             selected = worker_profile(config.get("environment", {}), self.workspace.root)
             if hardware:
                 adapter = config["hardware_backends"][record["execution"]["adapter"]]
+                environment.update(adapter_host_environment(adapter.get("host_environment", [])))
                 command = self._expand_command(adapter["command"], routine, project, artifacts)
                 timeout = adapter.get("timeout_seconds", WORKER_TIMEOUT)
             else:

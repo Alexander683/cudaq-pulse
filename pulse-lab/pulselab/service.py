@@ -17,10 +17,11 @@ from urllib.parse import urlencode
 from . import rust_recorder
 from .agent import Proposals
 from .analysis import Calibrations, analyze_run
+from .codex_chat import CHAT_METHODS, CodexChats
 from .authoring import generate_routine
 from .qec_sdk_worker import STOCK_CODES, WORKSPACE_MEMORY_PATH, validate_decoder_report, workspace_decoder_input
 from .runner import RunManager
-from .toolchain import check_hardware_command, check_toolchain, python_command, worker_environment
+from .toolchain import adapter_host_environment, check_hardware_command, check_toolchain, python_command, worker_environment
 from .visual_execution import lower_visual
 from .visual_workspace import VisualWorkspace
 from .workspace import (
@@ -31,7 +32,8 @@ from .workspace import (
 
 APP_DIR = Path(__file__).resolve().parents[1]
 MAX_INLINE_ARTIFACT = 2 * 1024 * 1024
-ADAPTER_FIELDS = ("command", "targets", "max_points", "max_shots", "max_total_shots", "timeout_seconds", "dependencies")
+ADAPTER_FIELDS = ("command", "targets", "max_points", "max_shots", "max_total_shots", "timeout_seconds", "dependencies",
+                  "host_environment")
 
 
 class ApiError(ValueError):
@@ -52,6 +54,7 @@ class Service:
         self.visuals = VisualWorkspace(self.workspace, self.runs)
         self.proposals = Proposals(self.workspace, self.runs, self.state / "proposals")
         self.calibrations = Calibrations(self.state / "calibrations", self.runs)
+        self.codex_chats = CodexChats(self)
         self.operations = {
             "workspace": self.describe_workspace,
             "list_files": self.workspace.list_files,
@@ -113,12 +116,14 @@ class Service:
         }
 
     def call(self, method, params=None):
-        if not isinstance(method, str) or method not in self.operations:
+        if not isinstance(method, str) or (method not in self.operations and method not in CHAT_METHODS):
             raise ApiError("Unknown API method", "method_not_found")
         if params is None:
             params = {}
         if not isinstance(params, dict):
             raise ApiError("API parameters must be a JSON object")
+        if method in CHAT_METHODS:
+            return self.codex_chats.call(method, params)
         action = self.operations[method]
         try:
             inspect.signature(action).bind(**params)
@@ -311,7 +316,7 @@ class Service:
         adapter = config.get("hardware_backends", {}).get(name)
         if adapter is None:
             raise ApiError("Choose a saved hardware adapter.", "not_found")
-        check = check_hardware_command(adapter["command"], config.get("environment", {}))
+        check = check_hardware_command(adapter, config.get("environment", {}))
         source = hardware_adapter_source(adapter)
         if check["status"] == "ready" and source:
             try:
@@ -334,6 +339,10 @@ class Service:
         preflight = self.workspace.preflight(path, expected_revision=revision)
         if preflight["execution"]["mode"] != "hardware":
             raise ApiError("Choose a configured hardware backend")
+        try:
+            adapter_host_environment(preflight["execution"].get("host_environment", []))
+        except ValueError as error:
+            raise ApiError(str(error), "hardware_environment") from error
         now = time.monotonic()
         self.hardware_tickets = {key: record for key, record in self.hardware_tickets.items() if record["expires"] > now}
         if len(self.hardware_tickets) >= 64:

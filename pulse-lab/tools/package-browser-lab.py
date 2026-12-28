@@ -220,6 +220,9 @@ def main():
             devices.mkdir(parents=True)
             for profile in (native / "devices").glob("*.json"):
                 shutil.copy2(profile, devices / profile.name)
+            if starter == "neutral-atoms":
+                for relative in ("experiments/rydberg-array-transport.lab.json", "routines/rydberg-array-transport.pulse.json"):
+                    shutil.copy2(native / relative, site / "starter" / starter / relative)
         builder = site / "builder"
         builder.mkdir()
         for filename in BUILDER_FILES:

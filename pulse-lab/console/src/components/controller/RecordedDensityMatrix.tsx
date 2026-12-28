@@ -6,7 +6,7 @@ import { browserRuntime } from "../../pulse/runtimeMode";
 import { record, type RecordedArtifact } from "./recordedTypes";
 
 const sources = {
-  direct: "Final CPU state",
+  direct: "Final simulator state",
   "exact-ensemble": "Exact measurement ensemble",
   "sampled-ensemble": "Shot-weighted measurement ensemble",
 } as const;
@@ -141,7 +141,7 @@ export default function RecordedDensityMatrix({ artifact, loading, error, downlo
     {loading ? <p role="status">Loading density matrix…</p> : !matrix
       ? <p role="alert" className="text-[var(--danger)]">{error ?? "The recorded density matrix is unavailable."}</p>
       : <>
-        <p className="text-[var(--muted)]">{matrix.source} · simulation frame · {matrix.dimension} basis states</p>
+        <p className="text-[var(--muted)]">{matrix.source} · simulation reference · {matrix.dimension} basis states</p>
         <DensityMatrix matrix={matrix} />
       </>}
   </section>;

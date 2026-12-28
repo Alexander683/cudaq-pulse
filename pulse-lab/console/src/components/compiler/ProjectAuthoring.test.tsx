@@ -227,6 +227,40 @@ it("saves the complete recorded MLIR as an editable project source", async () =>
 });
 
 describe("project target profiles in the experiment dialog", () => {
+  it.each(["python", "rust"] as const)("edits %s simulator options without discarding other setup", async kind => {
+    const source = kind === "rust" ? "routines/feedback.rs" : "routines/feedback.py";
+    const options = kind === "rust"
+      ? { dt_ns: 0.025, seed: 7, simulation: { iq: true, readout: "ideal" } }
+      : { simulation: { dt_ns: 0.025, seed: 7, iq: true, readout: "ideal" } };
+    const existing: Recipe = {
+      path: "experiments/existing.lab.json", revision: "pinned-revision", text: "",
+      recipe: { version: 1, name: "Feedback", target: "q0", axes: [], routine: {
+        source, kind, entry: "feedback", options,
+      } },
+    };
+    vi.mocked(rpc).mockResolvedValueOnce(existing);
+    render(<ExperimentDialog {...sharedProps} existing={existing} sourcePath={source} onSaved={vi.fn()} />);
+    const step = screen.getByLabelText("Maximum integration step (ns)");
+    const seed = screen.getByLabelText("Shot seed");
+    expect(step).toHaveValue(0.025);
+    expect(seed).toHaveValue(7);
+    fireEvent.change(step, { target: { value: "0" } });
+    submit("Save experiment");
+    expect(await screen.findByRole("alert")).toHaveTextContent("integration step must be finite and positive");
+    expect(rpc).not.toHaveBeenCalled();
+
+    fireEvent.change(step, { target: { value: "0.05" } });
+    fireEvent.change(seed, { target: { value: "13" } });
+    fireEvent.change(screen.getByLabelText("Readout branch coverage"), { target: { value: "sampled" } });
+    fireEvent.click(screen.getByRole("checkbox", { name: "Record final density matrix" }));
+    submit("Save experiment");
+    await waitFor(() => expect(rpc).toHaveBeenCalledWith("write_recipe", expect.objectContaining({
+      recipe: expect.objectContaining({ routine: expect.objectContaining({ options: {
+        simulation: { iq: true, readout: "ideal", dt_ns: 0.05, seed: 13, branches: "sampled", record_density_matrix: true },
+      } }) }),
+    })));
+  });
+
   it("toggles direct C ABI density capture while retaining simulator options", () => {
     const existing: Recipe = {
       path: "experiments/existing.lab.json", revision: "pinned-revision", text: "",

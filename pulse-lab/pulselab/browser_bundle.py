@@ -82,7 +82,7 @@ def _model_options(settings):
     return model
 
 
-def export_browser_bundle(plan, captured):
+def export_browser_bundle(plan, captured, *, sampled_replay=False):
     recipe = plan["recipe"]
     routine = plan.get("lowered_routine", recipe["routine"])
     path = routine["source"]
@@ -99,6 +99,8 @@ def export_browser_bundle(plan, captured):
     simulation = settings.get("simulation")
     if isinstance(simulation, dict) and simulation.get("record_density_matrix") is True:
         options["simulation"] = {"record_density_matrix": True}
+    if sampled_replay:
+        options.setdefault("simulation", {})["branches"] = "sampled"
     if options.get("dt_ns", 0.025) <= 0:
         raise WorkspaceError("Browser simulation requires a positive simulation step.", "unsupported_adapter")
     seed = options.get("seed")
@@ -164,7 +166,13 @@ def _point_profile(captured, options, field):
     return path, json_object(_source_text(captured, path), "captured device profile")
 
 
-def _rust_options(captured, configured, carriers, iq_replay=False):
+def _rust_simulation_setting(configured, simulation, name):
+    # Match the Rust worker's precedence for older recipes with flat settings.
+    value = configured.get(name)
+    return simulation.get(name) if value is None else value
+
+
+def _rust_options(captured, configured, simulation, carriers, iq_replay=False):
     if configured.get("system_file") and not iq_replay:
         raise WorkspaceError("Browser Rust point export requires the captured target_json compilation profile.", "unsupported_adapter")
     profile_path, profile = _point_profile(captured, configured, "system_file" if iq_replay else "target_json")
@@ -175,8 +183,11 @@ def _rust_options(captured, configured, carriers, iq_replay=False):
     if configured.get("latency_branching"):
         raise WorkspaceError("Browser point export requires fixed classical timing.", "unsupported_adapter")
     forwarded = ("level_counts", "anharmonicity_hz", "t1_ns", "t2_ns", "thermal_populations", "drive_scale_rad_per_ns",
-                 "qudit_frequency_hz", "dt_ns", "seed", "population_level", "controller", "sample_rate_ghz", "controller_export")
+                 "qudit_frequency_hz", "population_level", "controller", "sample_rate_ghz", "controller_export")
     settings = {key: configured[key] for key in forwarded if key in configured}
+    for key in ("dt_ns", "seed"):
+        if (value := _rust_simulation_setting(configured, simulation, key)) is not None:
+            settings[key] = value
     if (configured.get("controller") or {}).get("version") == 2 and configured.get("controller_export", True):
         target = profile_options(profile, {"carriers": carriers, "modes": modes})
         settings.update((key, target[key]) for key in ("drive_frequencies_hz", "readout_frequencies_hz", "readout_depletion_ns"))
@@ -192,7 +203,7 @@ def _python_options(captured, configured, carriers, point):
         raise WorkspaceError("Choose a recorded Python simulation settings object.", "unsupported_adapter")
     defaults = {"backend": "cpu", "integrator": "rk4", "dephasing": "t2_star", "readout": "ideal",
                 "latency_branching": False, "branches": "all", "iq": False}
-    unsupported = set(simulation) - {*defaults, "levels", "dt_ns", "seed", "shots_count"}
+    unsupported = set(simulation) - {*defaults, "levels", "dt_ns", "seed", "shots_count", "record_density_matrix"}
     if (configured.get("mode", "kernel") != "kernel" or unsupported or
             any(simulation.get(key, value) != value for key, value in defaults.items())):
         raise WorkspaceError("Browser point export requires the Python CPU simulator's default state and ideal readout.", "unsupported_adapter")
@@ -233,8 +244,19 @@ def export_browser_point(plan, captured, point, source, *, iq_inputs=None):
     configured = routine.get("options", {})
     if routine["kind"] not in ("rust", "python"):
         raise WorkspaceError("Choose a recorded Python or Rust compiled point.", "unsupported_adapter")
-    simulation = configured.get("simulation")
-    iq_enabled = isinstance(simulation, dict) and simulation.get("iq") is True
+    simulation = configured.get("simulation", {})
+    if simulation is None and routine["kind"] == "rust":
+        simulation = {}
+    if not isinstance(simulation, dict):
+        raise WorkspaceError("Choose a recorded simulation settings object.", "unsupported_adapter")
+    coverage = simulation.get("branches", "all")
+    if coverage not in ("all", "sampled"):
+        raise WorkspaceError("Choose all or sampled readout branches.", "unsupported_adapter")
+    sampled = coverage == "sampled"
+    if sampled and routine["kind"] == "python":
+        raise WorkspaceError("Python point export requires all readout branches. Run with exact branches to create a browser replay.",
+                             "unsupported_adapter")
+    iq_enabled = simulation.get("iq") is True
     if iq_enabled and (routine["kind"] != "rust" or iq_inputs is None):
         reason = next((item["message"] for item in point.get("diagnostics") or ()
                        if isinstance(item, dict) and item.get("operation") == "browser_iq_replay"
@@ -260,17 +282,17 @@ def export_browser_point(plan, captured, point, source, *, iq_inputs=None):
             raise WorkspaceError("Browser readout export requires recorded ideal measurements on the simulation register.", "unsupported_adapter")
         shots = plan.get("execution", {}).get("shots", 1)
         records = point.get("record_count") or 0
-        if shots > 1 or records > 1:
-            seed = iq_inputs.get("seed") if iq_enabled else configured.get("seed")
+        if sampled or shots > 1 or records > 1:
+            seed = iq_inputs.get("seed") if iq_enabled else _rust_simulation_setting(configured, simulation, "seed")
             if (routine["kind"] != "rust" or type(seed) is not int or not 0 <= seed <= BROWSER_MAX_SAFE_INTEGER
                     or records != shots):
-                raise WorkspaceError("Multi-shot browser replay requires complete ideal Rust shot records and a recorded seed.",
+                raise WorkspaceError("Browser shot replay requires complete ideal Rust shot records and a recorded seed.",
                                      "unsupported_adapter")
             replay_shots = shots
     if bool(measurements) != measured or any(branch.get("calls") for branch in point.get("branches") or ()):
         raise WorkspaceError("Browser point export cannot replay external classical callbacks.", "unsupported_adapter")
     if routine["kind"] == "rust":
-        settings, profile = _rust_options(captured, configured, carriers, iq_replay=iq_enabled)
+        settings, profile = _rust_options(captured, configured, simulation, carriers, iq_replay=iq_enabled)
     else:
         settings, profile = _python_options(captured, configured, carriers, point)
     levels = settings.get("level_counts", [])
@@ -286,6 +308,8 @@ def export_browser_point(plan, captured, point, source, *, iq_inputs=None):
         del settings["population_qudit"]
     if settings.get("clock_ghz") != schedule.get("clock_ghz"):
         raise WorkspaceError("The recorded point clock must match the captured device.", "unsupported_adapter")
+    if simulation.get("record_density_matrix") is True:
+        settings["simulation"] = {"record_density_matrix": True}
     if iq_enabled:
         if (iq_inputs.get("format") != "pulse-lab.iq-replay/1" or iq_inputs.get("measurements") != measurements
                 or iq_inputs.get("clock_ghz") != settings["clock_ghz"] or replay_shots < 2):
@@ -297,4 +321,5 @@ def export_browser_point(plan, captured, point, source, *, iq_inputs=None):
                           "options": {**settings, "target_profile": profile, "concrete": True, "place_qudits": False,
                                       "bindings": {}}}}
     point_plan = {"recipe": recipe, "execution": {"shots": replay_shots}}
-    return export_browser_bundle(point_plan, {**captured, "recorded-point.mlir": source.encode("utf-8")})
+    return export_browser_bundle(point_plan, {**captured, "recorded-point.mlir": source.encode("utf-8")},
+                                 sampled_replay=sampled and measured)

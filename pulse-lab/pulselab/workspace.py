@@ -20,6 +20,7 @@ from pathlib import Path, PurePosixPath
 
 PROJECT_FILE = "pulse-lab.json"
 ADAPTER_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,63}")
+HOST_ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 TEXT_LIMIT = 2 * 1024 * 1024
 CAPTURE_LIMIT = 128 * 1024 * 1024
 MAX_POINTS = 10_000
@@ -309,6 +310,9 @@ class Workspace:
             if "timeout_seconds" in adapter:
                 integer(adapter["timeout_seconds"], f"{name} timeout (seconds)", 1, 3600)
             strings(adapter.get("dependencies", []), f"{name} dependencies")
+            variables = strings(adapter.get("host_environment", []), f"{name} host environment variables")
+            if any(not HOST_ENV_NAME.fullmatch(variable) for variable in variables):
+                raise WorkspaceError(f"Hardware adapter {name} needs host environment variable names without values.")
         return config
 
     def describe(self) -> dict:
@@ -319,6 +323,8 @@ class Workspace:
         hardware_backends = {}
         for name, adapter in config.get("hardware_backends", {}).items():
             summary = {key: adapter[key] for key in ("targets", "max_points", "max_shots", "max_total_shots") if key in adapter}
+            if adapter.get("host_environment"):
+                summary["host_environment"] = adapter["host_environment"]
             source = hardware_adapter_source(adapter)
             if source:
                 summary["source"] = source
@@ -518,6 +524,8 @@ class Workspace:
                 )
             execution.update(adapter=hardware_name, limits={"max_points": adapter["max_points"],
                              "max_shots": adapter["max_shots"], "max_total_shots": shot_budget})
+            if adapter.get("host_environment"):
+                execution["host_environment"] = adapter["host_environment"]
         try:
             format_json(recipe)
         except (ValueError, TypeError, RecursionError) as exc:

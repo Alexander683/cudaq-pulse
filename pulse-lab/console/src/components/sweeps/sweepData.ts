@@ -65,6 +65,7 @@ export interface Execution {
   shots: number;
   point_count: number;
   total_shots: number;
+  host_environment?: string[];
 }
 
 export interface SweepRun {

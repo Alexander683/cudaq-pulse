@@ -173,6 +173,18 @@ Open **Assistant** from the top bar to review scoped sweep changes and MCP propo
 
 Agent tools can inspect saved or recorded visual programs, source, schedules, points, and run comparisons. They can prepare visual, source, or recipe changes, apply reviewed revisions, submit compilation and simulation, and propose calibrations. Preparing a change returns a proposal ID that can be opened in the agent panel. Applying a proposal and running the resulting experiment are separate operations. The GUI and MCP clients both use the same revision checks and job records.
 
+### Codex and managed sign-in
+
+Install Codex on the local Lab host and sign in with ChatGPT through Codex. To use an external Codex client, register the Lab's MCP server. Include `--workspace ID` when connecting to a specific workspace in the hub. Use an interactive Codex session when your organization requires confirmation for an MCP proposal.
+
+```sh
+codex mcp add pulse-lab -- python3 -m pulselab --url http://127.0.0.1:8765 --workspace ID mcp
+```
+
+In the local GUI, open **Assistant → Codex chat**, select an experiment, and choose **Connect Codex**. Pulse Lab starts Codex App Server over a local pipe. If a sign-in is needed, follow the OpenAI link shown in the panel. OpenAI manages identity, account verification, credentials, and usage. Inference uses the connected ChatGPT account's individual or organization plan. Use this integration on your own Lab host.
+
+Chat sends messages and tool results from the selected experiment and linked run to OpenAI as needed. Its tools can inspect that scope and ask to prepare a reviewed draft. Approving a draft creates a proposal. Applying it and starting a simulation are separate Lab actions. Hardware execution uses the operator review in Run. Keep the Lab server on the operator's loopback interface, since chat uses the account signed into Codex on that machine.
+
 The standalone browser Assistant prepares sweep and square or Gaussian pulse edits locally. Review the diff, apply the proposal, then simulate the saved revision. The review is stored with the workspace in the browser.
 
 ## Connect a lab adapter
@@ -181,11 +193,13 @@ Add a `hardware_backends` entry in `pulse-lab.json` for a site-owned command ada
 
 The operator preview shows the selected backend, target, point count, and shot budget. The execution ticket is single-use and bound to the exact recipe, source, and adapter profile. Compile uses the routine's compiler adapter. The hardware command receives an approved `run` request and owns controller transport, the instrument reservation, and safe cancellation. Pulse Lab includes no vendor driver and the hardware adapter boundary was exercised with a mock instrument only.
 
-An existing Python integration can register an adapter command using its own virtualenv or installed entry point. The command reads a version 1 request from stdin and returns a JSON object with one result per point in request order. The request includes the captured project, routine, target, ordered points, shots, calibration and artifact directory. Under **Review hardware run**, open **Adapter request preview** to see and download an example with the resolved routine and the first three points in adapter units. The worker launches after **Confirm hardware run**. Return metrics and relative artifact paths so Pulse Lab can display the results under the same experiment. Resolve instrument credentials in the adapter's environment outside the captured project files. A local lab host can serve the GUI directly from the partner's private checkout.
+An existing Python integration can register an adapter command using its own virtualenv or installed entry point. The command reads a version 1 request from stdin and returns a JSON object with one result per point in request order. The request includes the captured project, routine, target, ordered points, shots, calibration and artifact directory. Under **Review hardware run**, open **Adapter request preview** to see and download an example with the resolved routine and the first three points in adapter units. The worker launches after **Confirm hardware run**. Return metrics and relative artifact paths so Pulse Lab can display the results under the same experiment. Set instrument credentials in the Lab host's environment and list their names under **Host environment variable names** or `host_environment` on the adapter. The approval and captured project record the names. The worker receives the values from the host when it starts. A local lab host can serve the GUI directly from the partner's private checkout.
 
 When the command names a workspace Python script directly, such as `["python", "adapters/site.py"]`, the Lab checks the script during adapter setup, links it in Compiler Explorer, and captures it with the run. List any other project files the adapter reads under **Additional workspace files**.
 
-From **Device → Hardware adapters**, enter an adapter name and choose **Create Python adapter script**. Save the adapter, then choose **Open Python source** to connect `acquire_point()` to your existing integration in Compiler Explorer. Pulse Lab captures the script with the experiment and runs it with the workspace Python interpreter.
+To plot a point's I/Q in **Run → Readout**, return an `iq_samples` artifact in `pulse-lab.readout-iq/1` format. Its `measurements` describe the `readout`, `qudit`, `iteration`, `start_ns`, and `end_ns` of each acquisition. Each row in `shots` contains an `[I, Q, level]` sample or `null` for each acquisition in that order. To inspect detectors in **QEC**, return `shot_records` with the same `measurements` and per-shot `records` of classified levels. Use `decoder_diagnostics` for decoder call timing and metrics.
+
+From **Device → Hardware adapters**, enter an adapter name and choose **Create Python adapter script**. Save the adapter, then choose **Open Python source** to connect `acquire_point()` to your existing integration in Compiler Explorer. Pulse Lab captures the script with the experiment and runs it with the workspace Python interpreter. The generated adapter reports completed points during execution and unwinds Python cleanup on cancellation. Release instrument reservations and stop acquisition through your site's SDK in that cleanup.
 
 ## Compose control electronics
 
@@ -227,7 +241,7 @@ Open a compatible direct Pulse MLIR simulation or a visual simulation lowered to
 
 Direct Pulse MLIR bundles carry captured exchange, static ZZ, sampled flux tuning, and two-photon coupling settings when they match the browser CPU simulator’s model inputs.
 
-For Python or Rust, select a recorded point with **Scheduled MLIR** and use **Download browser point**. Supported captures include independent multi-carrier pulses, ideal readout, probe acquisition, and built-in feedback. The bundle retains the recorded population carrier and resolved CPU settings. Seeded, supported Rust captures also replay their shot records.
+For Python or Rust, select a recorded point with **Scheduled MLIR** and use **Download browser point**. Supported captures include independent multi-carrier pulses, ideal readout, probe acquisition, and built-in feedback. The bundle retains the recorded population carrier and resolved CPU settings, including final density capture. Supported Rust captures with a shot seed replay their exact or sampled shot records. Use **All branches** when preparing a Python browser replay.
 
 For a Python drive and wait routine, **Compiler Explorer → Download Python browser point** exports the selected compiled point directly. It uses the exact recipe and source captured at compile time, including an editor draft. For measurement routines, download a recorded simulation point from Run history.
 
@@ -235,13 +249,13 @@ For an eligible single-carrier Python transmon sweep, **Download Python browser 
 
 For a local compile with neutral-atom motion, select its recorded point and choose **Download browser motion capture**. Open the bundle in the browser and choose **Compile** to inspect its recorded motion timeline, including the carrier, source and destination sites, and exact cycle range. The bundle is marked compile-only because the CPU model uses stationary sites.
 
-A local Python project can select an installed motion-aware CUDA-Q Pulse SDK under **Project environment** and run a transport simulation through the regular Python experiment path. Pulse Lab records the carrier and site route when the SDK exposes the scheduled site tree.
+The Neutral Atoms workspace includes **Atom transport · Schedule inspection** in both Labs. Compile the editable Pulse Builder graph to inspect A0's route to and from the vacant parking site. The pinned CUDA-Q Pulse SDK schedules transport and uses stationary sites for simulation, so this experiment is marked compile-only. A local Python project with a motion-aware SDK can use its own transport model through the Python experiment path and record routes when the SDK exposes the scheduled site tree.
 
 In the local Lab, **Compiler Explorer → Rust recorder** opens the editable example and builds the saved source with a registered offline Rust toolchain. Download its Wasm or a reproducible archive, then use **Import Rust recorder** in the browser to capture an editable Pulse MLIR experiment. [Precompiled Rust recorders](tools/pages/rust-recorder.md)
 
 In **Edit experiment → Simulator interactions** for a Pulse MLIR experiment, configure exchange, static ZZ, two-photon exchange, and sampled flux response. The fields are stored as routine options and captured with the run.
 
-Enable **Record final density matrix** in the simulation section of **Edit experiment** to inspect the complex final state at a sweep point. Run displays real, imaginary, and magnitude views and offers the underlying JSON. This lets a phase or echo sweep distinguish points whose populations are equal.
+In **Edit experiment**, choose exact or sampled readout branches for SDK simulations and set a shot seed for reproducible sampling. An optional maximum integration step controls the CPU solver. Enable **Record final density matrix** to inspect the complex final state at each sweep point in Run. The real, imaginary, and magnitude views identify basis states by physical carrier and offer the underlying JSON. Capture supports dense results with up to 81 basis states.
 
 For calibrated SDK readout on the local Lab, enable **Edit experiment → Simulator readout → Record simulated I/Q samples**. Run records per-shot I/Q for each executed measurement. Open the selected point in Run to inspect its clusters and download `iq-samples.json`. Rust requires a captured system file with a supported dispersive readout model and ideal level assignment.
 

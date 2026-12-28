@@ -3,10 +3,10 @@
 
 use cudaq_pulse::{Argument, CompileOptions, Error as PulseError, EventKind, EventLayout, IrLevel, Scheduled, Site, SiteKind, SiteLineRole, Target, compile};
 use cudaq_pulse::export::ExportOptions;
-use cudaq_pulse::simulation::{ClassicalHandler, Complex64, CpuProgramOptions, SimOptions, simulate};
+use cudaq_pulse::simulation::{BranchCoverage, ClassicalHandler, Complex64, CpuProgramOptions, SimOptions, SimulationResult, simulate};
 use cudaq_pulse::system::QuantumSystem;
 #[cfg(feature = "readout-iq")]
-use cudaq_pulse::simulation::{IqCallbackModel, IqReceiver, IqResonator, SimulationResult};
+use cudaq_pulse::simulation::{IqCallbackModel, IqReceiver, IqResonator};
 #[cfg(feature = "readout-iq")]
 use cudaq_pulse::{Module, ReadOptions};
 use cudaq_pulse::wire::Value as WireValue;
@@ -18,6 +18,32 @@ use std::io::Write;
 mod user;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
+
+const MAX_DENSITY_ARTIFACT_BYTES: usize = 64 * 1024 * 1024;
+
+fn density_matrix_payload(result: &SimulationResult, coverage: BranchCoverage) -> Result<Vec<u8>> {
+    let dimension = result.density.dimension();
+    let matrix = result.density.density();
+    if !(1..=81).contains(&dimension) || matrix.len() != dimension * dimension {
+        return Err("Final density capture requires a dense result with at most 81 basis states".into());
+    }
+    if matrix.iter().any(|entry| !entry.real.is_finite() || !entry.imaginary.is_finite()) {
+        return Err("The final density matrix contains non-finite entries".into());
+    }
+    let source = match coverage {
+        BranchCoverage::Sampled => "sampled-ensemble",
+        _ if !result.measurements.is_empty() || result.branches.len() > 1 => "exact-ensemble",
+        _ => "direct",
+    };
+    Ok(serde_json::to_vec(&json!({
+        "format": "cudaq-pulse.lab.density-matrix/1",
+        "dimension": dimension,
+        "source": source,
+        "row_major": matrix.iter().map(|entry| [entry.real, entry.imaginary]).collect::<Vec<_>>(),
+        "modes_fastest_first": result.qudits.iter().zip(&result.dims)
+            .map(|(carrier, levels)| json!({"carrier": carrier, "levels": levels})).collect::<Vec<_>>(),
+    }))?)
+}
 
 fn wire_handler(invert: bool, values: &[WireValue]) -> std::result::Result<Vec<WireValue>, PulseError> {
     if let [WireValue::U8(bits)] = values {
@@ -565,13 +591,38 @@ fn perform(request: &Value) -> Result<Value> {
             handlers.push(ClassicalHandler { function, handle });
         }
     }
-    let seed = options["seed"].as_u64();
+    let simulation = &options["simulation"];
+    if !simulation.is_null() && !simulation.is_object() {
+        return Err("simulation options must be an object".into());
+    }
+    // The original Rust worker read these fields at the routine level.
+    let simulation_setting = |key: &str| {
+        options.get(key).filter(|value| !value.is_null())
+            .or_else(|| simulation.get(key).filter(|value| !value.is_null()))
+    };
+    let seed = simulation_setting("seed").map(|value| value.as_u64()
+        .ok_or("The simulator seed must be a nonnegative 64-bit integer")).transpose()?;
+    let dt_ns = simulation_setting("dt_ns").map(|value| value.as_f64()
+        .filter(|step| step.is_finite() && *step > 0.0)
+        .ok_or("The simulator time step must be finite and positive")).transpose()?;
+    let coverage = match simulation.get("branches") {
+        None => BranchCoverage::All,
+        Some(value) if value.as_str() == Some("all") => BranchCoverage::All,
+        Some(value) if value.as_str() == Some("sampled") => BranchCoverage::Sampled,
+        _ => return Err("simulation.branches must be all or sampled".into()),
+    };
+    if run && coverage == BranchCoverage::Sampled && shots == 0 {
+        return Err("Sampled branch coverage requires at least one shot per point".into());
+    }
+    let record_density = match simulation.get("record_density_matrix") {
+        None => false,
+        Some(value) => value.as_bool().ok_or("simulation.record_density_matrix must be a Boolean")?,
+    };
     #[cfg(feature = "readout-iq")]
     let (iq_models, seed) = {
         if shots == 0 || shots > IQ_SAMPLE_LIMIT as u64 {
             return Err("Readout IQ requires 1 to 32,768 shots per point".into());
         }
-        let simulation = &options["simulation"];
         if !simulation["shots_count"].is_null() && simulation["shots_count"].as_u64() != Some(shots) {
             return Err("Rust readout IQ uses Shots per point from the experiment".into());
         }
@@ -580,7 +631,7 @@ fn perform(request: &Value) -> Result<Value> {
         }
         let system = system.as_ref().ok_or("Rust readout IQ requires a captured system_file without a control composition")?;
         let models = iq_models(system, &modes)?;
-        (models, seed.or(simulation["seed"].as_u64()).or(Some(0)))
+        (models, seed.or(Some(0)))
     };
     let sim_options = SimOptions {
         program: CpuProgramOptions {
@@ -589,10 +640,11 @@ fn perform(request: &Value) -> Result<Value> {
             drive_scale_rad_per_ns: &drives, qudit_frequency_hz: &frequencies,
             ..CpuProgramOptions::default()
         },
-        dt_ns: options["dt_ns"].as_f64().or(Some(0.025)),
+        dt_ns: dt_ns.or(Some(0.025)),
         shots_count: (shots > 0 && observations.is_empty()).then_some(shots as usize),
         expectations: &expectations,
         seed,
+        branches: coverage,
         #[cfg(feature = "readout-iq")]
         iq: true,
         #[cfg(feature = "readout-iq")]
@@ -625,6 +677,7 @@ fn perform(request: &Value) -> Result<Value> {
         }
     }
     let mut rows = Vec::with_capacity(points.len());
+    let mut remaining_density_bytes = MAX_DENSITY_ARTIFACT_BYTES;
     for (index, point) in points.iter().enumerate() {
         let mut named = options["bindings"].as_object().cloned().unwrap_or_default();
         named.extend(point.as_object().ok_or("each point must contain a parameter object")?.clone());
@@ -643,6 +696,7 @@ fn perform(request: &Value) -> Result<Value> {
         let program = compiled.lower_placed(&arguments, &runtime_carriers)?;
         let schedule = schedule_json(&program, clock, source_name, motion_target, run)?;
         let mut row = json!({"point": point, "schedule": schedule});
+        let mut final_density = None;
         #[cfg(feature = "readout-iq")]
         let mut iq = None;
         #[cfg(feature = "readout-iq")]
@@ -662,7 +716,12 @@ fn perform(request: &Value) -> Result<Value> {
                 row["metrics"][*name] = json!(mean.real);
             }
             row["populations"] = json!(result.level_populations(population_qudit));
+            row["simulation_modes"] = json!(result.qudits);
+            row["population_qudit"] = json!(population_qudit);
             row["branch_count"] = json!(result.branches.len());
+            if record_density {
+                final_density = Some(density_matrix_payload(&result, coverage)?);
+            }
             if !result.measurements.is_empty() || result.branches.iter().any(|branch| !branch.calls.is_empty()) {
                 row["measurements"] = json!(result.measurements.iter().map(|measurement| json!({
                     "readout": measurement.readout, "qudit": measurement.qudit,
@@ -700,6 +759,13 @@ fn perform(request: &Value) -> Result<Value> {
             files["generic_mlir"] = json!("generic.mlir");
             if composition.is_some() { files["compile_target"] = json!("compile-target.json"); }
             if export_packed { files["packed_input"] = json!("packed.json"); }
+            if let Some(payload) = final_density {
+                remaining_density_bytes = remaining_density_bytes.checked_sub(payload.len())
+                    .ok_or("The sweep exceeds the 64 MiB final density matrix artifact limit")?;
+                let relative = format!("{prefix}/density-matrix.json");
+                fs::write(path.join(&relative), payload)?;
+                files["density_matrix"] = json!(relative);
+            }
             if let Some(measurements) = row.get("measurements") {
                 let relative = format!("{prefix}/measurement-branches.json");
                 let summary = json!({"measurements": measurements, "branches": row["branches"]});

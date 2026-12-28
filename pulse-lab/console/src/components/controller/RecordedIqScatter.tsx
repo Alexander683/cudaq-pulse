@@ -66,13 +66,14 @@ function drawScatter(canvas: HTMLCanvasElement, samples: IqSample[]) {
   }
 }
 
-export default function RecordedIqScatter({ artifact, download, loading, error, transfer, origin }: {
+export default function RecordedIqScatter({ artifact, download, loading, error, transfer, origin, hardware }: {
   artifact?: RecordedArtifact;
   download?: string;
   loading: boolean;
   error?: string;
   transfer?: { id: string; index: number; input_revision: string };
   origin?: IqRecording["origin"];
+  hardware?: boolean;
 }) {
   const payload = useMemo(() => artifact?.encoding === "utf-8" ? decodeIqSamples(artifact.text) : undefined, [artifact]);
   const [selected, setSelected] = useState(0);
@@ -127,7 +128,7 @@ export default function RecordedIqScatter({ artifact, download, loading, error, 
     <div className="flex flex-wrap items-start justify-between gap-2">
       <div>
         <h3 className="font-semibold text-[var(--text)]">IQ samples</h3>
-        <p className="mt-0.5 text-[var(--muted)]">CUDA-Q Pulse CPU simulation
+        <p className="mt-0.5 text-[var(--muted)]">{hardware ? "Hardware adapter recording" : "CUDA-Q Pulse CPU simulation"}
           {origin && ` · Read-only ${origin.adapter === "rust" ? "Rust" : "Python"} recording`}
         </p>
       </div>

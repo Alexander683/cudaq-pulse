@@ -214,7 +214,9 @@ const SweepBuilder = ({
       <div className="sweep-form min-w-0 space-y-4 text-xs">
         {experimentPicker}
         {readiness}
-        {compileOnly && <p className="text-[var(--muted)]">Compile this motion capture to inspect its schedule.</p>}
+        {compileOnly && <p className="text-[var(--muted)]">{recipe.routine.kind === "visual"
+          ? "This experiment is compile-only. Compile to inspect its schedule."
+          : "Compile this motion capture to inspect its schedule."}</p>}
         {executionOnly && !compileOnly && <p className="text-[var(--muted)]">Run uses the saved recipe.{draft && " Your unsaved sweep draft is kept in Calibration."}</p>}
         {conflicted && (
           <div className="sweep-review space-y-2">
@@ -331,7 +333,10 @@ const SweepBuilder = ({
           <div className="sweep-review space-y-2" role="group" aria-label="Review hardware run">
             <p className="font-semibold">Review hardware run</p>
             <p className="break-words text-[var(--muted)]">{hardwareReview.backend} · {hardwareReview.target}</p>
-            <p>{hardwareReview.point_count} points × {hardwareReview.shots} shots</p>
+            <p>{hardwareReview.point_count.toLocaleString()} points × {hardwareReview.shots.toLocaleString()} shots · {hardwareReview.total_shots.toLocaleString()} total shots</p>
+            {!!hardwareReview.host_environment?.length && <p className="break-words text-[var(--muted)]">
+              Host environment <code>{hardwareReview.host_environment.join(", ")}</code>
+            </p>}
             {previewText && <details className="min-w-0 rounded border border-[var(--border)] p-2">
               <summary className="cursor-pointer font-medium">Adapter request preview</summary>
               <p className="my-2 text-[var(--muted)]">Includes up to three points in the adapter’s input units. Run supplies the snapshot paths and toolchain environment.</p>

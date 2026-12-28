@@ -4,15 +4,17 @@
 """Reproduce captured simulation inputs through the normal job queue."""
 
 import json
+import os
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
+import time
 import unittest
 from unittest.mock import patch
 
 from pulselab.browser_bundle import export_browser_bundle, export_browser_point
 from pulselab.mcp import dispatch
-from pulselab.service import Service
+from pulselab.service import ApiError, Service
 from pulselab.workspace import WorkspaceError, content_revision
 
 
@@ -153,6 +155,87 @@ class ReproduceRunTests(unittest.TestCase):
         result = self.finish(job)
         self.assertEqual(result["status"], "succeeded")
         self.assertEqual([point["metrics"]["signal"] for point in result["results"]], [4, 7, 10])
+
+    def test_adapter_inherits_only_named_variables_and_captures_names_without_values(self):
+        path = "adapters/environment.py"
+        source = """
+import json
+import os
+import sys
+
+request = json.load(sys.stdin)
+assert os.environ["PULSE_TEST_ADAPTER_TOKEN"].startswith("fixture-")
+assert "PULSE_TEST_UNLISTED" not in os.environ
+assert "PULSE_TEST_ADAPTER_TOKEN" not in request["environment"]
+print(json.dumps({"version": 1, "ok": True, "results": [
+    {"point": point, "metrics": {"signal": point["amplitude"]}} for point in request["points"]
+]}))
+"""
+        self.service.call("create_file", {"path": path, "text": source})
+        profile = self.service.call("hardware_adapters")
+        adapter = {"command": [sys.executable, path], "targets": ["test"], "max_points": 3, "max_shots": 1}
+        args = {"name": "fixture", "revision": profile["revision"]}
+        with self.assertRaisesRegex(WorkspaceError, "names without values"):
+            self.service.call("save_hardware_adapter", {
+                **args, "adapter": {**adapter, "host_environment": ["PULSE_TEST_ADAPTER_TOKEN=example"]},
+            })
+        self.service.call("save_hardware_adapter", {
+            **args, "adapter": {**adapter, "host_environment": ["PULSE_TEST_ADAPTER_TOKEN"]},
+        })
+        recipe = self.recipe(backend="hardware:fixture")
+        preflight = {"path": recipe["path"], "revision": recipe["revision"]}
+        with patch.dict(os.environ, {"PULSE_TEST_UNLISTED": "fixture-unlisted"}):
+            os.environ.pop("PULSE_TEST_ADAPTER_TOKEN", None)
+            self.assertEqual(self.service.call("check_hardware_adapter", {"name": "fixture"})["status"], "missing")
+            with self.assertRaisesRegex(ApiError, "PULSE_TEST_ADAPTER_TOKEN"):
+                self.service.call("hardware_preflight", preflight)
+            os.environ["PULSE_TEST_ADAPTER_TOKEN"] = "fixture-outside-workspace"
+            self.assertEqual(self.service.call("check_hardware_adapter", {"name": "fixture"})["status"], "ready")
+            ticket = self.service.call("hardware_preflight", preflight)
+            self.assertEqual(ticket["execution"]["host_environment"], ["PULSE_TEST_ADAPTER_TOKEN"])
+            self.assertNotIn("fixture-outside-workspace", json.dumps(ticket))
+            result = self.finish(self.submit(recipe, approval=ticket["approval"]))
+        self.assertEqual(result["status"], "succeeded")
+        self.assertEqual([point["metrics"]["signal"] for point in result["results"]], [1, 2, 3])
+        captured = self.service.call("read_snapshot_file", {"id": result["id"], "path": "pulse-lab.json"})
+        self.assertIn("PULSE_TEST_ADAPTER_TOKEN", captured["text"])
+        self.assertNotIn("fixture-outside-workspace", captured["text"])
+
+    def test_generated_adapter_reports_completed_points_and_unwinds_on_cancel(self):
+        profile = self.service.call("hardware_adapters")
+        script = self.service.call("create_hardware_adapter_script", {"name": "fixture"})
+        configured = script["text"].replace(
+            'raise RuntimeError("Connect acquire_point() to your lab\'s Python integration first.")',
+            """directory = Path(request["artifacts_dir"])
+    if index == 1:
+        try:
+            (directory / "acquiring").touch()
+            __import__("time").sleep(60)
+        finally:
+            (directory / "released").touch()
+    return {"metrics": {"signal": point["amplitude"]}}""",
+        )
+        self.service.call("write_file", {"path": script["path"], "text": configured, "revision": script["revision"]})
+        self.service.call("save_hardware_adapter", {
+            "name": "fixture", "revision": profile["revision"],
+            "adapter": {"command": [sys.executable, script["path"]], "targets": ["test"], "max_points": 3, "max_shots": 1},
+        })
+        recipe = self.recipe(backend="hardware:fixture")
+        approval = self.service.call("hardware_preflight", {"path": recipe["path"], "revision": recipe["revision"]})["approval"]
+        run = self.submit(recipe, approval=approval)
+        artifacts = self.record_path(run) / "artifacts"
+        deadline = time.monotonic() + 10
+        while not (artifacts / "acquiring").exists() and time.monotonic() < deadline:
+            time.sleep(0.025)
+        self.assertTrue((artifacts / "acquiring").exists())
+        active = self.service.call("get_run", {"id": run["id"]})
+        self.assertEqual(active["completed_points"], 1)
+        self.assertEqual([row["metrics"]["signal"] for row in active["results"]], [1])
+        self.service.call("cancel_run", {"id": run["id"]})
+        cancelled = self.finish(run)
+        self.assertEqual(cancelled["status"], "cancelled")
+        self.assertEqual(cancelled["completed_points"], 1)
+        self.assertTrue((artifacts / "released").exists())
 
     def test_exports_verified_mlir_and_effective_device_settings(self):
         self.service.runs.native_worker = [sys.executable, str(self.project / "worker.py")]
@@ -399,13 +482,33 @@ print(json.dumps({"version": 1, "ok": True, "schedule": {"clock_ghz": 1, "events
         point["record_count"] = 64
         with self.assertRaisesRegex(WorkspaceError, "recorded seed"):
             export_browser_point(plan, captured, point, source)
-        options["seed"] = 71
+        options["simulation"] = {"seed": 71, "dt_ns": 0.05, "record_density_matrix": True}
+        del options["dt_ns"]
         bundle = export_browser_point(plan, captured, point, source)
+        settings = bundle["recipe"]["routine"]["options"]
         self.assertEqual(bundle["recipe"]["shots"], 64)
-        self.assertEqual(bundle["recipe"]["routine"]["options"]["seed"], 71)
+        self.assertEqual(settings["seed"], 71)
+        self.assertEqual(settings["dt_ns"], 0.05)
+        self.assertEqual(settings["simulation"], {"record_density_matrix": True})
+        options.update(seed=72, dt_ns=0.025)
+        legacy = export_browser_point(plan, captured, point, source)["recipe"]["routine"]["options"]
+        self.assertEqual(legacy["seed"], 72)
+        self.assertEqual(legacy["dt_ns"], 0.025)
+        options["simulation"]["branches"] = "sampled"
+        sampled = export_browser_point(plan, captured, point, source)
+        self.assertEqual(sampled["recipe"]["routine"]["options"]["simulation"],
+                         {"record_density_matrix": True, "branches": "sampled"})
+        plan["execution"]["shots"] = 1
+        point["record_count"] = 1
+        self.assertEqual(export_browser_point(plan, captured, point, source)["recipe"]["shots"], 1)
+        del options["seed"]
+        del options["simulation"]["seed"]
+        with self.assertRaisesRegex(WorkspaceError, "recorded seed"):
+            export_browser_point(plan, captured, point, source)
 
     def test_browser_python_point_export_uses_the_recorded_default_population_carrier(self):
-        options = {"system_file": "system.json", "simulation": {"levels": 3, "dt_ns": 0.025}}
+        options = {"system_file": "system.json",
+                   "simulation": {"levels": 3, "dt_ns": 0.025, "record_density_matrix": True}}
         plan = {"recipe": {"name": "Recorded Python sweep", "target": "test",
                            "routine": {"kind": "python", "options": options}}}
         system = {"format": "cudaq-pulse.system/1", "clock_ghz": 2, "model": {"kind": "transmon"}, "qudits": [
@@ -421,6 +524,11 @@ print(json.dumps({"version": 1, "ok": True, "schedule": {"clock_ghz": 1, "events
         self.assertEqual(settings["modes"], [2, 0])
         self.assertEqual(settings["population_qudit"], 2)
         self.assertEqual(settings["level_counts"], [3, 0, 3])
+        self.assertEqual(settings["simulation"], {"record_density_matrix": True})
+        options["simulation"]["branches"] = "sampled"
+        with self.assertRaisesRegex(WorkspaceError, "requires all readout branches"):
+            export_browser_point(plan, captured, point, source)
+        del options["simulation"]["branches"]
         del point["population_qudit"]
         with self.assertRaisesRegex(WorkspaceError, "Python metric qudit"):
             export_browser_point(plan, captured, point, source)

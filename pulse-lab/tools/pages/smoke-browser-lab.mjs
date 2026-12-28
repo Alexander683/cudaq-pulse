@@ -11,7 +11,7 @@ import { mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { extname, join, resolve, sep } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { smokeRustSource, validateRustSourceCompiler } from "./smoke-browser-rust-source.mjs";
+import { smokeRustSource, smokeRustStarters, validateRustSourceCompiler } from "./smoke-browser-rust-source.mjs";
 import { smokeSourceInputs } from "./smoke-browser-source-inputs.mjs";
 import { smokePythonScript } from "./smoke-browser-python-script.mjs";
 import { smokePythonFlux } from "./smoke-browser-python-flux.mjs";
@@ -1126,6 +1126,27 @@ try {
     await until(() => evaluate(`document.querySelectorAll('#calibration-database [aria-label="Calibration carrier graph"] button[aria-label*="Carrier "]').length === ${system.qudits.length}`),
       `${workspace} full Calibration carrier graph`);
 
+    if (family === "neutral-atoms") {
+      const path = "experiments/rydberg-array-transport.lab.json";
+      const transport = new URL(defaultRun);
+      transport.hash = "/run?" + new URLSearchParams({ recipe: path });
+      await navigate(transport.href);
+      await until(() => evaluate(`document.querySelector("#run select")?.value === ${JSON.stringify(path)} &&
+        [...document.querySelectorAll("#run button")].some(button => button.disabled && button.textContent.trim() === "Run experiment")`),
+      "the compile-only neutral-atom starter");
+      await assert.rejects(rpc("submit", { path, action: "run" }), /compile-only/);
+      await clickButton("Compile");
+      const transfer = await waitRun(recentJob(path, workspace, 0, "compile"), "the neutral-atom starter motion schedule");
+      assert.equal(transfer.midpoint.duration_ns, 80100);
+      assert.deepEqual(transfer.midpoint.motion_events.map(event => event.moves), [
+        [{ carrier: 0, from: 0, to: 16 }], [{ carrier: 0, from: 16, to: 0 }],
+      ]);
+      transport.hash = "/run?" + new URLSearchParams({ recipe: path, run: transfer.status.id, point: 0 });
+      await navigate(transport.href);
+      await until(() => evaluate(`Boolean(document.querySelector('[aria-label="Recorded site topology"]'))`),
+        "the recorded parking route on the captured site map");
+    }
+
     const qec = new URL(url);
     qec.searchParams.set("workspace", workspace);
     qec.hash = "/qec";
@@ -1777,6 +1798,7 @@ def independent_register(
     await smokeRustSource({ clickButton, evaluate, page, rpc, until });
     const loads = rustRequests().filter(({ path }) => path === base + "rust-runtime/toolchain.tar.gz");
     assert.equal(loads.length, 1, "An explicit Rust build should load the toolchain once");
+    await smokeRustStarters({ clickButton, evaluate, navigate, rpc, until, url });
   } else if (!rustSource) {
     assert(!await evaluate('[...document.querySelectorAll(".pulse-compiler button")].some(button => button.textContent.trim() === "Rust source")'));
   }

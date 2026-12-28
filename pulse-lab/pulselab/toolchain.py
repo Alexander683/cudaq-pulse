@@ -29,6 +29,15 @@ def worker_environment(profile):
     return environment
 
 
+def adapter_host_environment(names):
+    """Resolve explicitly named host variables for a hardware subprocess."""
+    values = {name: os.environ.get(name) for name in names}
+    missing = [name for name, value in values.items() if value is None]
+    if missing:
+        raise ValueError("Set these variables in the Pulse Lab host environment: " + ", ".join(missing) + ".")
+    return values
+
+
 def worker_profile(profile, root):
     selected = {key: value for key, value in profile.items() if key != "variables"}
     for key in ("capi_library", "rust_crate", "cargo_home", "cargo_target_dir", "cargo", "python"):
@@ -57,16 +66,21 @@ def _executable(command, environment):
     return Path(executable) if executable else None
 
 
-def check_hardware_command(command, profile):
+def check_hardware_command(adapter, profile):
     """Inspect the process entry point without starting the adapter."""
-    executable = command[0]
+    environment = worker_environment(profile)
+    try:
+        environment.update(adapter_host_environment(adapter.get("host_environment", [])))
+    except ValueError as error:
+        return _check("hardware", "Adapter command", "missing", str(error))
+    executable = adapter["command"][0]
     if executable in ("{source}", "{entry}", "{project_root}", "{artifacts_dir}"):
         return _check("hardware", "Adapter command", "unchecked",
                       "The executable resolves from the selected experiment at run time.")
     if "/" in executable and not Path(executable).is_absolute():
         return _check("hardware", "Adapter command", "unchecked",
                       "A relative executable resolves inside the captured workspace. Use its interpreter or an absolute executable to check it here.")
-    found = _executable(executable, worker_environment(profile))
+    found = _executable(executable, environment)
     if found:
         return _check("hardware", "Adapter command", "ready",
                       "Found the executable on the lab host. Device readiness is managed by the adapter.")

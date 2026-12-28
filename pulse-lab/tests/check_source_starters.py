@@ -11,6 +11,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from pulselab.starters import STARTERS, read_toolchain
+from pulselab.workspace import WorkspaceError
 from pulselab.workspace_registry import WorkspaceRegistry
 
 
@@ -26,6 +27,8 @@ EXPECTED_LEVELS = {"transmons": 3, "neutral-atoms": 2, "cat-qubits": 20}
 def run_recipe(service, path, family, duration=None):
     recipe = service.call("read_recipe", {"path": path})
     routine = recipe["recipe"]["routine"]
+    if routine["options"].get("compile_only") is True:
+        return compile_transport(service, path, recipe)
     language = routine["options"].get("language", routine["kind"])
     inventory = json.loads(service.call("read_file", {"path": routine["options"]["device_profile"]})["text"])
     assert len(inventory["qudits"]) == EXPECTED_DEVICE_SIZES[family], path
@@ -47,6 +50,31 @@ def run_recipe(service, path, family, duration=None):
         else:
             assert routine["options"]["modes"] == [0] and len(point["populations"]) == EXPECTED_LEVELS[family], (path, point)
     return [point["metrics"]["population"] for point in result["results"]]
+
+
+def compile_transport(service, path, recipe):
+    try:
+        service.call("submit", {"path": path, "revision": recipe["revision"], "action": "run"})
+    except WorkspaceError as error:
+        assert error.code == "unsupported_action", error
+    else:
+        raise AssertionError("The transport inspection recipe accepted Run.")
+    job = service.call("submit", {"path": path, "revision": recipe["revision"], "action": "compile"})
+    result = service.runs.wait(job["id"], 30)
+    assert result["status"] == "succeeded", result.get("error")
+    point = service.call("get_point", {"id": job["id"], "index": 0})
+    assert point["schedule"]["duration_ns"] == 80_100
+    assert "scheduled_mlir" in point["artifacts"]
+    routes = [{key: event[key] for key in ("start_cycles", "duration_cycles", "moves")}
+              for event in point["schedule"]["motion_events"]]
+    assert routes == [
+        {"start_cycles": 0, "duration_cycles": 40_000, "moves": [{"carrier": 0, "from": 0, "to": 16}]},
+        {"start_cycles": 40_100, "duration_cycles": 40_000, "moves": [{"carrier": 0, "from": 16, "to": 0}]},
+    ]
+    target = recipe["recipe"]["routine"]["options"]["target_profile"]
+    captured = service.call("read_snapshot_file", {"id": job["id"], "path": target})
+    assert json.loads(captured["text"])["zones"]["parking"] == [16]
+    return {"duration_ns": point["schedule"]["duration_ns"], "routes": routes}
 
 
 def check_family(starter, environment, scratch):

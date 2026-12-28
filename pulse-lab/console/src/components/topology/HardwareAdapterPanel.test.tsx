@@ -17,7 +17,8 @@ it("captures a selected project's Python script in the saved adapter configurati
   const experiment = { path: "experiments/partner.lab.json", revision: "recipe",
     recipe: { name: "Partner", target: "qpu", axes: [], routine: { kind: "rust", source: "kernels/rust.rs", entry: "run" } } };
   const expected = { command: [python, script, "--offline"],
-    targets: ["qpu"], max_points: 1, max_shots: 1, dependencies: ["instrument mock/helper.py", script] };
+    targets: ["qpu"], max_points: 1, max_shots: 1, dependencies: ["instrument mock/helper.py", script],
+    host_environment: ["SITE_INSTRUMENT_TOKEN"] };
   vi.mocked(rpc).mockImplementation(async method => {
     if (method === "hardware_adapters") return profile as never;
     if (method === "list_files") return [{ path: script }, { path: "kernels/rust.rs" }] as never;
@@ -36,6 +37,8 @@ it("captures a selected project's Python script in the saved adapter configurati
   fireEvent.change(picker, { target: { value: script } });
   fireEvent.change(screen.getByRole("textbox", { name: "Adapter name" }), { target: { value: "mock" } });
   fireEvent.change(screen.getByRole("textbox", { name: /Additional workspace files/ }), { target: { value: "instrument mock/helper.py" } });
+  fireEvent.change(screen.getByRole("textbox", { name: /Host environment variable names/ }),
+    { target: { value: "SITE_INSTRUMENT_TOKEN\nSITE_INSTRUMENT_TOKEN" } });
   fireEvent.click(screen.getByRole("button", { name: "Add argument" }));
   fireEvent.change(screen.getByRole("textbox", { name: "Argument 1" }), { target: { value: "--offline" } });
   const useScript = screen.getByRole("button", { name: "Use script and capture file" });
@@ -44,6 +47,7 @@ it("captures a selected project's Python script in the saved adapter configurati
   fireEvent.click(screen.getByRole("button", { name: "Save adapter" }));
 
   expect(await screen.findByText("Saved mock.")).toBeInTheDocument();
+  expect(screen.getByText("SITE_INSTRUMENT_TOKEN")).toBeInTheDocument();
   expect(rpc).toHaveBeenCalledWith("save_hardware_adapter", {
     name: "mock", replace: false, revision: profile.revision, adapter: expected,
   });

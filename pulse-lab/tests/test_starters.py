@@ -10,7 +10,11 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from pulselab.service import ApiError
-from pulselab.starters import DEVICE_MODELS_MARKER, DEVICE_PROFILES_MARKER, MARKER, SOURCE_EXAMPLES_MARKER, STARTER_ROOT, read_toolchain
+from pulselab.starters import (
+    DEVICE_MODELS_MARKER, DEVICE_PROFILES_MARKER, MARKER, SOURCE_EXAMPLES_MARKER, STARTER_ROOT,
+    TRANSPORT_MARKER, read_toolchain,
+)
+from pulselab.workspace import WorkspaceError
 from pulselab.workspace_registry import WorkspaceRegistry
 
 
@@ -47,6 +51,34 @@ PREVIOUS_SURFACE_RABI = """{
 """
 
 class StarterTests(unittest.TestCase):
+    def test_transport_starter_is_compile_only_and_upgrades_existing_workspaces(self):
+        with TemporaryDirectory() as temp:
+            registry = WorkspaceRegistry(Path(temp))
+            try:
+                opened = registry.call("open_starter", {"id": "neutral-atoms"}, None)
+                identifier = opened["id"]
+                root = Path(opened["root"])
+                recipe = "experiments/rydberg-array-transport.lab.json"
+                graph = "routines/rydberg-array-transport.pulse.json"
+                target = "devices/rydberg-array16-transport-target.json"
+                (root / TRANSPORT_MARKER).unlink()
+                for path in (recipe, graph, target):
+                    (root / path).unlink()
+
+                self.assertEqual(registry.call("open_starter", {"id": "neutral-atoms"}, None)["id"], identifier)
+                self.assertTrue(all((root / path).is_file() for path in (recipe, graph, target, TRANSPORT_MARKER)))
+                self.assertEqual(registry.call("validate", {"path": recipe}, identifier)["point_count"], 1)
+                with self.assertRaisesRegex(WorkspaceError, "compile-only") as rejected:
+                    registry.call("submit", {"path": recipe, "action": "run"}, identifier)
+                self.assertEqual(rejected.exception.code, "unsupported_action")
+                self.assertFalse(registry.call("list_runs", {}, identifier))
+
+                (root / recipe).unlink()
+                registry.call("open_starter", {"id": "neutral-atoms"}, None)
+                self.assertFalse((root / recipe).exists())
+            finally:
+                registry.close()
+
     def test_catalog_creates_projects_only_on_open_and_reopens_edits(self):
         with TemporaryDirectory() as temp:
             directory = Path(temp)
