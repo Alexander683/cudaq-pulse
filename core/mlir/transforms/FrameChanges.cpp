@@ -3443,9 +3443,7 @@ private:
   /// one start and period.
   std::optional<Time> carriedPlace(mlir::Operation *change, mlir::Value line,
                                    size_t depth) {
-    llvm::SmallVector<mlir::Value, 8> found;
     llvm::SmallVector<mlir::scf::ForOp, 2> peeled;
-    fresh = &found;
     placing = change;
     std::optional<Time> at =
         carriedFree(beforeChanges(change->getOperand(0)), depth, peeled);
@@ -3458,14 +3456,12 @@ private:
       else if (!notBefore(*at, *reached))
         at.reset();
     }
-    fresh = nullptr;
     placing = nullptr;
     // Those times that read values later in the round than the change,
     // the change itself or tone changes after it, which are not placed
     // yet: each is found again once they are.
-    for (mlir::Value value : found)
-      if (tainted.contains(value))
-        free.erase(value);
+    for (mlir::Value value : tainted)
+      free.erase(value);
     tainted.clear();
     // Without the schedule passes taking a first round off (a module with
     // a coupling line), the first round would differ.
@@ -4317,7 +4313,7 @@ private:
   /// branches as long as the program is no deeper than one.
   std::optional<Time> freeAt(mlir::Value tone) {
     if (auto found = free.find(tone); found != free.end()) {
-      if (fresh && tainted.contains(tone)) [[unlikely]]
+      if (placing && tainted.contains(tone)) [[unlikely]]
         taintedNow = true;
       return found->second;
     }
@@ -4344,18 +4340,15 @@ private:
       // While carriedPlace looks, a value read from a change not placed
       // yet, or from such a value, is tainted: found again after.
       taintedNow = false;
-      if (fresh) [[unlikely]]
+      if (placing) [[unlikely]]
         for (mlir::Value read : reads)
           taintedNow = taintedNow || tainted.contains(read);
       std::optional<Time> time = findFree(value);
       free.try_emplace(value, std::move(time));
-      if (fresh) [[unlikely]] {
-        fresh->push_back(value);
-        if (taintedNow)
-          tainted.insert(value);
-      }
+      if (placing && taintedNow) [[unlikely]]
+        tainted.insert(value);
     }
-    taintedNow = outer || (fresh && tainted.contains(tone));
+    taintedNow = outer || (placing && tainted.contains(tone));
     return free.find(tone)->second;
   }
 
@@ -4721,9 +4714,6 @@ private:
   llvm::SmallPtrSet<mlir::Operation *, 4> detuned;
   bool detunesFound = false;
   bool detunesUntraced = false;
-  /// While carriedPlace looks, the values freeAt found: it forgets them
-  /// after (carriedPlace).
-  llvm::SmallVectorImpl<mlir::Value> *fresh = nullptr;
   /// The change carriedPlace places, while it looks.
   mlir::Operation *placing = nullptr;
   /// Whether a change was placed where a loop's first round would make it
