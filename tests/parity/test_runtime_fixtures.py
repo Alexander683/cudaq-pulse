@@ -138,6 +138,22 @@ def compare_calculated_values(actual, expected, *fields):
             assert value == pytest.approx(reference, abs=1e-12, rel=1e-12), field
 
 
+def test_explicit_classical_versions_match_the_recorded_manifest():
+    from tests.parity.make_classical_list_versions_golden import GOLDEN, decode_slice, fixed_pair
+
+    fixture = json.loads(GOLDEN.read_text(encoding="utf-8"))
+    expected = {version["name"]: version for version in fixture["versions"]}
+    for version in (
+        decode_slice.specialize(syndrome=2),
+        decode_slice.specialize(syndrome=3),
+        fixed_pair.specialize(),
+    ):
+        reference = expected[version.name]
+        assert version._dispatch_key == reference["dispatch_key"]
+        assert [argument.descriptor for argument in version.args] == reference["argument_types"]
+        assert [result.descriptor for result in version.results] == reference["result_types"]
+
+
 @pytest.mark.skipif(not whole_tree(), reason="needs the source tree's calibration protocol example")
 def test_calibration_protocol_fixture_matches_python():
     from tests.parity.make_calibration_protocol_golden import GOLDEN, fixture

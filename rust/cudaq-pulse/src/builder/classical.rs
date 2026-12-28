@@ -195,6 +195,83 @@ impl ClassicalFunction {
             .map_or_else(|| crate::wire::dispatch_key(&self.name), Ok)
     }
 
+    /// Create a wire version with new lengths for selected array arguments.
+    ///
+    /// Each pair specifies a zero-based argument index and a positive length.
+    /// The version's name uses the lengths in declaration order. Supply new
+    /// `results` if the result shape depends on the specialized lengths.
+    /// The dispatch key is derived from the version's name.
+    ///
+    /// # Errors
+    /// Returns an error for an unknown or repeated index, a scalar argument,
+    /// or an invalid length. An unchanged version keeps the original schema.
+    pub fn specialize(
+        &self,
+        lengths: &[(usize, usize)],
+        results: Option<&[ClassicalType]>,
+    ) -> BuildResult<Self> {
+        let mut version = self.clone();
+        if lengths.is_empty() {
+            if results.is_some() {
+                return Err(BuildError::InvalidInput(
+                    "a classical function with no specialized lengths keeps its result schema",
+                ));
+            }
+            return Ok(version);
+        }
+        let mut lengths = lengths.to_vec();
+        lengths.sort_unstable_by_key(|&(index, _)| index);
+        if lengths.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+            return Err(BuildError::InvalidInput(
+                "an array argument can only be specialized once",
+            ));
+        }
+        version.name.push('_');
+        for (index, count) in lengths {
+            if count == 0 {
+                return Err(BuildError::InvalidInput(
+                    "classical arrays must have a positive count",
+                ));
+            }
+            word(count)?;
+            let argument = version.args.get_mut(index).ok_or(BuildError::InvalidInput(
+                "a classical specialization names an unknown argument index",
+            ))?;
+            version.name.push('_');
+            *argument = match argument {
+                ClassicalType::Bits(_) => ClassicalType::Bits(count),
+                ClassicalType::Levels(_) => ClassicalType::Levels(count),
+                ClassicalType::Iq(_) => ClassicalType::Iq(count),
+                ClassicalType::U8Array(_) => ClassicalType::U8Array(count),
+                ClassicalType::I32Array(_) => {
+                    version.name.push('i');
+                    ClassicalType::I32Array(count)
+                }
+                ClassicalType::F32Array(_) => ClassicalType::F32Array(count),
+                ClassicalType::F64Array(_) => ClassicalType::F64Array(count),
+                _ => {
+                    return Err(BuildError::InvalidInput(
+                        "only classical array arguments have lengths to specialize",
+                    ));
+                }
+            };
+            version.name.push_str(&count.to_string());
+        }
+        if let Some(results) = results {
+            for &result in results {
+                if result.count() == 0 {
+                    return Err(BuildError::InvalidInput(
+                        "classical arrays must have a positive count",
+                    ));
+                }
+                word(result.count())?;
+            }
+            version.results = results.to_vec();
+        }
+        version.fixed_dispatch_key = None;
+        Ok(version)
+    }
+
     fn declaration(&self, index: usize) -> BuildResult<Vec<i64>> {
         if !self
             .name
