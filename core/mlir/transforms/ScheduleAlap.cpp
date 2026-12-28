@@ -10335,7 +10335,8 @@ private:
   void forwardWait(classical::WaitOp wait) {
     int64_t t = timelineOf(wait);
     const int64_t arrival = ready(wait.getFuture());
-    const bool blocking = wait->hasAttr("classical.blocking");
+    const mlir::DictionaryAttr attrs = wait->getRawDictionaryAttrs();
+    const bool blocking = !attrs.empty() && attrs.contains("classical.blocking");
     int64_t start = std::max({arrival, floorOf(t), armFloorOf(kAnyOwner)});
     // A blocking wait is a barrier: every line of its timeline is done
     // before it, and its answer has arrived: classical.late_cycles after it
@@ -13649,7 +13650,8 @@ private:
 
   void backwardWait(classical::WaitOp wait) {
     int64_t t = timelineOf(wait);
-    const bool blocking = wait->hasAttr("classical.blocking");
+    const mlir::DictionaryAttr attrs = wait->getRawDictionaryAttrs();
+    const bool blocking = !attrs.empty() && attrs.contains("classical.blocking");
     int64_t start = kNever;
     for (mlir::Value value : wait.getValues())
       start = std::min(start, late(value));
