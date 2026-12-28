@@ -21,7 +21,7 @@ ENGINE_SOURCE = "engine-source.json"
 ELECTRONICS = "pulse_electronics.wasm"
 ELECTRONICS_SOURCE = "electronics-source.json"
 PAGES_TOOLS = APP / "tools" / "pages"
-BUILDER_FILES = ("pulse-builder.html", "pulse-builder.js", "pulse-builder.css", "visual.js", "visual.css",
+BUILDER_FILES = ("pulse-builder.html", "pulse-builder.js", "pulse-builder.css", "phosphor-bridge.css", "visual.js", "visual.css",
                  "style.css", "instrument.css", "charts.js", "workspace-context.js")
 NPM_NOTICES = re.compile(r"^(?:licen[cs]es?|notice|copying|copyright|third[ ._-]?party)", re.I)
 # These build dependencies contribute runtime JavaScript or CSS.

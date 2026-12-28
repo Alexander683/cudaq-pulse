@@ -24,7 +24,7 @@ class ErrorBoundary extends React.Component<React.PropsWithChildren, ErrorBounda
       return (
         <div className="min-h-screen bg-[var(--bg)] text-[var(--text)] flex items-center justify-center p-6">
           <div className="max-w-lg w-full rounded-xl border border-[var(--border)] bg-[var(--panel)] p-6 shadow-lg">
-            <div className="text-sm text-[var(--muted)]">NVQConsole</div>
+            <div className="text-sm text-[var(--muted)]">Pulse Lab</div>
             <h1 className="mt-2 text-lg font-semibold">Something went wrong</h1>
             <p className="mt-2 text-sm text-[var(--muted)]">
               The interface hit an unexpected error. Reloading usually fixes this.

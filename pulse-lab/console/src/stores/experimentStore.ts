@@ -102,11 +102,25 @@ interface ExperimentState {
   setLearnerMode: (mode: LearnerMode) => void;
 }
 
+function readStored(key: string): string | null {
+  try {
+    return typeof window.localStorage?.getItem === "function" ? window.localStorage.getItem(key) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStored(key: string, value: string) {
+  try {
+    if (typeof window.localStorage?.setItem === "function") window.localStorage.setItem(key, value);
+  } catch { /* The in-memory preference still applies. */ }
+}
+
 const resolveTheme = (): Theme => {
   if (typeof window === "undefined") {
     return "nvidia";
   }
-  const stored = window.localStorage.getItem("nvqconsole.theme");
+  const stored = readStored("nvqconsole.theme");
   if (
     stored === "nvidia" ||
     stored === "nvidia-light" ||
@@ -130,7 +144,7 @@ const resolveLearnerMode = (): LearnerMode => {
   if (typeof window === "undefined") {
     return "learner";
   }
-  const stored = window.localStorage.getItem("nvqconsole.learnerMode");
+  const stored = readStored("nvqconsole.learnerMode");
   if (stored === "learner" || stored === "research") {
     return stored;
   }
@@ -197,7 +211,7 @@ export const useExperimentStore = create<ExperimentState>((set, get) => ({
   clearWaveformFocus: () => set({ waveformFocus: null }),
   setTheme: (theme) => {
     if (typeof window !== "undefined") {
-      window.localStorage.setItem("nvqconsole.theme", theme);
+      writeStored("nvqconsole.theme", theme);
     }
     set({ theme });
   },
@@ -286,7 +300,7 @@ export const useExperimentStore = create<ExperimentState>((set, get) => ({
   learnerMode: resolveLearnerMode(),
   setLearnerMode: (mode) => {
     if (typeof window !== "undefined") {
-      window.localStorage.setItem("nvqconsole.learnerMode", mode);
+      writeStored("nvqconsole.learnerMode", mode);
     }
     set({ learnerMode: mode });
   },

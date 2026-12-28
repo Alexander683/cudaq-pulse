@@ -6,12 +6,10 @@ interface SectionHeaderProps {
 
 const SectionHeader = ({ label, title, description }: SectionHeaderProps) => {
   return (
-    <div className="mb-2">
-      <div className="text-xs uppercase tracking-wide text-[var(--muted)]">{label}</div>
-      <div className="text-sm font-semibold">{title}</div>
-      {description && (
-        <div className="mt-1 text-xs text-[var(--muted)]">{description}</div>
-      )}
+    <div className="pl-section-head">
+      <div className="pl-eyebrow">{label}</div>
+      <div className="pl-section-title">{title}</div>
+      {description && <div className="pl-section-head__description">{description}</div>}
     </div>
   );
 };
