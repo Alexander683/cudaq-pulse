@@ -164,6 +164,7 @@ pub use cudaq_pulse::wire::dispatch_key as Symbol155;
 fn parity_value_symbols() {
     let _ = cudaq_pulse::CompileError::error_code;
     let _ = cudaq_pulse::CompileError::location;
+    let _ = cudaq_pulse::Detail::controller_lines;
     let _ = cudaq_pulse::Detail::events;
     let _ = cudaq_pulse::Error::ClassicalNotReady;
     let _ = cudaq_pulse::Error::error_code;
@@ -788,6 +789,12 @@ fn parity_public_fields() {
     };
     let _ = |record: &cudaq_pulse::ToneChange| {
         let _ = &record.change;
+    };
+    let _ = |record: &cudaq_pulse::ToneChange| {
+        let _ = &record.conditions;
+    };
+    let _ = |record: &cudaq_pulse::ToneChange| {
+        let _ = &record.frequency_hz;
     };
     let _ = |record: &cudaq_pulse::ToneChange| {
         let _ = &record.index;
