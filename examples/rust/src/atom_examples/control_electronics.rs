@@ -8,7 +8,7 @@ use std::fmt::Write;
 use crate::{ExampleResult, electronics::scheduled_events};
 use cudaq_pulse::{
     BuildResult, CompileError, CompileOptions, Error, NS, Scheduled, SiteKind, Target, compile,
-    export::ExportOptions, kernel,
+    controller::MoveLine, export::ExportOptions, kernel,
 };
 use serde_json::Value;
 
@@ -115,7 +115,7 @@ pub fn load() -> ExampleResult<(Target, Value)> {
     let source = include_str!("../../targets/neutral_atom_control_electronics.json");
     let mut target = Target::from_json(source)?;
     target.set_move_sites((0..4).map(|carrier| (carrier, carrier)))?;
-    target.set_move_rule(None, |positions, at, moving| {
+    let tweezers = MoveLine::new(None, |positions, at, moving| {
         let longest = moving
             .iter()
             .map(|(qudit, &destination)| {
@@ -127,6 +127,7 @@ pub fn load() -> ExampleResult<(Target, Value)> {
             .fold(0.0_f64, f64::max);
         Ok(1_000.0 * longest / SPEED_UM_PER_US)
     })?;
+    target.set_move_line(tweezers)?;
     Ok((target, serde_json::from_str(source)?))
 }
 
