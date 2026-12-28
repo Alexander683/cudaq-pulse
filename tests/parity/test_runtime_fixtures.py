@@ -44,6 +44,15 @@ def compare_calculated_values(actual, expected, *fields):
 
 @pytest.mark.level0
 @pytest.mark.skipif(not whole_tree(), reason="needs the source tree's reference fixtures")
+def test_drift_display_fixture_matches_python():
+    from tests.parity.make_drift_golden import GOLDEN, drift_display
+
+    expected = json.loads(GOLDEN.read_text(encoding="utf-8"))
+    assert drift_display() == expected["drift_display"]
+
+
+@pytest.mark.level0
+@pytest.mark.skipif(not whole_tree(), reason="needs the source tree's reference fixtures")
 @pytest.mark.parametrize("name", FIXTURES)
 def test_runtime_fixture_matches_python(name):
     if name == "timeline":
