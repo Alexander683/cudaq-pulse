@@ -786,6 +786,18 @@ impl std::error::Error for Error {
 }
 
 impl Error {
+    /// Structured problems attached to the diagnostic. A single-message
+    /// failure has no separate problems unless a check reported details.
+    pub fn problems(&self) -> impl Iterator<Item = system::Problem> + '_ {
+        self.timing_problems().map(|problem| system::Problem {
+            path: String::new(),
+            kind: system::ProblemKind::Invalid,
+            message: problem.message.into(),
+            value: None,
+            fix: Some(problem.fix.into()),
+        })
+    }
+
     /// Structured problems for declared kernel duration failures.
     #[doc = include_str!("python_links/Error/timing_problems.md")]
     pub fn timing_problems(&self) -> impl Iterator<Item = TimingProblem<'_>> {

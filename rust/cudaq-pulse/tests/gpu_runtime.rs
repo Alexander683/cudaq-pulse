@@ -77,11 +77,14 @@ fn missing_gpu_support_displays_like_python() {
     });
     let native_message = native.to_string();
     let error = GpuRuntimeError::SupportNotBuilt(native);
+    let expected = &oracle["gpu_support_not_built"];
     assert_eq!(
         error.to_string(),
-        oracle["gpu_support_not_built"]["exact_message"]
-            .as_str()
-            .unwrap()
+        expected["exact_message"].as_str().unwrap()
+    );
+    assert_eq!(
+        error.problems().count(),
+        expected["problems"].as_array().unwrap().len()
     );
     assert_eq!(
         std::error::Error::source(&error).unwrap().to_string(),
@@ -166,6 +169,10 @@ fn neutral_atom_model_uses_cpu_and_refuses_gpu() {
     let diagnostic = &oracle["simulate_cpu_only_model"];
     assert_eq!(error.to_string(), diagnostic["message"].as_str().unwrap());
     assert_eq!(error.error_code(), None);
+    assert_eq!(
+        error.problems().count(),
+        diagnostic["problems"].as_array().unwrap().len()
+    );
 
     document.as_object_mut().unwrap().remove("simulation_model");
     let generic = Target::from_json(document.to_string()).unwrap();

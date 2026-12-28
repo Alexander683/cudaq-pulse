@@ -285,6 +285,16 @@ impl CompileError {
         }
     }
 
+    /// Structured problems reported by the compiler, when it supplied them.
+    pub fn problems(&self) -> impl Iterator<Item = crate::system::Problem> + '_ {
+        match self {
+            Self::Native { error, .. } => Some(error),
+            _ => None,
+        }
+        .into_iter()
+        .flat_map(Error::problems)
+    }
+
     /// Structured problems for declared kernel duration failures.
     pub fn timing_problems(&self) -> impl Iterator<Item = TimingProblem<'_>> {
         match self {

@@ -62,11 +62,22 @@ impl fmt::Display for GpuRuntimeError {
 
 impl std::error::Error for GpuRuntimeError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(self.cause())
+    }
+}
+
+impl GpuRuntimeError {
+    /// Structured problems reported by the underlying GPU availability check.
+    pub fn problems(&self) -> impl Iterator<Item = crate::system::Problem> + '_ {
+        self.cause().problems()
+    }
+
+    fn cause(&self) -> &Error {
         match self {
             Self::SupportNotBuilt(error)
             | Self::Load(error)
             | Self::DeviceUnavailable(error)
-            | Self::Native(error) => Some(error),
+            | Self::Native(error) => error,
         }
     }
 }

@@ -47,6 +47,7 @@ def test_compiler_only_build_reports_missing_gpu_support(frontend_diagnostics):
         gpu.require_gpu_runtime()
     assert type(caught.value).__name__ == expected["kind"]
     assert str(caught.value) == expected["exact_message"]
+    assert list(caught.value.problems) == expected["problems"]
 
 
 @compiler_only
