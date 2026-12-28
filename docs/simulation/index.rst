@@ -527,6 +527,16 @@ trajectory drew may be large. A trajectory's value is not
 a measurement outcome: only the mean over the trajectories estimates the
 ensemble's value.
 
+.. lang-only:: rust
+
+   For a modeled Cat system above its ``dense_up_to`` threshold, set
+   ``shots_count`` to the number of CPU trajectories and ``seed`` for replay.
+   This path supports up to 128 register levels with a ket or diagonal
+   initial density and real diagonal expectation operators. Read the
+   total with ``trajectory_count()``. The result of
+   ``expectation_statistics(number)`` gives the estimate, its error, and
+   the number of trajectories that reached the expectation.
+
 ``result.code_state(qudit)`` is the qubit a qudit encodes, in levels 0 and 1:
 its density matrix normalised to those two levels, and the probability
 outside them, with every other qudit traced out.

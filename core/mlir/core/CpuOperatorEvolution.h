@@ -12,6 +12,7 @@
 namespace cudaq_pulse::simulation {
 
 inline constexpr std::size_t maxScheduledCpuDimension = 81;
+inline constexpr std::size_t maxScheduledTrajectoryDimension = 128;
 
 std::size_t cpuDimension(const OperatorProgram &program);
 
@@ -29,6 +30,14 @@ struct CpuAccuracy {
 DenseMatrix evolveCpu(const OperatorProgram &program,
                       std::span<const Complex> initial,
                       CpuAccuracy accuracy = {});
+
+std::size_t cpuTrajectoryDimension(const OperatorProgram &program);
+
+/// Carry the unnormalized no-jump state and its threshold into the next
+/// interval. The random state is independent for each trajectory.
+DenseMatrix evolveCpuTrajectory(const OperatorProgram &program,
+                                std::span<const Complex> initial,
+                                double &threshold, uint64_t &random);
 
 /// Logical mode indices of a storage and its eliminated buffer.
 using CatEliminationPair = std::pair<int64_t, int64_t>;

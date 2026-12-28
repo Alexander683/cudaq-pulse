@@ -13,6 +13,7 @@ extern "C" {
 #define CQP_CPU_SIMULATION_VERSION 1U
 #define CQP_CPU_MAX_DIMENSION 4U
 #define CQP_CPU_PROGRAM_MAX_DIMENSION 81U
+#define CQP_CPU_TRAJECTORY_MAX_DIMENSION 128U
 
 typedef struct {
   double real;
@@ -179,6 +180,18 @@ typedef struct {
 CQP_API cqp_status cqp_module_simulate_cpu(
     cqp_module module, const cqp_cpu_program_options *options,
     cqp_complex_f64 *result, size_t result_count, size_t *dimension);
+
+/* Evolve one CPU trajectory through a concrete schedule interval of up to
+ * CQP_CPU_TRAJECTORY_MAX_DIMENSION register levels. State is a caller-owned
+ * ket with one element per register level. Its squared norm
+ * evolves without normalization between jumps. Start with a unit vector,
+ * a threshold in (0, 1), and an independent random state. On success all
+ * three inputs are updated for the next interval. Leave initial_density
+ * empty, since the initial state is the supplied ket. */
+CQP_API cqp_status cqp_module_evolve_cpu_trajectory(
+    cqp_module module, const cqp_cpu_program_options *options,
+    cqp_complex_f64 *state, size_t state_count, double *threshold,
+    uint64_t *random_state);
 
 typedef struct {
   size_t size;

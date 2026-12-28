@@ -24,6 +24,8 @@ using namespace cudaq_pulse;
 
 static_assert(CQP_CPU_PROGRAM_MAX_DIMENSION ==
               simulation::maxScheduledCpuDimension);
+static_assert(CQP_CPU_TRAJECTORY_MAX_DIMENSION ==
+              simulation::maxScheduledTrajectoryDimension);
 
 struct cqp_cached_cpu_program {
   mlir::DictionaryAttr attributes;
@@ -545,6 +547,51 @@ void cudaq_pulse::capi::applySimulationOptions(
     applyTwoPhotonCouplings(program, pairs);
 }
 
+static std::shared_ptr<const cqp_cached_cpu_program>
+prepareCpuProgram(cqp_module module, const cqp_cpu_program_options *options) {
+  const auto tunings = fluxTunings(*options);
+  const auto pairs = twoPhotonCouplings(*options);
+  // Measurement branches have varying paths. Flux data also affects the
+  // program after the attributes have been lowered.
+  const bool cacheable =
+      !options->path_count && tunings.empty() && pairs.empty();
+  std::lock_guard guard(module->mutex);
+  auto lowered =
+      mlir::OwningOpRef<mlir::ModuleOp>(module->decoded.module->clone());
+  capi::applySimulationOptions(*lowered, *options);
+  constexpr auto boundedClassicalSize =
+      offsetof(cqp_cpu_program_options, bounded_classical_window) +
+      sizeof(options->bounded_classical_window);
+  if (options->size >= boundedClassicalSize &&
+      options->bounded_classical_window) {
+    if (!options->window)
+      throw InvalidValue("a bounded classical interval needs a window");
+    (*lowered)->setAttr("pulse.bounded_classical_window",
+                        mlir::UnitAttr::get(lowered->getContext()));
+  }
+  if (!tunings.empty() || !pairs.empty())
+    (*lowered)->setAttr("pulse.simulate_coupling_lines",
+                        mlir::BoolAttr::get(lowered->getContext(), true));
+  const auto attributes = (*lowered)->getAttrDictionary();
+  const auto *cache = module->cache.get();
+  if (cacheable && cache && cache->cpuProgram &&
+      cache->cpuProgram->attributes == attributes)
+    return cache->cpuProgram;
+  auto program = simulation::programAt(
+      simulation::lowerOperatorProgram(*lowered, true), {});
+  if (!tunings.empty() || !pairs.empty())
+    resolveCouplingDrives(
+        program, tunings, pairs,
+        attributes.getAs<mlir::DenseF64ArrayAttr>("qop.cat_coupling_tables"),
+        pulse::clockGHz(*lowered),
+        !options->step_count && !attributes.get("qop.eliminated_cat_modes"));
+  auto result = std::make_shared<const cqp_cached_cpu_program>(
+      attributes, std::move(program));
+  if (cacheable)
+    module->ensureCache().cpuProgram = result;
+  return result;
+}
+
 cqp_status cqp_module_simulate_cpu(cqp_module module,
                                    const cqp_cpu_program_options *options,
                                    cqp_complex_f64 *result, size_t result_count,
@@ -563,50 +610,7 @@ cqp_status cqp_module_simulate_cpu(cqp_module module,
          input(options->initial_density.data, options->initial_density.size))
       initial.emplace_back(real, imaginary);
 
-    const auto tunings = fluxTunings(*options);
-    const auto pairs = twoPhotonCouplings(*options);
-    // Measurement branches have varying paths. Flux data also affects the
-    // program after the attributes have been lowered.
-    const bool cacheable =
-        !options->path_count && tunings.empty() && pairs.empty();
-    const auto prepared = [&] {
-      std::lock_guard guard(module->mutex);
-      auto lowered =
-          mlir::OwningOpRef<mlir::ModuleOp>(module->decoded.module->clone());
-      capi::applySimulationOptions(*lowered, *options);
-      constexpr auto boundedClassicalSize =
-          offsetof(cqp_cpu_program_options, bounded_classical_window) +
-          sizeof(options->bounded_classical_window);
-      if (options->size >= boundedClassicalSize &&
-          options->bounded_classical_window) {
-        if (!options->window)
-          throw InvalidValue("a bounded classical interval needs a window");
-        (*lowered)->setAttr("pulse.bounded_classical_window",
-                            mlir::UnitAttr::get(lowered->getContext()));
-      }
-      if (!tunings.empty() || !pairs.empty())
-        (*lowered)->setAttr("pulse.simulate_coupling_lines",
-                            mlir::BoolAttr::get(lowered->getContext(), true));
-      const auto attributes = (*lowered)->getAttrDictionary();
-      const auto *cache = module->cache.get();
-      if (cacheable && cache && cache->cpuProgram &&
-          cache->cpuProgram->attributes == attributes)
-        return cache->cpuProgram;
-      auto program = simulation::programAt(
-          simulation::lowerOperatorProgram(*lowered, true), {});
-      if (!tunings.empty() || !pairs.empty())
-        resolveCouplingDrives(program, tunings, pairs,
-                              attributes.getAs<mlir::DenseF64ArrayAttr>(
-                                  "qop.cat_coupling_tables"),
-                              pulse::clockGHz(*lowered),
-                              !options->step_count &&
-                                  !attributes.get("qop.eliminated_cat_modes"));
-      auto result = std::make_shared<const cqp_cached_cpu_program>(
-          attributes, std::move(program));
-      if (cacheable)
-        module->ensureCache().cpuProgram = result;
-      return result;
-    }();
+    const auto prepared = prepareCpuProgram(module, options);
     const auto &program = prepared->program;
     std::vector<simulation::CatEliminationPair> catPairs;
     if (const auto pairs = prepared->attributes.getAs<mlir::DenseI64ArrayAttr>(
@@ -657,5 +661,39 @@ cqp_status cqp_module_simulate_cpu(cqp_module module,
     for (size_t i = 0; i < state.size(); ++i)
       result[i] = {state[i].real(), state[i].imag()};
     *dimension = n;
+  });
+}
+
+cqp_status
+cqp_module_evolve_cpu_trajectory(cqp_module module,
+                                 const cqp_cpu_program_options *options,
+                                 cqp_complex_f64 *state, size_t state_count,
+                                 double *threshold, uint64_t *random_state) {
+  return capi::protect([&] {
+    if (!module || !options || !state || !threshold || !random_state)
+      throw InvalidValue("CPU trajectory needs its module, options, and state");
+    if (options->size < capi::simulationOptionsRequiredSize ||
+        options->version != CQP_CPU_SIMULATION_VERSION)
+      throw capi::AbiError("unsupported CPU program simulation input layout");
+    if (options->initial_density.size || options->path_count)
+      throw InvalidValue(
+          "CPU trajectory takes a ket and a measurement-free path");
+    const auto prepared = prepareCpuProgram(module, options);
+    if (prepared->attributes.get("qop.eliminated_cat_modes"))
+      throw Unsupported("CPU trajectories require modeled cat buffers");
+    if (state_count != simulation::cpuTrajectoryDimension(prepared->program))
+      throw InvalidValue("the trajectory state does not match the register");
+    simulation::DenseMatrix initial;
+    initial.reserve(state_count);
+    for (const auto &[real, imaginary] : input(state, state_count))
+      initial.emplace_back(real, imaginary);
+    double next = *threshold;
+    auto random = *random_state;
+    const auto result = simulation::evolveCpuTrajectory(prepared->program,
+                                                        initial, next, random);
+    for (size_t index = 0; index < result.size(); ++index)
+      state[index] = {result[index].real(), result[index].imag()};
+    *threshold = next;
+    *random_state = random;
   });
 }
