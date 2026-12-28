@@ -64,7 +64,7 @@ void addSchedulePasses(mlir::PassManager &pm,
     auto *fold = pulse::findRewriteStage("pulse-fold-constants");
     if (!fold)
       throw std::logic_error("the constant folding stage is unavailable");
-    pm.addNestedPass<mlir::func::FuncOp>(pulse::createPulseRewritePass(&fold));
+    pm.addNestedPass<mlir::func::FuncOp>(pulse::createPulseRewritePass(fold));
     pm.addPass(pulse::createPulseVerifyPass());
   }
   if (policy == "asap")
