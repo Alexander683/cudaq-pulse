@@ -148,6 +148,14 @@ fn electronics_display_matches_python() {
         ("Wire with alternative endpoints", short_wire.to_string()),
         ("Cable", cable.to_string()),
         ("Attenuator", attenuator.to_string()),
+        (
+            "Attenuator with band",
+            Attenuator {
+                band_hz: Some([1e9, 6e9]),
+                ..attenuator
+            }
+            .to_string(),
+        ),
         ("Amplifier", amplifier.to_string()),
         ("Stage", stage.to_string()),
         ("Stage with band", bounded_stage.to_string()),

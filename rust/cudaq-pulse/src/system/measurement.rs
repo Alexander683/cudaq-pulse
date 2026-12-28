@@ -3,11 +3,13 @@
 
 use std::{
     collections::BTreeMap,
+    fmt::Write,
     fs,
     path::Path,
     sync::{Arc, OnceLock},
 };
 
+use blake2::{Blake2b, Digest, digest::consts::U16};
 use serde_json::{Map, Value, json};
 
 use super::{
@@ -23,6 +25,7 @@ pub struct MeasurementCalibration {
     run: String,
     document: Arc<Value>,
     shipped: bool,
+    fingerprint: OnceLock<String>,
 }
 
 impl MeasurementCalibration {
@@ -62,6 +65,22 @@ impl MeasurementCalibration {
     /// Identifier of the measurement run selected from the calibration document.
     pub fn measurement_run(&self) -> &str {
         &self.run
+    }
+
+    /// The content identity of the calibration document and selected run.
+    #[doc = include_str!("../python_links/system/MeasurementCalibration/fingerprint.md")]
+    pub fn fingerprint(&self) -> &str {
+        self.fingerprint.get_or_init(|| {
+            let mut content = String::new();
+            write_fingerprint_json(&self.document, &mut content);
+            content.push_str(&self.run);
+            let digest = Blake2b::<U16>::digest(content.as_bytes());
+            let mut hex = String::with_capacity(digest.len() * 2);
+            for byte in digest {
+                write!(hex, "{byte:02x}").expect("writing to a String");
+            }
+            hex
+        })
     }
 
     /// The name of the quantum system in the calibration schema, when present.
@@ -233,7 +252,7 @@ impl MeasurementCalibration {
         }
     }
 
-    fn charge_coupling(&self, auxiliary: &str, data: &str) -> Result<f64, SystemError> {
+    pub(super) fn charge_coupling(&self, auxiliary: &str, data: &str) -> Result<f64, SystemError> {
         let couplings = &self.document["coupling"]["charge_coupling_g_c"];
         let pair = format!("{auxiliary}-{data}");
         if couplings["idle_exchange"].get(&pair).is_none() {
@@ -374,6 +393,7 @@ impl MeasurementCalibration {
             run: run.into(),
             document: Arc::new(document),
             shipped,
+            fingerprint: OnceLock::new(),
         })
     }
 
@@ -484,6 +504,61 @@ impl MeasurementCalibration {
             break;
         }
         Ok(())
+    }
+}
+
+fn write_fingerprint_json(value: &Value, out: &mut String) {
+    match value {
+        Value::Object(fields) => {
+            let mut fields = fields.iter().collect::<Vec<_>>();
+            fields.sort_unstable_by(|left, right| left.0.cmp(right.0));
+            out.push('{');
+            for (index, (name, value)) in fields.into_iter().enumerate() {
+                if index != 0 {
+                    out.push_str(", ");
+                }
+                write_fingerprint_string(name, out);
+                out.push_str(": ");
+                write_fingerprint_json(value, out);
+            }
+            out.push('}');
+        }
+        Value::Array(values) => {
+            out.push('[');
+            for (index, value) in values.iter().enumerate() {
+                if index != 0 {
+                    out.push_str(", ");
+                }
+                write_fingerprint_json(value, out);
+            }
+            out.push(']');
+        }
+        Value::String(value) => write_fingerprint_string(value, out),
+        Value::Number(value) if value.as_str().contains(['.', 'e', 'E']) => {
+            let number = value.as_str().parse::<f64>().expect("JSON number");
+            if number.is_finite() {
+                crate::formatting::write_python_float(number, out);
+            } else if number.is_sign_negative() {
+                out.push_str("-Infinity");
+            } else {
+                out.push_str("Infinity");
+            }
+        }
+        Value::Number(value) if value.as_str() == "-0" => out.push('0'),
+        Value::Number(value) => out.push_str(value.as_str()),
+        Value::Bool(value) => out.push_str(if *value { "true" } else { "false" }),
+        Value::Null => out.push_str("null"),
+    }
+}
+
+fn write_fingerprint_string(value: &str, out: &mut String) {
+    let escaped = serde_json::to_string(value).expect("JSON string");
+    for unit in escaped.encode_utf16() {
+        if unit < 0x7f {
+            out.push(char::from(unit as u8));
+        } else {
+            write!(out, "\\u{unit:04x}").expect("writing to a String");
+        }
     }
 }
 

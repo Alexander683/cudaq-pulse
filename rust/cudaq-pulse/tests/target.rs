@@ -136,6 +136,46 @@ fn rejects_unknown_version_and_mismatched_clock_ratio() {
 }
 
 #[test]
+fn drive_bounds_match_python_on_controllers_and_drive_lines() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/fixtures/target_drive_bounds.json"
+    ))
+    .unwrap();
+    let original: Value = serde_json::from_str(include_str!(
+        "../../../tests/parity/systems/controller-resources.target.json"
+    ))
+    .unwrap();
+    let controller = "control_system.controllers[0].limits";
+    for (key, cases) in fixture.as_object().unwrap() {
+        for (group, accepted) in [("valid", true), ("invalid", false)] {
+            for value in cases[group].as_array().unwrap() {
+                for is_line in [false, true] {
+                    let mut document = original.clone();
+                    let limits = &mut document["control_system"]["controllers"][0]["limits"];
+                    let path = if is_line {
+                        limits["drive_lines"][0] = json!({"qudit": 0});
+                        limits["drive_lines"][0][key] = value.clone();
+                        format!("{controller}.drive_lines[0].{key}")
+                    } else {
+                        limits[key] = value.clone();
+                        format!("{controller}.{key}")
+                    };
+                    let result = parse(&document);
+                    if accepted {
+                        assert!(result.is_ok(), "{path} = {value}: {result:?}");
+                    } else {
+                        assert!(
+                            matches!(result, Err(TargetError::Invalid(ref message)) if message.contains(&path)),
+                            "{path} = {value}: {result:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn canonical_json_uses_python_number_spelling_and_ascii_escapes() {
     let mut contents: Value = serde_json::from_str(LATTICE).unwrap();
     contents["calibration_definitions"]["µ 😀"] = json!("\n\u{7f}");
