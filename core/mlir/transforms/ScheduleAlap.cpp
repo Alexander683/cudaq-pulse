@@ -4458,9 +4458,12 @@ private:
   /// submissions.
   using LinkKey = std::tuple<int64_t, int64_t, int64_t>;
   LinkKey linkOf(mlir::Operation *submit) {
-    return {classical::intAttr(submit, "classical.device"),
-            classical::intAttr(submit, classical::kInstanceAttr, -1),
-            timelineOf(submit)};
+    auto [link, inserted] = linksBySubmit.try_emplace(submit);
+    if (inserted)
+      link->second = {classical::intAttr(submit, "classical.device"),
+                      classical::intAttr(submit, classical::kInstanceAttr, -1),
+                      timelineOf(submit)};
+    return link->second;
   }
 
   /// Whether a submission keeps an order of its own on its link
@@ -15264,6 +15267,9 @@ private:
   } unlearned;
   /// For submissions with their own order (`ownOrder`), when their link is
   /// free (forward) or must be free from (backward), in that order.
+  // A submission's device, controller instance and timeline stay fixed
+  // while the scheduler visits its operation in successive rounds.
+  llvm::DenseMap<mlir::Operation *, LinkKey> linksBySubmit;
   std::map<LinkKey, int64_t> linkReady, linkLate;
   /// Request slots per link and timeline.
   llvm::DenseMap<LinkKey, LinkSlots> linkLanes;
