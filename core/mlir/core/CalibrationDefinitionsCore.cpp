@@ -7,6 +7,7 @@
 
 #include "CalibrationDefinitionsCore.h"
 #include "ContextDialects.h"
+#include "Contexts.h"
 #include "Loader.h"
 #include "Module.h"
 
@@ -832,6 +833,14 @@ void checkCoupledCall(pulse::CallOp call, mlir::func::FuncOp callee,
       listed(wrong->passed) + " of " + caller);
 }
 
+struct DefinitionSource {
+  mlir::OwningOpRef<mlir::ModuleOp> owned;
+  ContextStore::ParsedDefinition cached;
+
+  mlir::ModuleOp get() const { return cached ? cached->get() : owned.get(); }
+};
+using ParsedDefinitions = std::map<std::string, DefinitionSource>;
+
 /// `text`, a module whose pulse.call ops may name definitions of `given`
 /// that it does not hold, with the callee of each such definition in it and
 /// those calls running it; "" for a module that has no such call. `lines`
@@ -843,9 +852,8 @@ template <typename Errors>
 bool resolveIn(mlir::ModuleOp module, mlir::SymbolTable &symbols,
                const Definitions &given, const std::string &entry,
                const std::vector<std::pair<bool, bool>> &lines, Errors &scratch,
-               bool verifyAll = true,
-               std::map<std::string, mlir::OwningOpRef<mlir::ModuleOp>>
-                   *parsed = nullptr) {
+               bool verifyAll = true, ParsedDefinitions *parsed = nullptr,
+               bool keepParsed = false) {
   mlir::MLIRContext *context = module.getContext();
   std::vector<pulse::CallOp> calls;
   module->walk([&](pulse::CallOp call) {
@@ -862,7 +870,7 @@ bool resolveIn(mlir::ModuleOp module, mlir::SymbolTable &symbols,
   };
   // Each definition read once, and each callee made once for the lines of
   // its qudits.
-  std::map<std::string, mlir::OwningOpRef<mlir::ModuleOp>> read;
+  ParsedDefinitions read;
   // The definitions read that get coupling lines, by name.
   std::set<std::string> coupledDefinitions;
   if (parsed)
@@ -884,7 +892,8 @@ bool resolveIn(mlir::ModuleOp module, mlir::SymbolTable &symbols,
           "the quantum system (its definitions: " +
           names + ")");
     }
-    auto &source = read[name];
+    auto &definitionSource = read[name];
+    mlir::ModuleOp source = definitionSource.get();
     if (!source) {
       // A definition that gets coupling lines is called with them: a module
       // read into a context without their ops holds none to hand it.
@@ -897,18 +906,27 @@ bool resolveIn(mlir::ModuleOp module, mlir::SymbolTable &symbols,
             ", whose definition gets coupling lines, and holds none to hand "
             "it; fetch the coupling lines of its qudits "
             "(pulse.get_coupling_line) and pass them to the call");
-      mlir::ParserConfig definitionConfig(context);
-      source = mlir::parseSourceString<mlir::ModuleOp>(
-          found->second, definitionConfig, sourceOf(name));
-      // A definition that names a probe, say, in a context that does not
-      // register it: the module is read again in one that does.
-      if (!source) [[unlikely]]
-        requireRegisteredApart(found->second, context);
-      pulse::eraseOneLineSyncs(source.get(), found->second);
+      auto parse = [&] {
+        mlir::ParserConfig definitionConfig(context);
+        auto parsedDefinition = mlir::parseSourceString<mlir::ModuleOp>(
+            found->second, definitionConfig, sourceOf(name));
+        // A definition that names a probe in a context that does not
+        // register it is read again in one that does.
+        if (!parsedDefinition) [[unlikely]]
+          requireRegisteredApart(found->second, context);
+        pulse::eraseOneLineSyncs(parsedDefinition.get(), found->second);
+        return parsedDefinition;
+      };
+      if (keepParsed)
+        definitionSource.cached =
+            ContextStore::parsedDefinition(context, name, found->second, parse);
+      else
+        definitionSource.owned = parse();
+      source = definitionSource.get();
     }
     std::string why;
     mlir::func::FuncOp definition =
-        source ? definitionOf(*source, why) : mlir::func::FuncOp();
+        source ? definitionOf(source, why) : mlir::func::FuncOp();
     llvm::SmallVector<pulse::QuditLines> has;
     std::string key;
     if (definition) {
@@ -1198,10 +1216,10 @@ bool swapDefinitionsIn(mlir::ModuleOp module, const Definitions &changed,
   ThreadErrors errors(context);
   // Each new definition read as the system file's are checked
   // (checkDefinitions), in the module's context, and read once.
-  std::map<std::string, mlir::OwningOpRef<mlir::ModuleOp>> parsed;
+  ParsedDefinitions parsed;
   for (const auto &[name, text] : changed) {
     mlir::ParserConfig config(context);
-    auto &source = parsed[name];
+    auto &source = parsed[name].owned;
     source =
         mlir::parseSourceString<mlir::ModuleOp>(text, config, sourceOf(name));
     pulse::eraseOneLineSyncs(source.get(), text);
@@ -1269,10 +1287,13 @@ bool swapDefinitionsIn(mlir::ModuleOp module, const Definitions &changed,
 
 bool resolveDefinitionsIn(mlir::ModuleOp module, const Definitions &given,
                           const std::string &entry,
-                          const std::vector<std::pair<bool, bool>> &lines) {
+                          const std::vector<std::pair<bool, bool>> &lines,
+                          bool keepParsed) {
   ThreadErrors errors(module.getContext());
   mlir::SymbolTable symbols(module);
-  return resolveIn(module, symbols, given, entry, lines, errors);
+  return resolveIn(module, symbols, given, entry, lines, errors,
+                   /*verifyAll=*/true,
+                   /*parsed=*/nullptr, keepParsed);
 }
 
 struct OperationTiming {
