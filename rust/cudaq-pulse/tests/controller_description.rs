@@ -9,7 +9,7 @@ use std::{
 };
 
 use cudaq_pulse::{
-    controller,
+    PulseWarning, controller,
     controller::{
         ControllerDescription, ControllerDescriptionError, ControllerWiring, DriveLine,
         PeerLatency, ReadoutLine, installed_descriptions,
@@ -68,8 +68,9 @@ fn system_reads_report_each_installed_controller_version_mismatch_once()
     let [notice] = system.upgrade_notices() else {
         panic!("expected exactly one installed-controller upgrade notice");
     };
+    let warning: &dyn PulseWarning = notice;
     assert_eq!(
-        notice.to_string(),
+        warning.to_string(),
         reference["file_message"]
             .as_str()
             .unwrap()
@@ -118,7 +119,8 @@ fn system_reads_report_each_installed_controller_version_mismatch_once()
         panic!("expected a notice for the different saved version");
     };
     assert_eq!(notice.file, None);
-    assert_eq!(notice.to_string(), reference["inline_message"]);
+    let warning: &dyn PulseWarning = notice;
+    assert_eq!(warning.to_string(), reference["inline_message"]);
 
     fs::write(&path, serde_json::to_vec(&data)?)?;
     assert!(

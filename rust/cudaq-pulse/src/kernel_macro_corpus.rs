@@ -1088,12 +1088,19 @@ fn explicit_specialization_warning_matches_python_text_and_reports_its_rust_loca
         &format!("at line {python_line},"),
         &format!("at line {expected_line},"),
     );
-    assert_eq!(warning.to_string(), expected_text);
     assert!(recorded.unit_warnings().is_empty());
     let with_units = warned_amplitude(&target, -0.25, true)?;
     assert_eq!(with_units.packed_words(), recorded.packed_words());
     assert_eq!(with_units.warnings(), recorded.warnings());
     assert_eq!(with_units.unit_warnings().len(), 1);
+    let warnings: [&dyn pulse::PulseWarning; 2] =
+        [&with_units.warnings()[0], &with_units.unit_warnings()[0]];
+    assert_eq!(warnings[0].to_string(), expected_text);
+    assert!(
+        warnings[1]
+            .to_string()
+            .starts_with("square(): duration 40 has no units")
+    );
     let compiled = pulse::compile(&recorded, &pulse::CompileOptions::default()).unwrap();
     assert_eq!(compiled.warnings(), recorded.warnings());
     assert!(compiled.parameters().is_empty());

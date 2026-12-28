@@ -354,6 +354,7 @@ def test_dressed_layout_warning_matches_python():
         else:
             (warning,) = captured
             assert warning.category.__name__ == expected["kind"]
+            assert isinstance(warning.message, pulse.PulseWarning)
             assert str(warning.message) == expected["exact_message"]
 
 

@@ -75,6 +75,7 @@ def test_system_reads_report_each_installed_controller_version_mismatch_once(tmp
     with pytest.warns(pulse.UpgradeNotice) as reported:
         system = pulse.QuantumSystem.load(path)
     (notice,) = reported
+    assert isinstance(notice.message, pulse.PulseWarning)
     assert str(notice.message) == reference["file_message"].format(file=path)
     controller = system.control_system.controllers[0]
     assert (controller.version, controller.instruction_cycles) == (reference["file_version"], 7)
@@ -97,6 +98,7 @@ def test_system_reads_report_each_installed_controller_version_mismatch_once(tmp
     with pytest.warns(pulse.UpgradeNotice) as reported:
         pulse.QuantumSystem.from_dict(data)
     (notice,) = reported
+    assert isinstance(notice.message, pulse.PulseWarning)
     assert str(notice.message) == reference["inline_message"]
 
     path.write_text(json.dumps(data), encoding="utf-8")

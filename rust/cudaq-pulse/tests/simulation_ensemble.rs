@@ -3,7 +3,7 @@
 
 use cudaq_pulse::{
     BuildResult, ClassicalArgument, ClassicalFunction, ClassicalType, CompileOptions, Error,
-    ErrorKind, Schedule, Scheduled, Target, compile, kernel,
+    ErrorKind, PulseWarning, Schedule, Scheduled, Target, compile, kernel,
     simulation::{
         BranchCoverage, ClassicalHandler, Complex64, CpuProgramOptions, ReadoutAssignment,
         SimOptions, SimulationIntegrator, SimulationResult, qubit_gate_metrics, simulate,
@@ -2043,7 +2043,10 @@ fn a_dressed_layout_warning_matches_python_when_neighbors_are_omitted() {
             .lower(&[])
             .unwrap();
         let result = simulate(&program, &SimOptions::default()).unwrap();
-        let actual = result.dressed_layout_warning().map(ToString::to_string);
+        let actual = result.dressed_layout_warning().map(|warning| {
+            let view: &dyn PulseWarning = warning;
+            view.to_string()
+        });
         let expected = (frames == "dressed").then(|| expected["exact_message"].as_str().unwrap());
         assert_eq!(actual.as_deref(), expected, "{frames}");
     }

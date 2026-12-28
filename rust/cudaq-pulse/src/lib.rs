@@ -422,6 +422,19 @@ pub const EXPECTED_ABI: AbiVersion = AbiVersion {
     minor: sys::CQP_ABI_MINOR,
 };
 
+/// A warning from kernel recording, simulation, or quantum system loading.
+///
+/// Borrow different warning types as `&dyn PulseWarning` to format them
+/// through a common interface. The operation that produced a warning also
+/// exposes its concrete type and any associated fields.
+pub trait PulseWarning: fmt::Display + fmt::Debug {}
+
+impl PulseWarning for UnitWarning {}
+impl PulseWarning for SpecializationWarning {}
+impl PulseWarning for simulation::CoarseStepWarning {}
+impl PulseWarning for simulation::DressedLayoutWarning {}
+impl PulseWarning for UpgradeNotice {}
+
 /// Category of a Rust frontend diagnostic, independent of its message.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
