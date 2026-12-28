@@ -22,6 +22,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
+    path::Path,
     sync::Arc,
 };
 
@@ -2314,15 +2315,18 @@ pub(super) fn read_fluorescence(input: &Value) -> Result<FluorescenceReadout, Sy
     }
 }
 
-pub(super) fn read(input: &Value) -> Result<QuantumSystem, SystemError> {
-    read_with_backends(input, &|_, _| false)
+pub(super) fn read(input: &Value, file: Option<&Path>) -> Result<QuantumSystem, SystemError> {
+    read_with_backends(input, file, &|_, _| false)
 }
 
 pub(super) fn read_with_backends(
     input: &Value,
+    file: Option<&Path>,
     backend_given: &dyn Fn(&str, &str) -> bool,
 ) -> Result<QuantumSystem, SystemError> {
-    read_definition(input, None, None, backend_given)
+    let mut system = read_definition(input, None, None, backend_given)?;
+    super::upgrade_notice::collect(&mut system.upgrade_notices, input, file);
+    Ok(system)
 }
 
 pub(super) fn read_with_measurement(
@@ -2689,6 +2693,7 @@ fn read_definition(
             .and_then(Value::as_str)
             .map(str::to_owned),
         control_system,
+        upgrade_notices: Vec::new(),
         controller_move_rules: Default::default(),
         link_order,
         definitions,

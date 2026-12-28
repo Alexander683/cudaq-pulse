@@ -4,6 +4,7 @@
 """Compare the installed and file-based controller references with Python."""
 
 import json
+import warnings
 from pathlib import Path
 
 import cudaq_pulse as pulse
@@ -53,3 +54,52 @@ def test_controller_description_matches_python(tmp_path):
         for p in caught.value.problems
     ] == expected["diagnostics"]
     assert all(p.file == str(path.resolve()) for p in caught.value.problems)
+
+
+def test_system_reads_report_each_installed_controller_version_mismatch_once(tmp_path):
+    expected = json.loads(Path(__file__).with_name("controller_description.json").read_bytes())
+    reference = expected["upgrade_notice"]
+    saved = expected["installed"] | {
+        "version": reference["file_version"],
+        "drive_lines": [0],
+        "instruction_cycles": 7,
+    }
+    other = {"drive_lines": [1]}
+    data = {
+        "name": "controller_upgrade",
+        "qudits": expected["system_qudits"],
+        "control_system": {"controllers": [saved, other]},
+    }
+    path = tmp_path / "system.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.warns(pulse.UpgradeNotice) as reported:
+        system = pulse.QuantumSystem.load(path)
+    (notice,) = reported
+    assert str(notice.message) == reference["file_message"].format(file=path)
+    controller = system.control_system.controllers[0]
+    assert (controller.version, controller.instruction_cycles) == (reference["file_version"], 7)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", pulse.UpgradeNotice)
+        pulse.QuantumSystem.from_dict(data)
+        versions = (
+            {"version": expected["installed"]["version"]},
+            {"version": None},
+            {"model": None},
+            {"model": "unknown.controller"},
+        )
+        for settings in versions:
+            data["control_system"]["controllers"] = [saved | settings, other]
+            pulse.QuantumSystem.from_dict(data)
+
+    saved = saved | {"version": reference["inline_version"]}
+    data["control_system"]["controllers"] = [other, saved]
+    with pytest.warns(pulse.UpgradeNotice) as reported:
+        pulse.QuantumSystem.from_dict(data)
+    (notice,) = reported
+    assert str(notice.message) == reference["inline_message"]
+
+    path.write_text(json.dumps(data), encoding="utf-8")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", pulse.UpgradeNotice)
+        pulse.QuantumSystem.load(path)

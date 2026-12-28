@@ -22,6 +22,7 @@ mod spectra;
 pub(crate) mod stagger;
 pub mod transmon;
 pub mod tuning;
+mod upgrade_notice;
 
 pub use operator::CouplingOperatorInput;
 pub(crate) use operator::CustomCouplingOperator;
@@ -69,6 +70,7 @@ use std::{
     sync::Arc,
 };
 pub use transmon::{Surface17Calibration, transmon_surface17};
+pub use upgrade_notice::UpgradeNotice;
 
 use crate::{
     Error,
@@ -907,6 +909,7 @@ pub struct QuantumSystem {
     clock_ghz: f64,
     written_by: Option<String>,
     control_system: Option<Value>,
+    upgrade_notices: Vec<UpgradeNotice>,
     controller_move_rules: BTreeMap<usize, Vec<crate::controller::MoveLine>>,
     link_order: Vec<String>,
     definitions: BTreeMap<String, String>,
@@ -966,7 +969,7 @@ impl QuantumSystem {
     #[doc = include_str!("python_links/system/QuantumSystem/from_dict.md")]
     pub fn from_dict(input: &Value) -> Result<Self, SystemError> {
         check_dict_type(input)?;
-        reader::read(input)
+        reader::read(input, None)
     }
 
     /// Read a system with backend bindings resolved against the supplied instances.
@@ -975,14 +978,15 @@ impl QuantumSystem {
         backends: &[&B],
     ) -> Result<Self, SystemError> {
         check_dict_type(input)?;
-        Self::read_with_backends(input, backends)
+        Self::read_with_backends(input, None, backends)
     }
 
     fn read_with_backends<B: crate::backends::Backend>(
         input: &Value,
+        file: Option<&Path>,
         backends: &[&B],
     ) -> Result<Self, SystemError> {
-        reader::read_with_backends(input, &|name, id| {
+        reader::read_with_backends(input, file, &|name, id| {
             backends
                 .iter()
                 .any(|backend| backend.name() == name && backend.backend_id() == Some(id))
@@ -991,7 +995,8 @@ impl QuantumSystem {
 
     #[doc = include_str!("python_links/system/QuantumSystem/load.md")]
     pub fn load(path: impl AsRef<Path>) -> Result<Self, SystemError> {
-        file_diagnostics::read(path.as_ref(), reader::read)
+        let path = path.as_ref();
+        file_diagnostics::read(path, |value| reader::read(value, Some(path)))
     }
 
     /// Read the system named by `CUDAQ_PULSE_QUANTUM_SYSTEM`.
@@ -1041,9 +1046,17 @@ impl QuantumSystem {
         path: impl AsRef<Path>,
         backends: &[&B],
     ) -> Result<Self, SystemError> {
-        file_diagnostics::read(path.as_ref(), |value| {
-            Self::read_with_backends(value, backends)
+        let path = path.as_ref();
+        file_diagnostics::read(path, |value| {
+            Self::read_with_backends(value, Some(path), backends)
         })
+    }
+
+    /// Controller description version notices reported by this system read.
+    /// Each model and saved/installed version pair is reported once per process.
+    /// The controller continues to use its saved settings.
+    pub fn upgrade_notices(&self) -> &[UpgradeNotice] {
+        &self.upgrade_notices
     }
 
     /// The system's name.

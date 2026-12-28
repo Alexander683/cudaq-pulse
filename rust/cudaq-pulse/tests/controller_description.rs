@@ -47,6 +47,89 @@ fn fixture() -> Value {
 }
 
 #[test]
+fn system_reads_report_each_installed_controller_version_mismatch_once()
+-> Result<(), Box<dyn std::error::Error>> {
+    let expected = fixture();
+    let reference = &expected["upgrade_notice"];
+    let mut saved = expected["installed"].clone();
+    saved["version"] = reference["file_version"].clone();
+    saved["drive_lines"] = json!([0]);
+    saved["instruction_cycles"] = json!(7);
+    let other = json!({"drive_lines": [1]});
+    let mut data = json!({
+        "name": "controller_upgrade",
+        "qudits": expected["system_qudits"],
+        "control_system": {"controllers": [saved, other]},
+    });
+    let directory = TemporaryDirectory::new()?;
+    let path = directory.0.join("system.json");
+    fs::write(&path, serde_json::to_vec(&data)?)?;
+    let system = QuantumSystem::load(&path)?;
+    let [notice] = system.upgrade_notices() else {
+        panic!("expected exactly one installed-controller upgrade notice");
+    };
+    assert_eq!(
+        notice.to_string(),
+        reference["file_message"]
+            .as_str()
+            .unwrap()
+            .replace("{file}", &path.to_string_lossy())
+    );
+    assert_eq!(notice.file.as_deref(), Some(path.as_path()));
+    assert_eq!(notice.path, "control_system.controllers[0]");
+    assert_eq!(notice.model, expected["installed"]["model"]);
+    assert_eq!(notice.saved_version, reference["file_version"]);
+    assert_eq!(
+        notice.installed_version.as_deref(),
+        expected["installed"]["version"].as_str()
+    );
+    let controller = system.controller_settings(0)?.unwrap();
+    assert_eq!(
+        controller.version.as_deref(),
+        reference["file_version"].as_str()
+    );
+    assert_eq!(controller.instruction_cycles, 7);
+    assert!(
+        QuantumSystem::from_dict(&data)?
+            .upgrade_notices()
+            .is_empty()
+    );
+
+    for (field, value) in [
+        ("version", expected["installed"]["version"].clone()),
+        ("version", Value::Null),
+        ("model", Value::Null),
+        ("model", json!("unknown.controller")),
+    ] {
+        let mut controller = saved.clone();
+        controller[field] = value;
+        data["control_system"]["controllers"][0] = controller;
+        assert!(
+            QuantumSystem::from_dict(&data)?
+                .upgrade_notices()
+                .is_empty()
+        );
+    }
+
+    saved["version"] = reference["inline_version"].clone();
+    data["control_system"]["controllers"] = json!([other, saved]);
+    let system = QuantumSystem::from_dict(&data)?;
+    let [notice] = system.upgrade_notices() else {
+        panic!("expected a notice for the different saved version");
+    };
+    assert_eq!(notice.file, None);
+    assert_eq!(notice.to_string(), reference["inline_message"]);
+
+    fs::write(&path, serde_json::to_vec(&data)?)?;
+    assert!(
+        QuantumSystem::from_spec(&path)?
+            .upgrade_notices()
+            .is_empty()
+    );
+    Ok(())
+}
+
+#[test]
 fn installed_and_file_controller_descriptions_match_python()
 -> Result<(), Box<dyn std::error::Error>> {
     let reference = fixture();

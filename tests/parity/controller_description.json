@@ -99,6 +99,12 @@
     "instruction_cycles": 4
   },
   "invalid_toml": "model = \"lab.box\"\ninstruction_cycle = 1\nmin_idle_cycles = -4\ndrive_lines = [0]\nsupports = [\n    \"play\", # installed operation\n    \"loops\",\n]\n",
+  "upgrade_notice": {
+    "file_version": "0-parity-file",
+    "inline_version": "0-parity-inline",
+    "file_message": "file {file}: control_system.controllers[0]: made from reference.controller version 0-parity-file; the installed description is version 1. The file's values are used; to use the installed ones, make the controller with pulse.controller('reference.controller', ...)",
+    "inline_message": "control_system.controllers[1]: made from reference.controller version 0-parity-inline; the installed description is version 1. The file's values are used; to use the installed ones, make the controller with pulse.controller('reference.controller', ...)"
+  },
   "diagnostics": [
     {
       "path": "instruction_cycle",
