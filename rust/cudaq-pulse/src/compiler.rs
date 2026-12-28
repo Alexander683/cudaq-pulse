@@ -456,7 +456,7 @@ pub struct Scheduled {
 #[derive(Clone, Debug)]
 struct CompiledBinding {
     kernel: Arc<CompiledState>,
-    arguments: Option<Arc<[ArgumentKey]>>,
+    arguments: Arc<[ArgumentKey]>,
 }
 
 impl Scheduled {
@@ -889,7 +889,7 @@ impl Scheduled {
         module.set_attributes(attributes)?;
         let mut copy = self.clone();
         copy.module = Arc::new(module);
-        copy.compiled_binding = None;
+        copy.clear_compiled_binding();
         if let Some(source) = &self.callback_source {
             let source = source.bind_values(&[])?;
             source.set_attributes(attributes)?;
@@ -938,6 +938,13 @@ impl Scheduled {
     pub const fn metrics(&self) -> CompileMetrics {
         self.metrics
     }
+
+    fn clear_compiled_binding(&mut self) {
+        self.compiled_binding = None;
+        if self.target.placed_binding.is_some() {
+            Arc::make_mut(&mut self.target).placed_binding = None;
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -950,6 +957,7 @@ struct ScheduleTarget {
     uses_float_duration: bool,
     reused_trace_for_line_delays: bool,
     split_programs: Option<Arc<split::ProgramSplit>>,
+    placed_binding: Option<Arc<CompiledState>>,
 }
 
 impl ScheduleTarget {
@@ -976,6 +984,7 @@ impl ScheduleTarget {
             uses_float_duration,
             reused_trace_for_line_delays,
             split_programs: None,
+            placed_binding: None,
         })
     }
 }
@@ -1000,6 +1009,7 @@ enum BackendTimingSource {
 pub struct CompiledKernel {
     state: Arc<CompiledState>,
     metrics: CompileMetrics,
+    call_target: Arc<ScheduleTarget>,
 }
 
 #[derive(Debug)]
@@ -1286,7 +1296,20 @@ pub fn compile(
         controller_limits,
         cache: Mutex::default(),
     });
-    Ok(CompiledKernel { state, metrics })
+    let call_target = if state.runtime_qudits.is_some() && !state.parameters.is_empty() {
+        // A placed call already keeps this target alive. Share its binding
+        // source with the target, outside the compiled state's own cache.
+        let mut target = (*state.target).clone();
+        target.placed_binding = Some(Arc::clone(&state));
+        Arc::new(target)
+    } else {
+        Arc::clone(&state.target)
+    };
+    Ok(CompiledKernel {
+        state,
+        metrics,
+        call_target,
+    })
 }
 
 impl CompiledKernel {
@@ -1471,7 +1494,7 @@ impl CompiledKernel {
             }
         }
         // Rebinding without the backend would bypass its timing and limit checks.
-        scheduled.compiled_binding = None;
+        scheduled.clear_compiled_binding();
         if self.state.check_program_limits {
             Ok(scheduled.apply_backend_instruction_limits(controller, backend)?)
         } else {
@@ -1533,7 +1556,7 @@ impl CompiledKernel {
         let mut scheduled = self.lower_placed(arguments, carriers)?;
         if self.state.check_program_limits {
             scheduled.check_controller_costs(costs)?;
-            scheduled.compiled_binding = None;
+            scheduled.clear_compiled_binding();
         }
         Ok(scheduled)
     }
@@ -1712,7 +1735,7 @@ impl CompiledKernel {
             schedule: self.state.schedule,
             clock_ghz: self.state.clock_ghz,
             detectors: self.state.detectors.clone(),
-            target: Arc::clone(&self.state.target),
+            target: Arc::clone(&self.call_target),
             cpu_only_model: self.state.cpu_only_model,
             system_readout_crosstalk: self.state.system_readout_crosstalk.clone(),
             acquisition_timing: self.state.acquisition_timing.clone(),
@@ -1730,9 +1753,9 @@ impl CompiledKernel {
                 Some([fixed, carriers].concat().into())
             },
             loaded: None,
-            compiled_binding: (!arguments.is_empty()).then(|| CompiledBinding {
+            compiled_binding: binding_arguments.map(|arguments| CompiledBinding {
                 kernel: Arc::clone(&self.state),
-                arguments: binding_arguments,
+                arguments,
             }),
         })
     }

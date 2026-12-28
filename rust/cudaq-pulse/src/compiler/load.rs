@@ -538,9 +538,8 @@ impl GenericSchedule<'_> {
     /// Values folded by the assembly loader are available through
     /// [`Scheduled::rebind`] instead.
     pub fn parameters(&self) -> Vec<&str> {
-        if let Some(binding) = &self.program.compiled_binding {
-            binding
-                .kernel
+        if let Some(kernel) = self.program.generic_compiled_state() {
+            kernel
                 .parameters
                 .iter()
                 .map(|parameter| parameter.name.as_ref())
@@ -559,8 +558,8 @@ impl GenericSchedule<'_> {
 
     /// Print the Pulse IR with the numeric arguments still symbolic.
     pub fn mlir(&self) -> Result<String, Error> {
-        if let Some(binding) = &self.program.compiled_binding {
-            binding.kernel.source.print(IrLevel::Pulse)
+        if let Some(kernel) = self.program.generic_compiled_state() {
+            kernel.source.print(IrLevel::Pulse)
         } else if let Some(loaded) = &self.program.loaded
             && !loaded.bindings.arguments.is_empty()
         {
@@ -583,15 +582,14 @@ impl GenericSchedule<'_> {
         if names.len() != values.len() {
             return Err(bind_count_error(&names, values.len()));
         }
-        if let Some(binding) = &self.program.compiled_binding {
-            let arguments = binding
-                .kernel
+        if let Some(kernel) = self.program.generic_compiled_state() {
+            let arguments = kernel
                 .parameters
                 .iter()
                 .zip(values)
                 .map(|(parameter, &value)| numeric_argument(parameter, value))
                 .collect::<Result<Vec<_>, _>>()?;
-            self.program.bind_compiled(binding, &arguments)
+            self.program.bind_compiled(kernel, &arguments)
         } else {
             self.program.rebind(
                 &names
@@ -628,6 +626,13 @@ fn bind_count_error(names: &[&str], found: usize) -> Error {
 }
 
 impl Scheduled {
+    fn generic_compiled_state(&self) -> Option<&Arc<super::CompiledState>> {
+        self.compiled_binding
+            .as_ref()
+            .map(|binding| &binding.kernel)
+            .or(self.target.placed_binding.as_ref())
+    }
+
     /// Return the program that shares this call's schedule and parameter names.
     #[doc = include_str!("../python_links/Scheduled/generic.md")]
     pub fn generic(&self) -> GenericSchedule<'_> {
@@ -656,10 +661,8 @@ impl Scheduled {
         if values.is_empty() {
             return Ok(self.clone());
         }
-        if let Some(binding) = &self.compiled_binding
-            && let Some(arguments) = binding.arguments.as_deref()
-        {
-            return self.rebind_compiled(binding, arguments, values);
+        if let Some(binding) = &self.compiled_binding {
+            return self.rebind_compiled(binding, &binding.arguments, values);
         }
         let original = self.loaded.as_ref().ok_or(Error::InvalidLoadInput(
             "rebind requires a loaded program or a compiled scalar call",
@@ -763,17 +766,18 @@ impl Scheduled {
         if matches_call(stored, &arguments, &[]) {
             return Ok(self.clone());
         }
-        self.bind_compiled(binding, &arguments)
+        self.bind_compiled(&binding.kernel, &arguments)
     }
 
     fn bind_compiled(
         &self,
-        binding: &CompiledBinding,
+        kernel: &Arc<super::CompiledState>,
         arguments: &[Argument],
     ) -> Result<Self, Error> {
         CompiledKernel {
-            state: Arc::clone(&binding.kernel),
+            state: Arc::clone(kernel),
             metrics: self.metrics,
+            call_target: Arc::clone(&self.target),
         }
         .lower_placed(arguments, self.carriers())
         .map_err(|error| match error {
