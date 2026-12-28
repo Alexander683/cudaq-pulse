@@ -460,7 +460,7 @@ cqp_status cqp_module_swap_definitions(cqp_module source,
     SharedContextPool::charge(held.context.get(),
                               static_cast<int64_t>(handle.readBytes / 8));
     if (!swapDefinitionsIn(*held.module, reading.definitions, reading.entry,
-                           reading.lines, clock_ghz))
+                           reading.lines, clock_ghz, /*keepParsed=*/true))
       throw std::invalid_argument("load: no calls use these definitions");
     *out = moduleHandle(std::move(held), handle.readBytes).release();
   });

@@ -1219,23 +1219,32 @@ static bool calleeOf(llvm::StringRef symbol, llvm::StringRef name) {
 bool swapDefinitionsIn(mlir::ModuleOp module, const Definitions &changed,
                        const std::string &entry,
                        const std::vector<std::pair<bool, bool>> &lines,
-                       double clockGHz) {
+                       double clockGHz, bool keepParsed) {
   mlir::MLIRContext *context = module.getContext();
   ThreadErrors errors(context);
   // Each new definition read as the system file's are checked
   // (checkDefinitions), in the module's context, and read once.
   ParsedDefinitions parsed;
   for (const auto &[name, text] : changed) {
-    mlir::ParserConfig config(context);
-    auto &source = parsed[name].owned;
-    source =
-        mlir::parseSourceString<mlir::ModuleOp>(text, config, sourceOf(name));
-    pulse::eraseOneLineSyncs(source.get(), text);
+    auto parse = [&] {
+      mlir::ParserConfig config(context);
+      auto source =
+          mlir::parseSourceString<mlir::ModuleOp>(text, config, sourceOf(name));
+      pulse::eraseOneLineSyncs(source.get(), text);
+      return source;
+    };
+    auto &definition = parsed[name];
+    if (keepParsed)
+      definition.cached =
+          ContextStore::parsedDefinition(context, name, text, parse);
+    else
+      definition.owned = parse();
+    mlir::ModuleOp source = definition.get();
     std::string why;
     if (!source)
       why = "is not a module of the Pulse dialect:" + errors.taken();
-    else if (auto system = pulse::controlSystemOf(*source);
-             definitionOf(*source, why) && system &&
+    else if (auto system = pulse::controlSystemOf(source);
+             definitionOf(source, why) && system &&
              system.clockGHz() != clockGHz)
       why = "is scheduled on a clock of " + shown(system.clockGHz()) +
             " GHz, and the quantum system's program clock is " +
