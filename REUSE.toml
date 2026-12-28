@@ -35,6 +35,7 @@ path = [
   "tests/parity/charge_coupling.json",
   "tests/parity/classical_calls_example_*.json",
   "tests/parity/classical_static_cost.json",
+  "tests/parity/controlled_coupling_operator.json",
   "tests/parity/controller_display.json",
   "tests/parity/controller_function_cost.json",
   "tests/parity/controller_link_limits.json",

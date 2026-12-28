@@ -22,6 +22,7 @@
 #include <numbers>
 #include <numeric>
 #include <span>
+#include <string>
 
 using namespace cudaq_pulse;
 
@@ -224,13 +225,15 @@ using TuningPoint = cqp_flux_tuning_point;
 using TuningPoints = std::span<const TuningPoint>;
 using Tunings = std::map<int64_t, TuningPoints>;
 
-struct CatPumpTable {
+struct PairControlTable {
   std::span<const double> amplitudes;
   std::span<const double> exchange;
+  const char *label;
 
   double interpolate(double amplitude) const {
     if (!(amplitude >= amplitudes.front() && amplitude <= amplitudes.back()))
-      throw InvalidValue("cat pump amplitude is outside the calibrated range");
+      throw InvalidValue(std::string(label) +
+                         " amplitude is outside the calibrated range");
     auto upper = std::ranges::upper_bound(amplitudes, amplitude);
     if (upper == amplitudes.end())
       return exchange.back();
@@ -247,10 +250,12 @@ struct CatPumpTable {
     return (interpolate(magnitude) / magnitude) * amplitude - idle;
   }
 };
-using CatPumpTables = std::map<std::pair<int64_t, int64_t>, CatPumpTable>;
+using PairControlTables =
+    std::map<std::pair<int64_t, int64_t>, PairControlTable>;
 
-CatPumpTables catPumpTables(mlir::DenseF64ArrayAttr attr) {
-  CatPumpTables tables;
+PairControlTables pairControlTables(mlir::DenseF64ArrayAttr attr,
+                                    const char *label) {
+  PairControlTables tables;
   if (!attr)
     return tables;
   std::span<const double> data(attr.asArrayRef().data(), attr.size());
@@ -259,14 +264,16 @@ CatPumpTables catPumpTables(mlir::DenseF64ArrayAttr attr) {
       if (data.size() <= offset ||
           !(data[offset] >= 0.0 && data[offset] <= maximum) ||
           data[offset] != std::floor(data[offset]))
-        throw InvalidValue("cat pump calibration has an invalid table header");
+        throw InvalidValue(std::string(label) +
+                           " calibration has an invalid table header");
       return static_cast<int64_t>(data[offset]);
     };
     const auto a = index(0, 0x1p53);
     const auto b = index(1, 0x1p53);
     const size_t count = index(2, data.size());
     if (count < 2 || count > (data.size() - 3) / 2)
-      throw InvalidValue("cat pump calibration table is incomplete");
+      throw InvalidValue(std::string(label) +
+                         " calibration table is incomplete");
     const auto amplitudes = data.subspan(3, count);
     const auto exchange = data.subspan(3 + count, count);
     auto finite = [](double value) { return std::isfinite(value); };
@@ -275,13 +282,15 @@ CatPumpTables catPumpTables(mlir::DenseF64ArrayAttr attr) {
         std::ranges::adjacent_find(amplitudes, std::greater_equal{}) !=
             amplitudes.end() ||
         amplitudes.front() > 0.0 || amplitudes.back() < 0.0)
-      throw InvalidValue("cat pump calibration needs increasing finite "
-                         "amplitudes including zero");
+      throw InvalidValue(
+          std::string(label) +
+          " calibration needs increasing finite amplitudes including zero");
     if (!tables
              .try_emplace({std::min(a, b), std::max(a, b)}, amplitudes,
-                          exchange)
+                          exchange, label)
              .second)
-      throw InvalidValue("cat pump calibration contains the same pair twice");
+      throw InvalidValue(std::string(label) +
+                         " calibration contains the same pair twice");
     data = data.subspan(3 + 2 * count);
   }
   return tables;
@@ -339,6 +348,7 @@ void resolveCouplingDrives(simulation::OperatorProgram &program,
                            const Tunings &tunings,
                            std::span<const cqp_two_photon_coupling> pairs,
                            mlir::DenseF64ArrayAttr catCalibration,
+                           mlir::DenseF64ArrayAttr pairCalibration,
                            double clockGHz, bool chooseSteps) {
   // PulseToQOp emits the sampled waveform header followed by the observable,
   // sign, carrier count, carrier IDs, and the original envelope samples.
@@ -348,12 +358,35 @@ void resolveCouplingDrives(simulation::OperatorProgram &program,
   double fastest = 0.0;
   bool mapped = false;
   auto &terms = std::get<1>(program);
-  const auto catTables = catPumpTables(catCalibration);
+  const auto catTables = pairControlTables(catCalibration, "cat pump");
+  const auto controls = pairControlTables(pairCalibration, "coupling control");
   std::vector<simulation::Term> extra;
   for (auto &[real, imaginary, kind, parameters, factors] : terms) {
     if (kind != unmapped) {
-      if (kind && kind != kSumKind && parameters.size() >= h)
+      if (kind && kind != kSumKind && parameters.size() >= h &&
+          (!pairCalibration || kind != 1 || parameters[2] != 0.0))
         fastest = std::max(fastest, std::abs(parameters[9]));
+      continue;
+    }
+    if (parameters.size() >= h + 6 && parameters[h] == 3.0 &&
+        parameters[h + 2] == 2.0) {
+      const auto a = static_cast<int64_t>(parameters[h + 3]);
+      const auto b = static_cast<int64_t>(parameters[h + 4]);
+      const auto table = controls.find({std::min(a, b), std::max(a, b)});
+      if (table == controls.end())
+        throw InvalidValue("no control calibration for this coupling line");
+      const double idle = table->second.interpolate(0.0);
+      const double scale = 2.0 * radiansPerNs * parameters[h + 1];
+      for (size_t i = h + 5; i < parameters.size(); ++i) {
+        const double coefficient =
+            scale * (table->second.interpolate(parameters[i]) - idle);
+        parameters[i - 5] = coefficient;
+        fastest = std::max(fastest, std::abs(coefficient));
+      }
+      fastest = std::max(fastest, std::abs(parameters[9]));
+      parameters.resize(parameters.size() - 5);
+      kind = sampled;
+      mapped = true;
       continue;
     }
     if (parameters.size() >= h + 9 && parameters[h] == 4.0 &&
@@ -364,44 +397,46 @@ void resolveCouplingDrives(simulation::OperatorProgram &program,
         return (candidate.storage == a && candidate.buffer == b) ||
                (candidate.storage == b && candidate.buffer == a);
       });
-      if (pair == pairs.end())
-        throw InvalidValue(
-            "no two-photon pump calibration for this coupling line");
       const double rate = parameters[9];
       const double side = rate < 0.0 ? 1.0 : -1.0;
-      const auto table = catTables.find({std::min(a, b), std::max(a, b)});
-      if (catCalibration && table == catTables.end())
+      const auto key = std::pair{std::min(a, b), std::max(a, b)};
+      const auto control = controls.find(key);
+      const auto cat = catTables.find(key);
+      const auto *table = control != controls.end() ? &control->second
+                          : cat != catTables.end()  ? &cat->second
+                                                    : nullptr;
+      if (control == controls.end() &&
+          (pair == pairs.end() || (catCalibration && !table)))
         throw InvalidValue(
             "no two-photon pump calibration for this coupling line");
-      const double idle =
-          table == catTables.end() ? 0.0 : table->second.interpolate(0.0);
+      const double idle = table ? table->interpolate(0.0) : 0.0;
       const double gain =
           rate == 0.0 ? 0.0 : 2.0 * radiansPerNs * parameters[h + 1];
-      const double scale =
-          table == catTables.end() ? gain * pair->pump_hz_per_amplitude : gain;
+      const double scale = table ? gain : gain * pair->pump_hz_per_amplitude;
       // Keep the sideband close to resonance. A term at a negative rate
       // uses the conjugate of the complex pump amplitude.
       std::fill(parameters.begin() + 2, parameters.begin() + 7, 0.0);
       parameters[7] += side * parameters[h + 6];
       parameters[9] += side * parameters[h + 5];
-      fastest = std::max(fastest, std::abs(parameters[9]));
       auto quadrature =
           std::vector<double>(parameters.begin(), parameters.begin() + h);
       quadrature[7] += std::numbers::pi / 2.0;
       bool hasQuadrature = false;
+      bool nonzero = false;
       size_t at = h;
       for (size_t i = h + 7; i < parameters.size(); i += 2) {
         const simulation::Complex input(parameters[i], parameters[i + 1]);
-        const auto change = table == catTables.end()
-                                ? input
-                                : table->second.change(input, idle);
+        const auto change = table ? table->change(input, idle) : input;
         const double x = scale * change.real();
         const double y = -side * scale * change.imag();
         parameters[at++] = x;
         quadrature.push_back(y);
         hasQuadrature |= y != 0.0;
+        nonzero |= x != 0.0 || y != 0.0;
         fastest = std::max(fastest, std::hypot(x, y));
       }
+      if (!pairCalibration || nonzero)
+        fastest = std::max(fastest, std::abs(parameters[9]));
       parameters.resize(at);
       kind = sampled;
       if (hasQuadrature)
@@ -440,11 +475,13 @@ void resolveCouplingDrives(simulation::OperatorProgram &program,
   }
   terms.insert(terms.end(), std::make_move_iterator(extra.begin()),
                std::make_move_iterator(extra.end()));
-  if (mapped && chooseSteps) {
+  if ((mapped || pairCalibration) && chooseSteps) {
     // Resolve the fast phase of a flux shift with steps that subdivide
     // scheduled cycles. Use at most 0.05 radians per step.
+    const double minSteps =
+        pairCalibration ? std::ceil(1.0 / (0.05 * clockGHz)) : 1.0;
     const double perCycle =
-        std::max(1.0, std::ceil(fastest / (0.05 * clockGHz)));
+        std::max(minSteps, std::ceil(fastest / (0.05 * clockGHz)));
     const double cycles =
         (std::get<4>(program) - std::get<3>(program)) * clockGHz;
     const double steps = std::max(1.0, std::round(cycles * perCycle));
@@ -562,6 +599,10 @@ prepareCpuProgram(cqp_module module, const cqp_cpu_program_options *options) {
   auto lowered =
       mlir::OwningOpRef<mlir::ModuleOp>(module->decoded.module->clone());
   capi::applySimulationOptions(*lowered, *options);
+  auto pairCalibration = (*lowered)->getAttrOfType<mlir::DenseF64ArrayAttr>(
+      "qop.coupling_control_tables");
+  if (pairCalibration && pairCalibration.asArrayRef().empty())
+    pairCalibration = {};
   constexpr auto boundedClassicalSize =
       offsetof(cqp_cpu_program_options, bounded_classical_window) +
       sizeof(options->bounded_classical_window);
@@ -572,7 +613,7 @@ prepareCpuProgram(cqp_module module, const cqp_cpu_program_options *options) {
     (*lowered)->setAttr("pulse.bounded_classical_window",
                         mlir::UnitAttr::get(lowered->getContext()));
   }
-  if (!tunings.empty() || !pairs.empty())
+  if (!tunings.empty() || !pairs.empty() || pairCalibration)
     (*lowered)->setAttr("pulse.simulate_coupling_lines",
                         mlir::BoolAttr::get(lowered->getContext(), true));
   const auto attributes = (*lowered)->getAttrDictionary();
@@ -582,11 +623,11 @@ prepareCpuProgram(cqp_module module, const cqp_cpu_program_options *options) {
     return cache->cpuProgram;
   auto program = simulation::programAt(
       simulation::lowerOperatorProgram(*lowered, true), {});
-  if (!tunings.empty() || !pairs.empty())
+  if (!tunings.empty() || !pairs.empty() || pairCalibration)
     resolveCouplingDrives(
         program, tunings, pairs,
         attributes.getAs<mlir::DenseF64ArrayAttr>("qop.cat_coupling_tables"),
-        pulse::clockGHz(*lowered),
+        pairCalibration, pulse::clockGHz(*lowered),
         !options->step_count && !attributes.get("qop.eliminated_cat_modes"));
   auto result = std::make_shared<const cqp_cached_cpu_program>(
       attributes, std::move(program));

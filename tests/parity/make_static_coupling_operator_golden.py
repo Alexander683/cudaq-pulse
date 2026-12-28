@@ -9,16 +9,40 @@ from pathlib import Path
 import cudaq_pulse as pulse
 import numpy as np
 from cudaq_pulse.quantum_systems import Coupling, OscillatorModel, PhysicalQudit
+from cudaq_pulse.quantum_systems.tuning import Table
 
 from tests.physics._sim import PASSES
 
 FIXTURE = Path(__file__).with_name("static_coupling_operator.json")
+CONTROLLED_FIXTURE = Path(__file__).with_name("controlled_coupling_operator.json")
 
 
 @pulse.kernel
 def idle_pair(a, b):
     wait(get_drive_line(a), 40)
     wait(get_drive_line(b), 40)
+
+
+@pulse.kernel
+def driven_baseband(a, b):
+    first, second = get_drive_line(a), get_drive_line(b)
+    pair = get_coupling_line(a, b)
+    sync(first, second, pair)
+    wait(first, 40)
+    wait(second, 40)
+    drive(pair, square(40, 0.4))
+
+
+@pulse.kernel
+def driven_pump(a, b):
+    first, second = get_drive_line(a), get_drive_line(b)
+    pair = get_coupling_line(a, b)
+    sync(first, second, pair)
+    wait(first, 40)
+    wait(second, 40)
+    tone = pair.tone
+    shift_phase(tone, 0.31)
+    drive(pair, square(40, 0.4), tone=tone)
 
 
 def complex_data(values):
@@ -76,5 +100,40 @@ def capture():
     ]
 
 
+def capture_controlled():
+    def operator(a, b):
+        return (0.4 + 0.7j) * (a @ a @ b.conj().T)
+
+    frequencies = [4e9, 7.93e9]
+    levels = {0: 3, 1: 2}
+    qudits = {
+        i: PhysicalQudit(i, frequency, 0.0, 0.0, anharmonicity_hz=None)
+        for i, frequency in enumerate(frequencies)
+    }
+    control = Table((-1.0, 0.0, 1.0), (-15e6, 0.0, 15e6))
+    system = pulse.quantum_system(
+        name="custom_controlled",
+        qudits=qudits,
+        couplings=[Coupling((0, 1), 0.0, operator=operator, control=control)],
+        model=OscillatorModel(),
+    )
+    plain = system.replace(couplings=[Coupling((0, 1), 0.0, control=control)])
+    initial = np.eye(6, dtype=np.complex128)[2]
+    cases = {}
+    for label, kernel in (("baseband", driven_baseband), ("pump", driven_pump)):
+        program = pulse.compile(kernel, quantum_system=system, passes=PASSES).lower(*system.qudits)
+        result = pulse.simulate(program, levels=levels, initial_state=initial)
+        cases[label] = complex_data(result.density_matrix)
+    return {
+        "definition": plain.as_dict(),
+        "levels": list(levels.values()),
+        "initial": complex_data(initial),
+        "cases": cases,
+    }
+
+
 if __name__ == "__main__":
     FIXTURE.write_text(json.dumps(capture(), indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    CONTROLLED_FIXTURE.write_text(
+        json.dumps(capture_controlled(), indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )

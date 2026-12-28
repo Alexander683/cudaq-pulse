@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use super::{
     CpuProgramOptions, Dephasing, DressedLayoutWarning, SimOptions, SimulationBackend,
     alternate_system, cat,
-    coupling_operator::{self, OperatorRotation},
+    coupling_operator::{self, OperatorTiming},
     ensemble::invalid,
     readout_model::with_readouts,
     transition_decay,
@@ -28,7 +28,7 @@ pub(super) fn with_simulation_options<T>(
         &SimOptions<'_>,
         Option<&CatModel>,
         Option<DressedLayoutWarning>,
-        Option<OperatorRotation>,
+        OperatorTiming,
     ) -> Result<T, Error>,
 ) -> Result<T, Error> {
     let infer_modes = options.program.modes.is_empty();
@@ -43,7 +43,7 @@ pub(super) fn with_simulation_options<T>(
         && !target_has_operators
     {
         return with_readouts(program.target(), options, |options| {
-            run(program, options, None, None, None)
+            run(program, options, None, None, OperatorTiming::default())
         });
     }
     let scheduled_carriers = if infer_modes || system.is_some() {
@@ -204,7 +204,7 @@ pub(super) fn with_simulation_options<T>(
         .unwrap_or_default();
     let program = cat_program.as_ref().unwrap_or(program);
     let frequency = inferred_or(&interactions.frequencies, explicit.qudit_frequency_hz);
-    let (operator_program, rotation) =
+    let (operator_program, operator_timing) =
         if let Some(model) = model.filter(|model| !model.operators.is_empty()) {
             if !matches!(options.backend, SimulationBackend::Cpu) {
                 return Err(invalid(
@@ -235,7 +235,7 @@ pub(super) fn with_simulation_options<T>(
                 model.reference,
             )?
         } else {
-            (None, None)
+            (None, OperatorTiming::default())
         };
     let program = operator_program.as_ref().unwrap_or(program);
     let settings = CpuProgramOptions {
@@ -272,7 +272,7 @@ pub(super) fn with_simulation_options<T>(
                 resolved,
                 cat.map(|cat| &cat.model),
                 interactions.dressed_layout_warning,
-                rotation,
+                operator_timing,
             )
         },
     )

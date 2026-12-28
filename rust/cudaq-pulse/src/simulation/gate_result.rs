@@ -5,7 +5,7 @@ use std::{array, cell::OnceCell, collections::BTreeMap, ops::Deref};
 
 use super::{
     Complex64, SimOptions, SimulationResult, TwoQubitGateMetrics,
-    coupling_operator::OperatorRotation,
+    coupling_operator::OperatorTiming,
     ensemble::{simulate_resolved, sweep_offset, sweep_rows},
     gate_reference_turns,
     qubit_gate::inner,
@@ -164,13 +164,13 @@ impl<'a> GateMetricsResult<'a> {
         let prepared = super::defaults::with_simulation_options(
             program,
             options,
-            |program, options, cat, _, rotation| {
+            |program, options, cat, _, operator_timing| {
                 if cat.is_some_and(|cat| cat.buffer() == crate::system::CatBuffer::Eliminated) {
                     return Err(Error::UnsupportedGateMetrics(
                         "gate metrics are unavailable with eliminated cat buffers".into(),
                     ));
                 }
-                GateMap::read(program, options, &self.result.dims, rotation)
+                GateMap::read(program, options, &self.result.dims, operator_timing)
             },
         )?;
         let _ = self.map.set(prepared);
@@ -288,7 +288,7 @@ impl GateMap {
         program: &Scheduled,
         options: &SimOptions<'_>,
         dims: &[usize],
-        rotation: Option<OperatorRotation>,
+        operator_timing: OperatorTiming,
     ) -> Result<Self, Error> {
         let turns = gate_reference_turns(program, &options.program)?;
         let phase = |turn: f64| {
@@ -303,7 +303,7 @@ impl GateMap {
                 *levels,
                 [0, 1],
                 [one, phase(*turn)],
-                rotation,
+                operator_timing,
             )?))),
             ([first, second], [a, b]) if *first >= 2 && *second >= 2 => {
                 let (a, b) = (phase(*a), phase(*b));
@@ -313,7 +313,7 @@ impl GateMap {
                     first * second,
                     [0, 1, *first, first + 1],
                     [one, a, b, multiply(a, b)],
-                    rotation,
+                    operator_timing,
                 )?)))
             }
             _ => Err(Error::UnsupportedGateMetrics(
@@ -329,7 +329,7 @@ fn read_map<const D: usize, const E: usize>(
     dimension: usize,
     indices: [usize; D],
     frames: [Complex64; D],
-    rotation: Option<OperatorRotation>,
+    operator_timing: OperatorTiming,
 ) -> Result<[[Complex64; E]; E], Error> {
     let mut initial = vec![Complex64::default(); dimension];
     let options = SimOptions {
@@ -357,7 +357,7 @@ fn read_map<const D: usize, const E: usize>(
             false,
             false,
             None,
-            rotation,
+            operator_timing,
         )?;
         Ok(array::from_fn(|cell| {
             let row = cell / D;

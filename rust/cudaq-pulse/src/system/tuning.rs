@@ -443,7 +443,7 @@ impl CouplingControl {
         self.table().at_complex(amplitude)
     }
 
-    fn table(&self) -> &Table {
+    pub(crate) fn table(&self) -> &Table {
         match self {
             Self::Exchange(control) => &control.table,
             Self::Table(table) => table,

@@ -584,6 +584,16 @@ impl Scheduled {
     pub(crate) fn simulation_carriers(&self) -> Result<Vec<i64>, Error> {
         let mut carriers = self.module.events(-1)?.qudits_by_line;
         carriers.retain(|carrier| *carrier >= 0);
+        if !self.target().export_coupling_lines().is_empty() {
+            carriers.extend(
+                self.module
+                    .allocated_lines()?
+                    .into_iter()
+                    .filter(|line| line.role == crate::export::LineRole::Coupling)
+                    .flat_map(|line| line.qudits)
+                    .filter(|carrier| *carrier >= 0),
+            );
+        }
         if carriers.is_empty() {
             carriers.extend_from_slice(self.shot_qudits.as_deref().unwrap_or_default());
         }
@@ -628,7 +638,8 @@ impl Scheduled {
         let mut program = self.with_simulation_attributes(
             "{pulse.quantum_system = #pulse.quantum_system<>, \
               pulse.thermal_populations = array<f64>, pulse.collapse_operators = array<f64>, \
-              pulse.operator_terms = array<f64>, pulse.coupling_pairs = array<i64>, \
+              pulse.operator_terms = array<f64>, qop.coupling_control_tables = array<f64>, \
+              pulse.coupling_pairs = array<i64>, \
               pulse.coupling_strength_hz = array<f64>, pulse.crosstalk_pairs = array<i64>, \
               pulse.crosstalk_chi_hz = array<f64>, pulse.readout_resonators = array<f64>}",
         )?;

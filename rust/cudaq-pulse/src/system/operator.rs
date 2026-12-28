@@ -7,6 +7,7 @@ use serde_json::Value;
 
 use super::{
     CompileData, Coupling, Problem, ProblemKind, QuantumSystem, SystemError, derive_spectrum,
+    tuning::CouplingControl,
 };
 use crate::{Error, simulation::Complex64};
 
@@ -26,6 +27,7 @@ pub(crate) struct CustomCouplingOperator {
     pub(crate) index: usize,
     pub(crate) qudits: [i64; 2],
     pub(crate) strength_hz: Option<f64>,
+    pub(crate) control: Option<CouplingControl>,
     pub(crate) evaluate: Arc<Operator>,
 }
 
@@ -39,12 +41,13 @@ impl fmt::Debug for CustomCouplingOperator {
 }
 
 impl QuantumSystem {
-    /// Copy an inline system with an always-on custom operator on an existing pair.
+    /// Copy an inline system with a custom operator on an existing pair.
     ///
     /// At each CPU simulation, the callback returns a row-major joint matrix
     /// O at the requested truncations. A coupling of strength g in hertz
     /// contributes 2πg(O + O†) in the carriers' rotating frames. Compilation
     /// uses the carrier tones with this pair's exchange omitted.
+    /// A tabulated pair control modulates g on a baseband or pumped coupling line.
     pub fn with_coupling_operator(
         &self,
         mut qudits: [i64; 2],
@@ -80,11 +83,11 @@ impl QuantumSystem {
                 "a coupling that states its own operator cannot give a charge coupling",
             ));
         }
-        if self.coupling_control(a, b).is_some() || self.model.cat().is_some() {
+        if self.model.cat().is_some() {
             return Err(operator_problem(
                 path,
                 ProblemKind::Unsupported,
-                "custom operators currently support pairs without a control and systems without a Cat model",
+                "custom operators currently support systems without a Cat model",
             ));
         }
         let mut system = self.clone();
@@ -94,6 +97,7 @@ impl QuantumSystem {
                 index,
                 qudits: coupling.qudits,
                 strength_hz: coupling.strength_hz,
+                control: self.coupling_control(a, b).cloned(),
                 evaluate: Arc::new(operator),
             },
         );

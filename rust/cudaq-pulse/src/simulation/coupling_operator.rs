@@ -18,6 +18,12 @@ pub(super) struct OperatorRotation {
     pub(super) qudits: [i64; 2],
 }
 
+#[derive(Clone, Copy, Default)]
+pub(super) struct OperatorTiming {
+    pub(super) rotation: Option<OperatorRotation>,
+    pub(super) native_steps: bool,
+}
+
 pub(super) fn prepare(
     program: &Scheduled,
     operators: &[CustomCouplingOperator],
@@ -25,8 +31,9 @@ pub(super) fn prepare(
     levels: &[i64],
     frequencies: &[f64],
     frame: SimulationFrequencyFrame,
-) -> Result<(Option<Scheduled>, Option<OperatorRotation>), Error> {
+) -> Result<(Option<Scheduled>, OperatorTiming), Error> {
     let mut terms = Terms::default();
+    let mut controls = Vec::new();
     for operator in operators {
         let [a, b] = operator.qudits;
         let first = modes.contains(&a);
@@ -84,6 +91,12 @@ pub(super) fn prepare(
                 ))
             })
         };
+        if let Some(control) = &operator.control {
+            let table = control.table();
+            controls.extend([a as f64, b as f64, table.amplitudes().len() as f64]);
+            controls.extend(table.amplitudes());
+            controls.extend(table.values());
+        }
         terms.append_pair(PairOperator {
             qudits: operator.qudits,
             levels: dimensions,
@@ -91,13 +104,31 @@ pub(super) fn prepare(
             strength,
             matrix: &matrix,
             frame,
+            controlled: operator.control.is_some(),
         })?;
     }
     if terms.values.is_empty() {
-        return Ok((None, None));
+        return Ok((None, OperatorTiming::default()));
     }
-    let mut attribute = String::from("{pulse.operator_terms = array<f64: ");
-    for (index, value) in terms.values.iter().enumerate() {
+    let mut attribute = String::from("{pulse.operator_terms = ");
+    append_array(&mut attribute, &terms.values);
+    if !controls.is_empty() {
+        attribute.push_str(", qop.coupling_control_tables = ");
+        append_array(&mut attribute, &controls);
+    }
+    attribute.push('}');
+    Ok((
+        Some(program.with_simulation_physics(&attribute)?),
+        OperatorTiming {
+            rotation: terms.rotation,
+            native_steps: !controls.is_empty(),
+        },
+    ))
+}
+
+fn append_array(attribute: &mut String, values: &[f64]) {
+    attribute.push_str("array<f64: ");
+    for (index, value) in values.iter().enumerate() {
         if index != 0 {
             attribute.push_str(", ");
         }
@@ -107,11 +138,7 @@ pub(super) fn prepare(
             write!(attribute, "{value:.17e}").expect("writing into a string");
         }
     }
-    attribute.push_str(">}");
-    Ok((
-        Some(program.with_simulation_physics(&attribute)?),
-        terms.rotation,
-    ))
+    attribute.push('>');
 }
 
 fn lowerings(da: usize, db: usize) -> [Vec<Complex64>; 2] {
@@ -141,6 +168,7 @@ struct PairOperator<'a> {
     strength: f64,
     matrix: &'a [Complex64],
     frame: SimulationFrequencyFrame,
+    controlled: bool,
 }
 
 #[derive(Default)]
@@ -160,6 +188,7 @@ struct OperatorFactor<'a> {
 
 impl Terms {
     fn append_pair(&mut self, pair: PairOperator<'_>) -> Result<(), Error> {
+        let start = self.values.len();
         let [mut da, mut db] = pair.levels;
         let dim = da * db;
         let swap = da > db;
@@ -207,10 +236,13 @@ impl Terms {
                             "a custom coupling operator must turn at a finite frequency",
                         ));
                     }
-                    if pair.strength == 0.0 {
+                    if pair.strength == 0.0 && !pair.controlled {
                         continue;
                     }
-                    if hertz != 0.0 && self.rotation.is_none_or(|r| r.hertz < hertz.abs()) {
+                    if pair.strength != 0.0
+                        && hertz != 0.0
+                        && self.rotation.is_none_or(|r| r.hertz < hertz.abs())
+                    {
                         self.rotation = Some(OperatorRotation {
                             hertz: hertz.abs(),
                             qudits: pair.qudits,
@@ -233,6 +265,21 @@ impl Terms {
                     }
                 }
             }
+        }
+        if pair.controlled && self.values.len() == start {
+            // A zero operator still replaces the model's exchange on this line.
+            self.append_factor(
+                &OperatorFactor {
+                    qudits,
+                    levels: [da, db],
+                    position: [0, 0],
+                    entries: &[],
+                    rate: 0.0,
+                    amplitude: 0.0,
+                },
+                false,
+                false,
+            );
         }
         Ok(())
     }

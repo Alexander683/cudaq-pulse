@@ -1704,9 +1704,15 @@ pub(super) fn simulate_with_grid(
     with_simulation_options(
         program,
         options,
-        |program, options, cat, warning, rotation| {
-            let mut result =
-                simulate_resolved(program, options, infer_timestep, adapt_large, cat, rotation)?;
+        |program, options, cat, warning, operator_timing| {
+            let mut result = simulate_resolved(
+                program,
+                options,
+                infer_timestep,
+                adapt_large,
+                cat,
+                operator_timing,
+            )?;
             result.dressed_layout_warning = warning;
             Ok(result)
         },
@@ -1737,7 +1743,7 @@ pub(super) fn simulate_resolved(
     infer_timestep: bool,
     adapt_large: bool,
     cat: Option<&CatModel>,
-    rotation: Option<super::coupling_operator::OperatorRotation>,
+    operator_timing: super::coupling_operator::OperatorTiming,
 ) -> Result<SimulationResult, Error> {
     if !options.program.path.is_empty() {
         return Err(invalid(
@@ -1956,6 +1962,7 @@ pub(super) fn simulate_resolved(
     };
     let program = reduced.as_ref().unwrap_or(program);
     let explicit_timestep = options.dt_ns;
+    let rotation = operator_timing.rotation;
     // Explicit accuracy also uses a schedule grid on small CPU registers.
     // Callers with explicit modes or coupling drives can let the native
     // interval choose its own grid.
@@ -1967,6 +1974,7 @@ pub(super) fn simulate_resolved(
         && explicit_timestep.is_none()
         && options.program.steps == 0
         && options.program.flux_tunings.is_empty()
+        && !operator_timing.native_steps
         && options.program.two_photon_couplings.is_empty())
     .then(|| {
         default_timestep(

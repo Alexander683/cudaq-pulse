@@ -7,7 +7,12 @@ import json
 
 import numpy as np
 
-from tests.parity.make_static_coupling_operator_golden import FIXTURE, capture
+from tests.parity.make_static_coupling_operator_golden import (
+    CONTROLLED_FIXTURE,
+    FIXTURE,
+    capture,
+    capture_controlled,
+)
 
 
 def test_static_coupling_operator_fixture_matches_python():
@@ -21,3 +26,15 @@ def test_static_coupling_operator_fixture_matches_python():
                 observed.pop(field), reference.pop(field), rtol=0.0, atol=2e-10, err_msg=field
             )
         assert observed == reference
+
+
+def test_controlled_coupling_operator_fixture_matches_python():
+    expected = json.loads(CONTROLLED_FIXTURE.read_text(encoding="utf-8"))
+    actual = capture_controlled()
+    for result in (actual, expected):
+        result["definition"].pop("written_by", None)
+    for name in ("baseband", "pump"):
+        np.testing.assert_allclose(
+            actual["cases"].pop(name), expected["cases"].pop(name), rtol=0.0, atol=2e-10
+        )
+    assert actual == expected

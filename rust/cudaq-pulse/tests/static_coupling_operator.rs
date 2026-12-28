@@ -7,7 +7,7 @@ use std::sync::{
 };
 
 use cudaq_pulse::{
-    BuildResult, CompileOptions, SimOptions, compile, kernel,
+    BuildResult, CompileOptions, CouplingPump, SimOptions, compile, kernel,
     simulation::{Complex64, CpuProgramOptions, simulate},
     system::{QuantumSystem, SystemError},
 };
@@ -26,6 +26,14 @@ struct Case {
     density: Vec<[f64; 2]>,
 }
 
+#[derive(Deserialize)]
+struct ControlledCases {
+    definition: Value,
+    levels: [i64; 2],
+    initial: Vec<[f64; 2]>,
+    cases: std::collections::BTreeMap<String, Vec<[f64; 2]>>,
+}
+
 #[kernel]
 fn idle_pair() -> BuildResult<()> {
     let a = qudit(0)?;
@@ -41,6 +49,78 @@ fn idle_first() -> BuildResult<()> {
     let a = qudit(0)?;
     let mut first = drive_line(&a)?;
     wait(&mut first, 40)
+}
+
+#[kernel]
+fn controlled_baseband() -> BuildResult<()> {
+    let a = qudit(0)?;
+    let b = qudit(1)?;
+    let mut pair = coupling_line(&[a, b])?;
+    drive_coupling(&mut pair, square(40, 0.4)?)
+}
+
+#[kernel]
+fn controlled_pump() -> BuildResult<()> {
+    let a = qudit(0)?;
+    let b = qudit(1)?;
+    let mut pair = coupling_line(&[a, b])?;
+    let tone = coupling_tone(
+        &pair,
+        CouplingPump {
+            frequency_hz: 70e6,
+            followers: [(0, 2), (1, -1)],
+        },
+    )?;
+    shift_phase(tone, 0.31)?;
+    drive_coupling_with_tone(&mut pair, square(40, 0.4)?, tone)
+}
+
+#[test]
+fn controlled_coupling_cpu_matches_python() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture: ControlledCases = serde_json::from_str(include_str!(
+        "../../../tests/parity/controlled_coupling_operator.json"
+    ))?;
+    let plain = QuantumSystem::from_dict(&fixture.definition)?;
+    let system = plain.with_coupling_operator([0, 1], |input| {
+        let [a, b] = input.levels;
+        let [first, second] = input.lowering;
+        Ok(rotating_matrix(first, second, a * b))
+    })?;
+    let target = system.target()?;
+    let initial: Vec<_> = fixture
+        .initial
+        .iter()
+        .map(|&[re, im]| Complex64::new(re, im))
+        .collect();
+    let options = SimOptions {
+        program: CpuProgramOptions {
+            level_counts: &fixture.levels,
+            ..CpuProgramOptions::default()
+        },
+        initial_state_vector: Some(&initial),
+        ..SimOptions::default()
+    };
+    for (name, kernel) in [
+        ("baseband", controlled_baseband(&target)?),
+        ("pump", controlled_pump(&target)?),
+    ] {
+        let program = compile(&kernel, &CompileOptions::default())?.lower(&[])?;
+        let result = simulate(&program, &options)?;
+        assert_eq!(result.qudits, [0, 1]);
+        compare(result.density.density(), &fixture.cases[name], 2e-6);
+    }
+
+    let zero = plain.with_coupling_operator([0, 1], |input| {
+        Ok(vec![Complex64::default(); input.lowering[0].len()])
+    })?;
+    let program = compile(
+        &controlled_pump(&zero.target()?)?,
+        &CompileOptions::default(),
+    )?
+    .lower(&[])?;
+    let result = simulate(&program, &options)?;
+    assert_eq!(result.density.density()[2 * 6 + 2].real, 1.0);
+    Ok(())
 }
 
 #[test]
@@ -67,17 +147,7 @@ fn static_coupling_cpu_matches_python() -> Result<(), Box<dyn std::error::Error>
             }
             let [first, second] = input.lowering;
             let matrix = if rotating {
-                let square = product(first, first, dim);
-                let adjoint = adjoint(second, dim);
-                product(&square, &adjoint, dim)
-                    .into_iter()
-                    .map(|entry| {
-                        Complex64::new(
-                            0.4 * entry.real - 0.7 * entry.imaginary,
-                            0.7 * entry.real + 0.4 * entry.imaginary,
-                        )
-                    })
-                    .collect()
+                rotating_matrix(first, second, dim)
             } else {
                 let n_a = product(&adjoint(first, dim), first, dim);
                 let n_b = product(&adjoint(second, dim), second, dim);
@@ -147,6 +217,20 @@ fn static_coupling_cpu_matches_python() -> Result<(), Box<dyn std::error::Error>
         }
     }
     Ok(())
+}
+
+fn rotating_matrix(first: &[Complex64], second: &[Complex64], dim: usize) -> Vec<Complex64> {
+    let square = product(first, first, dim);
+    let adjoint = adjoint(second, dim);
+    product(&square, &adjoint, dim)
+        .into_iter()
+        .map(|entry| {
+            Complex64::new(
+                0.4 * entry.real - 0.7 * entry.imaginary,
+                0.7 * entry.real + 0.4 * entry.imaginary,
+            )
+        })
+        .collect()
 }
 
 fn compare(actual: &[Complex64], expected: &[[f64; 2]], tolerance: f64) {
