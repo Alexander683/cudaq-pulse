@@ -10,6 +10,7 @@ from cudaq_pulse._program_pieces import programs_at
 from cudaq_pulse.controller import Shot
 from cudaq_pulse.ops import drive, get_drive_line, square, wait
 from cudaq_pulse.quantum_systems import PhysicalQudit
+from cudaq_pulse.summary import summary
 
 TARGET = pulse.quantum_system(
     name="split",
@@ -35,7 +36,7 @@ def drives(program):
     ]
 
 
-def main():
+def fixture():
     options = {"quantum_system": TARGET, "passes": ()}
     whole = pulse.compile(rounds, **options).lower()
     shot = Shot(programs_per_shot=3, program_gap=2000.0, tones_across_programs="continue")
@@ -50,18 +51,18 @@ def main():
     assert [drives(program) for program in manual] == [
         drives(program) for program in split.programs
     ]
-    print(
-        json.dumps(
-            {
-                "starts": split.program_starts,
-                "whole": drives(whole),
-                "pieces": [drives(program) for program in split.programs],
-                "gap_ns": float(split.shot_duration()) - float(whole.shot_duration()),
-            },
-            indent=2,
-        )
-    )
+    return {
+        "checks": {
+            "split": list(pulse.controller.check(split)),
+            "whole": list(pulse.controller.check(whole, limits=control)),
+        },
+        "starts": split.program_starts,
+        "whole": drives(whole),
+        "pieces": [drives(program) for program in split.programs],
+        "summary_programs": summary(split)["programs"],
+        "gap_ns": float(split.shot_duration()) - float(whole.shot_duration()),
+    }
 
 
 if __name__ == "__main__":
-    main()
+    print(json.dumps(fixture(), indent=2))

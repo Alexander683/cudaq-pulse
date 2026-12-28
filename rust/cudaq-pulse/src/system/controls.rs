@@ -13,6 +13,8 @@ use crate::controller::{
     ReadoutLine, UpdateBus, UpdateBusError,
 };
 
+mod display;
+
 /// The loaded control configuration and its controller and link order.
 #[derive(Clone, Copy)]
 #[doc = include_str!("../python_links/system/ControlSystem.md")]
@@ -44,6 +46,21 @@ impl QuantumSystem {
             link_order: &self.link_order,
         })
     }
+
+    /// Copy an inline system with one controller's coupling outputs replaced.
+    ///
+    /// The outputs are ordered by carrier set. Passing an empty collection
+    /// clears the controller's explicit coupling lines.
+    #[doc = include_str!("../python_links/system/QuantumSystem/with_controller_coupling_lines.md")]
+    pub fn with_controller_coupling_lines(
+        &self,
+        controller: usize,
+        lines: impl IntoIterator<Item = CouplingLine>,
+    ) -> Result<Self, SystemError> {
+        let mut updated = self.clone();
+        super::reader::replace_coupling_lines(&mut updated, controller, lines)?;
+        Ok(updated)
+    }
 }
 
 impl<'a> ControlSystem<'a> {
@@ -71,7 +88,7 @@ impl<'a> ControlSystem<'a> {
     pub fn links(&self) -> impl Iterator<Item = Result<(&'a str, Link), LinkError>> {
         self.link_order.iter().filter_map(move |name| {
             let record = self.record["links"].get(name)?;
-            Some(Link::from_dict(record).map(|link| (name.as_str(), link)))
+            Some(self.decode_link(record).map(|link| (name.as_str(), link)))
         })
     }
 
@@ -79,8 +96,24 @@ impl<'a> ControlSystem<'a> {
     pub fn link(&self, name: &str) -> Result<Option<Link>, LinkError> {
         self.record["links"]
             .get(name)
-            .map(Link::from_dict)
+            .map(|record| self.decode_link(record))
             .transpose()
+    }
+
+    fn decode_link(&self, record: &Value) -> Result<Link, LinkError> {
+        let mut link = Link::from_dict(record)?;
+        if let Some(records) = link.controllers().and_then(|indices| {
+            indices
+                .iter()
+                .map(|&index| {
+                    self.controller(index)
+                        .map(|controller| controller.record.clone())
+                })
+                .collect()
+        }) {
+            link.set_display_controllers(records);
+        }
+        Ok(link)
     }
 
     /// Resolve a configured link name to its program link index.
@@ -117,6 +150,10 @@ impl<'a> ControlSystem<'a> {
 }
 
 impl<'a> ControllerConfiguration<'a> {
+    pub(crate) fn from_record(record: &'a Value) -> Self {
+        Self { record }
+    }
+
     /// Serialize this controller's wiring, limits, and settings.
     #[doc = include_str!("../python_links/system/ControllerConfiguration/as_dict.md")]
     pub fn as_dict(&self) -> Value {
