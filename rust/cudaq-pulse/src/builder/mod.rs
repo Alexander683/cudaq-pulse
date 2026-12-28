@@ -1317,7 +1317,7 @@ impl<'a> Kernel<'a> {
             builder.diagnostics.map_or_else(Default::default, |state| {
                 (
                     state.unit.map_or_else(Vec::new, |unit| unit.warnings),
-                    specialization_warnings::warnings_for(&name, state.static_parameter_uses),
+                    specialization_warnings::warnings_for(name, state.static_parameter_uses),
                 )
             });
         Ok(Self {
