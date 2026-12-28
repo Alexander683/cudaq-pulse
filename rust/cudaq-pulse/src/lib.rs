@@ -19,7 +19,7 @@ pub fn __doctor_probe(target: &Target) -> BuildResult<Kernel<'_>> {
     })
 }
 
-/// Expansion support for the kernel attribute.
+/// Implementation details for `#[kernel]` from the matching macros crate release.
 #[cfg(feature = "macros")]
 #[doc(hidden)]
 pub mod __rt;
@@ -336,17 +336,21 @@ pub use builder::{
     Expectation, Expr, Kernel, KernelReturn, KernelRunError, LatencyMode, Line, LoopExit,
     Measurement, MoveLine, NumericType, Param, ParameterInfo, Probe, Qudit, ReadoutLine,
     ReturnSources, ReturnedSimulation, ReturningKernel, ShapeTime, ShotRecord, SiteMove,
-    SpecializationWarning, StandInCondition, Tone, UnitWarning, Waveform,
+    SpecializationWarning, StandInCondition, StoredGate, Tone, UnitWarning, Waveform,
 };
 pub use compiler::{
-    Argument, CacheInfo, CompileError, CompileMetrics, CompileOptions, CompiledKernel,
-    DEFAULT_PASSES, GenericSchedule, IdleAlign, IdleColour, IdleFill, IdleOutcome, IdleReplacement,
-    IdleReplacementError, IdleWindow, IdleWindowStatus, Pass, Schedule, ScheduleEvents, Scheduled,
-    ScheduledLine, ScheduledLineComponent, ShotReset, ShotTiming, ShotTimingOptions,
-    StaggeredIdleFill, StaggeredIdleReplacement, compile, load, load_with_classical,
+    Argument, CacheInfo, CompileError, CompileMetrics, CompileOptions, CompileReport,
+    CompileTimings, CompiledKernel, DEFAULT_PASSES, GenericSchedule, IdleAlign, IdleBoundary,
+    IdleColour, IdleFill, IdleOutcome, IdleReplacement, IdleReplacementError, IdleWindow,
+    IdleWindowStatus, IdleWindows, Pass, Schedule, ScheduleEvents, Scheduled, ScheduledLine,
+    ScheduledLineComponent, ShotReset, ShotTiming, ShotTimingOptions, StaggeredIdleFill,
+    StaggeredIdleReplacement, compile, compile_for_idle, load, load_with_classical,
 };
 pub use gates::{DragCalibration, DriveCalibration, Gate, GateCalibration, ReadoutCalibration};
-pub use simulation::{SimOptions, SimulationResult, SweepResult, simulate, simulate_sweep};
+pub use simulation::{
+    Dephasing, ReadoutMode, SimOptions, SimulationIntegrator, SimulationResult, SweepResult,
+    simulate, simulate_sweep,
+};
 pub use target::{LineGrid, LineRole, LineTones, ScheduleSettings, Target, TargetError};
 pub use units::{MS, NS, RoundDirection, S, Time, US, UnitError};
 
@@ -664,7 +668,9 @@ impl fmt::Display for Error {
                  {resonator_of}'s resonator, which simulating needs as a DispersiveReadout with its \
                  dispersive_shift_hz and linewidth_hz; qudit {resonator_of} {reason}"
             ),
-            Self::CpuOnlySimulationModel(model) => write!(f, "{model} simulates on the CPU only"),
+            Self::CpuOnlySimulationModel(model) => {
+                write!(f, "{model} simulates on the CPU only; pass backend='cpu'")
+            }
             Self::InvalidExport(reason) => write!(f, "controller format /2: {reason}"),
             Self::AbiMismatch { expected, found } => {
                 write!(f, "CUDA-Q Pulse requires C ABI {expected}, found {found}")

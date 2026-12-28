@@ -2,12 +2,12 @@
   "calibration_gamma_prior": {
     "kind": "InvalidValueError",
     "code": null,
-    "message": "alpha and beta must be positive, got -0.0, 10.0"
+    "exact_message": "alpha and beta must be positive, got -0.0, 10.0"
   },
   "calibration_gaussian_prior": {
     "kind": "InvalidValueError",
     "code": null,
-    "message": "sigma_hz must be positive, got -1e-05"
+    "exact_message": "sigma_hz must be positive, got -1e-05"
   },
   "compile_missing_value": {"kind": "TypeError", "code": null},
   "compile_duplicate_qudit": {
@@ -107,7 +107,7 @@
   "no_process_system": {
     "kind": "NoProcessQuantumSystemError",
     "code": null,
-    "message": "CUDAQ_PULSE_QUANTUM_SYSTEM",
+    "message": "quantum_system() with no argument returns the process quantum system, and none is configured: name one, as quantum_system(\"transmon_surface17\"), or set one of:\n    CUDAQ_PULSE_QUANTUM_SYSTEM=transmon_surface17 python script.py\n    python -m cudaq_pulse --quantum-system transmon_surface17 script.py\nAvailable quantum systems: atom_array, cat_chain, transmon_lattice, transmon_surface17",
     "location": null,
     "problems": []
   },
@@ -135,5 +135,11 @@
     "kind": "CompilationError",
     "code": "calibration",
     "message": "has no duration_ns, so it does not play"
+  },
+  "simulate_cpu_only_model": {
+    "kind": "UnsupportedError",
+    "code": null,
+    "message": "NeutralAtomModel simulates on the CPU only; pass backend='cpu'",
+    "problems": []
   }
 }

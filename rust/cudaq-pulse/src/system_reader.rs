@@ -1305,7 +1305,7 @@ fn pair(value: &Value) -> Option<[i64; 2]> {
     Some([a.as_i64()?, b.as_i64()?])
 }
 
-fn pair_text(value: &str) -> Option<[i64; 2]> {
+pub(crate) fn pair_text(value: &str) -> Option<[i64; 2]> {
     let value = value.strip_prefix('(')?.strip_suffix(')')?;
     let (a, b) = value.split_once(',')?;
     let [a, b] = [a.trim().parse().ok()?, b.trim().parse().ok()?];
@@ -2410,6 +2410,7 @@ fn read_definition(
             layout_explicit,
             calibration,
         }) => {
+            target.set_system_name(&name);
             if target.layout() != layout {
                 target.replace_layout(&layout);
             }

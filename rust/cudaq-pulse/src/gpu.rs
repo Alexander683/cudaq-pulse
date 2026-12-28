@@ -154,6 +154,7 @@ impl GpuRuntime {
     }
 
     /// Number of NVIDIA devices detected when the runtime was loaded.
+    #[doc = include_str!("python_links/gpu/GpuRuntime/device_count.md")]
     pub fn device_count(&self) -> i32 {
         self.device_count
     }

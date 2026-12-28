@@ -12,7 +12,7 @@ from cudaq_pulse.controller import DriveLine, ReadoutLine
 from cudaq_pulse.quantum_systems.base import DragPulse, VirtualZ
 
 
-def main():
+def configuration_fixture():
     controller = Controller(
         clock_ghz=2.0,
         drive_lines=[
@@ -56,8 +56,12 @@ def main():
         "drive_lines": [repr(line) for line in controller.drive_lines],
         "readout_lines": [repr(line) for line in controller.readout_lines],
     }
+    return records
+
+
+def main():
     Path(__file__).with_name("controller_line_records.json").write_text(
-        json.dumps(records, indent=2) + "\n", encoding="utf-8"
+        json.dumps(configuration_fixture(), indent=2) + "\n", encoding="utf-8"
     )
 
 

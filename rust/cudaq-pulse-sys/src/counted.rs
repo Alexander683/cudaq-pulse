@@ -113,6 +113,20 @@ counted_functions! {
         result_count: usize,
         dimension: *mut usize,
     ) -> cqp_status;
+    pub fn cqp_module_evolve_cpu_trajectory(
+        module: cqp_module,
+        options: *const cqp_cpu_program_options,
+        state: *mut cqp_complex_f64,
+        state_count: usize,
+        threshold: *mut f64,
+        random_state: *mut u64,
+    ) -> cqp_status;
+    pub fn cqp_module_cpu_trajectory_first_jumps(
+        module: cqp_module,
+        options: *const cqp_cpu_program_options,
+        state: cqp_span_complex_f64,
+        result: *mut cqp_cpu_first_jumps,
+    ) -> cqp_status;
     pub fn cqp_module_next_measurement(
         module: cqp_module,
         path: *const cqp_span_i64,
@@ -234,6 +248,12 @@ counted_functions! {
     pub fn cqp_check_calibration_definition(
         definition: *const cqp_load_definition,
         clock_ghz: f64,
+    ) -> cqp_status;
+    pub fn cqp_calibration_definition_signature(
+        definition: *const cqp_load_definition,
+        lines: *const cqp_load_qudit_lines,
+        line_count: usize,
+        out: *mut cqp_buffer,
     ) -> cqp_status;
     pub fn cqp_module_held_calls(source: cqp_module, out: *mut cqp_held_call_table) -> cqp_status;
     pub fn cqp_module_classical_declarations(
@@ -388,6 +408,11 @@ counted_functions! {
         module: cqp_module,
         flags: u32,
         out: *mut cqp_detail_table,
+    ) -> cqp_status;
+    pub fn cqp_module_controller_detail(
+        module: cqp_module,
+        controller_index: i64,
+        out: *mut cqp_buffer,
     ) -> cqp_status;
     pub fn cqp_module_timing(module: cqp_module, out: *mut cqp_timing_table) -> cqp_status;
     pub fn cqp_module_classical_report(
