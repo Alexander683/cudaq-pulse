@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use super::{CompileMetrics, Schedule, ScheduleTarget, Scheduled};
 use crate::module::TargetControllerLimits;
@@ -215,7 +215,7 @@ fn load_program(
         };
         program.loaded = Some(Arc::new(LoadedRequest {
             source: Arc::new(source),
-            parsed: Arc::new(parsed),
+            parsed: Arc::new(ParsedLoad::new(parsed)),
             values: options
                 .values
                 .iter()
@@ -460,10 +460,46 @@ struct ArgumentBindings {
     placed: Option<PlacedCalls>,
 }
 
+#[derive(Debug)]
+struct ParsedLoad {
+    module: Module,
+    calibrations: OnceLock<Vec<String>>,
+}
+
+impl ParsedLoad {
+    fn new(module: Module) -> Self {
+        Self {
+            module,
+            calibrations: OnceLock::new(),
+        }
+    }
+
+    fn held_calibrations(&self) -> Result<&[String], Error> {
+        if let Some(names) = self.calibrations.get() {
+            return Ok(names);
+        }
+        let mut names = self.module.held_calls()?;
+        names.retain_mut(|name| {
+            let Some((base, suffix)) = name.rsplit_once('.') else {
+                return false;
+            };
+            if suffix.len() != 8 || !suffix.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                return false;
+            }
+            let base_len = base.len();
+            name.truncate(base_len);
+            true
+        });
+        names.sort_unstable();
+        names.dedup();
+        Ok(self.calibrations.get_or_init(|| names))
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct LoadedRequest {
     source: Arc<ReadSource>,
-    parsed: Arc<Module>,
+    parsed: Arc<ParsedLoad>,
     values: BTreeMap<String, OwnedValue>,
     definitions: BTreeMap<String, String>,
     bindings: ArgumentBindings,
@@ -503,6 +539,7 @@ impl LoadedRequest {
         };
         let entry = self
             .parsed
+            .module
             .load_function(&options)
             .map_err(|error| load_compilation_error(error, ErrorCode::WrongArgument))?;
         let (mut program, bindings) = lower_entry(
@@ -607,7 +644,7 @@ impl Scheduled {
         }
         let mut updated = (**original).clone();
         let mut seen = BTreeSet::new();
-        let called = original.parsed.held_calls()?;
+        let called = original.parsed.held_calibrations()?;
         let mut changed = BTreeMap::new();
         let base = source.target.calibration_definitions();
         for &(name, definition) in definitions {
@@ -617,13 +654,9 @@ impl Scheduled {
                 ));
             }
             if !base.contains_key(name)
-                || !called.iter().any(|callee| {
-                    callee.rsplit_once('.').is_some_and(|(base, suffix)| {
-                        base == name
-                            && suffix.len() == 8
-                            && suffix.bytes().all(|byte| byte.is_ascii_hexdigit())
-                    })
-                })
+                || called
+                    .binary_search_by(|callee| callee.as_str().cmp(name))
+                    .is_err()
             {
                 return Err(Error::InvalidLoadInput(
                     "the loaded program calls no calibration definition with this name",
@@ -648,9 +681,10 @@ impl Scheduled {
         };
         let swapped = original
             .parsed
+            .module
             .swap_definitions(&read, source.target.clock_ghz())
             .map_err(|error| load_compilation_error(error, ErrorCode::WrongArgument))?;
-        updated.parsed = Arc::new(swapped);
+        updated.parsed = Arc::new(ParsedLoad::new(swapped));
 
         if let Some(placed) = &original.bindings.placed {
             let names = updated
@@ -661,7 +695,7 @@ impl Scheduled {
                 })
                 .map(|(name, _)| name.as_str())
                 .collect::<Vec<_>>();
-            if let Some(module) = placed.module.swap_placed(&updated.parsed, &names)? {
+            if let Some(module) = placed.module.swap_placed(&updated.parsed.module, &names)? {
                 let concrete = if original.bindings.symbolic.is_some() {
                     let floats = argument_values(&updated.bindings.arguments, |name| {
                         updated.values.get(name).map(OwnedValue::as_load_value)
