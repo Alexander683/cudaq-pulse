@@ -23,11 +23,13 @@ from ._kernel import (
     _FLOAT,
     _QUDIT,
     _VECTOR,
+    _check_float_qudits,
     _Dispatcher,
     _Entry,
     _execute,
     _passed_twice,
     _pin_mismatch,
+    _qudit_for_float,
     _QuditTwiceError,
     _static_key,
     _systems,
@@ -75,7 +77,10 @@ class _Placing(_Dispatcher):
         seen: set[int] = set()
         try:
             for i in kernel._split[0]:
-                found = _systems(values[i], found, kernel, seen)
+                v = values[i]
+                if i in kernel._declared_float and isinstance(v, (Qudit, Register)):
+                    raise _qudit_for_float(kernel, i, v)
+                found = _systems(v, found, kernel, seen)
             for i in kernel._slotted:
                 value = values[i]
                 if kernel._kinds[i] == _QUDIT:
@@ -103,6 +108,8 @@ class _Placing(_Dispatcher):
             raise _passed_twice(
                 kernel.__name__, twice.qudit, [(names[i], values[i]) for i in met]
             ) from None
+        if found is None:
+            _check_float_qudits(kernel, values)
         pin = self.pin
         if pin is not None:
             if found is not None and found is not pin:
@@ -110,7 +117,7 @@ class _Placing(_Dispatcher):
             return pin
         if found is not None:
             return found
-        return self._captured(kernel)
+        return self._captured(kernel, values)
 
     def _key(self, target: QuantumSystem, values: tuple[Any, ...]) -> Any:
         kernel = self.kernel
