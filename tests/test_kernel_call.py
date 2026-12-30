@@ -1842,6 +1842,17 @@ def test_qudit_in_float_parameter_and_non_handle_without_device():
     with pytest.raises(pulse.NoQuantumSystemError, match="argument 'qudit' got 'q0' \\(str\\)"):
         rabi_amp.lower("q0", 0.1)
 
+    # Static (promoted) float parameter also reports a qudit passed in its slot.
+    @pulse.kernel
+    def rabi_dur(qudit, duration: float):
+        drive(get_drive_line(qudit), gaussian(duration * pulse.ns, 0.1, 8 * pulse.ns))
+
+    rabi_dur.lower(q, 32.0)  # promotes duration to static
+    with pytest.raises(pulse.InvalidTypeError, match=r"'duration'.*Qudit 0"):
+        rabi_dur.lower(32.0, q)
+    with pytest.raises(pulse.InvalidTypeError, match=r"'duration'.*Qudit 0"):
+        rabi_dur.lower(q, q)
+
     # A kernel that reads its handles from a global still compiles when called with floats only.
     global_q = q
 

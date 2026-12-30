@@ -539,16 +539,12 @@ class _Dispatcher:
         seen: set[int] = set()
         try:
             for i in kernel._split[0]:
-                v = values[i]
-                if i in kernel._declared_float and isinstance(v, (Qudit, Register)):
-                    raise _qudit_for_float(kernel, i, v)
-                found = _systems(v, found, kernel, seen)
+                found = _systems(values[i], found, kernel, seen)
         except _QuditTwiceError as twice:
+            _check_float_qudits(kernel, values)
             names = kernel._names
             arguments = [(names[i], values[i]) for i in kernel._split[0]]
             raise _passed_twice(kernel.__name__, twice.qudit, arguments) from None
-        if found is None:
-            _check_float_qudits(kernel, values)
         pin = self.pin
         if pin is not None:
             if found is not None and found is not pin:
@@ -578,6 +574,8 @@ class _Dispatcher:
     def _search(self, kernel: Kernel[...], values: tuple[Any, ...] | None = None) -> QuantumSystem:
         found, checks, reads = _find_captured(kernel.__pulse_kernel_fn__)
         if not found:
+            if values is not None:
+                _check_float_qudits(kernel, values)
             raise _no_device(kernel, values)
         system = _one_captured(kernel.__name__, found)
         # Another drift age's handles in a list or dict pass the guard,
@@ -1111,10 +1109,14 @@ class Kernel[**P]:
                     lowered, builder = _build_placed(self, fn, trace_args, runtime, target, options)
                 else:
                     for i in self._declared_float:
-                        if i not in runtime and values[i].__class__ is float:
-                            from ._durations import Cycles
+                        if i not in runtime:
+                            value = values[i]
+                            if value.__class__ is float:
+                                from ._durations import Cycles
 
-                            trace_args[i] = Cycles(values[i])
+                                trace_args[i] = Cycles(value)
+                            elif isinstance(value, (Qudit, Register)):
+                                raise _qudit_for_float(self, i, value)
                     for n, i in enumerate(runtime):
                         trace_args[i] = Parameter(names[i], n, "f64")
                     lowered, builder = build(
